@@ -1,0 +1,5 @@
+{
+  "module": "crm",
+  "folder_tree": ["crm", "crm/exports", "crm/imports"],
+  "notes": "CRM vault space: contact/matter exports and imports. Declared under Vault/crm/ subtree (module-namespace rule)."
+}
