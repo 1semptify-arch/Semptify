@@ -31,6 +31,7 @@ from app.core.capabilities import (
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.core.user_context import UserContext
+from app.services.module_vault import ModuleFolderRegistry, ensure_module_vault_for_user
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,17 @@ async def grant_module(
         granted_by=current_user.user_id,
         source=body.source,
     )
+    if ModuleFolderRegistry().has_declaration(body.module_name):
+        try:
+            await ensure_module_vault_for_user(user_id, body.module_name)
+        except Exception as exc:
+            # Best-effort: grant succeeds even if storage isn't connected yet.
+            # Folders provision on next grant or first use — service is idempotent.
+            logger.warning(
+                "Module vault provisioning skipped for %s: %s",
+                body.module_name,
+                exc,
+            )
 
 
 @router.post("/{user_id}/revoke", status_code=status.HTTP_204_NO_CONTENT)

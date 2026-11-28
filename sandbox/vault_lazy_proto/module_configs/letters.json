@@ -1,0 +1,5 @@
+{
+  "module": "letters",
+  "folder_tree": ["letters", "letters/sent", "letters/drafts"],
+  "notes": "Letter module: sent copies + working drafts."
+}

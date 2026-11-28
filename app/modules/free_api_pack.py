@@ -291,6 +291,77 @@ class PropertyLookup:
             )
 
 
+    async def lookup_by_owner(self, county: str, owner_name: str) -> dict[str, Any]:
+        """Find every parcel owned by a person or entity in a county.
+
+        Dakota County: queries the Tax Parcels layer (71) which carries
+        FULLNAME (owner of record), OWN_ADD_L1-3 (owner mailing address),
+        values, and building characteristics. Returns up to 50 parcels
+        plus a total count. Other counties fall back to a manual-lookup
+        note until their tax layers are verified for owner fields.
+        """
+        county_lower = (county or "").strip().lower()
+        if not owner_name or not owner_name.strip():
+            return _error(owner_name or "", "Owner name required.", source="property_lookup")
+        safe = owner_name.strip().replace("'", "''").upper()
+
+        if county_lower == "dakota":
+            base = "http://gis2.co.dakota.mn.us/arcgis/rest/services/DCGIS_OL_PropertyInformation/MapServer"
+            fields = (
+                "TAXPIN,SITEADDRESS,FULLNAME,JOINT_OWNER,OWN_ADD_L1,OWN_ADD_L2,"
+                "OWN_ADD_L3,TOTALVAL,TOTAL_TAX,YEAR_BUILT,BEDS,BATH,MUNICIPALITY,P_CITY_ST_ZIP"
+            )
+            where = f"(UPPER(FULLNAME) LIKE '%{safe}%' OR UPPER(JOINT_OWNER) LIKE '%{safe}%')"
+            async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as client:
+                count_data = await _fetch_json(
+                    client, f"{base}/71/query",
+                    params={"where": where, "returnCountOnly": "true", "f": "json"},
+                )
+                total = (count_data or {}).get("count") if isinstance(count_data, dict) else None
+                data = await _fetch_json(
+                    client, f"{base}/71/query",
+                    params={
+                        "where": where, "outFields": fields, "f": "json",
+                        "returnGeometry": "false", "resultRecordCount": 50,
+                        "orderByFields": "TOTALVAL DESC",
+                    },
+                )
+            if data is None:
+                return _error(
+                    f"{county}/{owner_name}", "Dakota owner search failed.", source="dakota_gis"
+                )
+            features = data.get("features", []) if isinstance(data, dict) else []
+            if not features:
+                return _no_results(
+                    f"{county}/{owner_name}", f"No parcels owned by '{owner_name}' in {county.title()}."
+                )
+            parcels = [f.get("attributes", {}) for f in features]
+            return _ok(
+                county=county.title(),
+                owner_name=owner_name,
+                source="Dakota County Tax Parcels (ArcGIS)",
+                source_url=f"{base}/71",
+                total_parcels=total if isinstance(total, int) else len(parcels),
+                parcels=parcels,
+            )
+
+        portal_map = {
+            "ramsey": "https://maps.co.ramsey.mn.us/property/",
+            "hennepin": "https://www.hennepin.us/property",
+        }
+        return _ok(
+            county=county.title() if county else "",
+            owner_name=owner_name,
+            source="County tax records (manual lookup)",
+            source_url=portal_map.get(county_lower, ""),
+            parcels=[],
+            note=(
+                f"Owner-name parcel search is automated for Dakota County only so far. "
+                f"Search '{owner_name}' at the source_url in your browser for {county.title() or 'this county'}."
+            ),
+        )
+
+
 class LandlordLookup:
     """MN Secretary of State business search + HUD property lookup."""
 
@@ -737,6 +808,224 @@ class Statutes:
             )
 
 
+class LihtcLookup:
+    """HUD LIHTC property lookup via HUD eGIS ArcGIS (no key required).
+
+    Live query against the national Low-Income Housing Tax Credit
+    Properties layer — project name, owner/sponsor (COMPANY), address,
+    unit counts, and HUD ID. Full LIHTCPUB database remains a deep link.
+    """
+
+    _QUERY_URL = (
+        "https://egis.hud.gov/arcgis/rest/services/gotit/"
+        "LIHTCProperties/MapServer/0/query"
+    )
+    _FIELDS = (
+        "PROJECT,COMPANY,CONTACT,STD_ADDR,STD_CITY,STD_ST,STD_ZIP5,"
+        "LI_UNITS,N_UNITS,HUD_ID,METRO"
+    )
+    _MAX = 100
+
+    @staticmethod
+    def _esc(term: str) -> str:
+        return term.strip().replace("'", "''").upper()
+
+    async def search(
+        self,
+        name: str | None = None,
+        address: str | None = None,
+        city: str | None = None,
+        state: str = "MN",
+        hud_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Search LIHTC properties by project/owner name, address, or HUD ID."""
+        if not any([name, address, hud_id]):
+            return _error(
+                "", "Provide a name, address, or HUD ID.", source="hud_lihtc"
+            )
+        clauses: list[str] = []
+        if hud_id:
+            clauses.append(f"UPPER(HUD_ID) = '{self._esc(hud_id)}'")
+        if name:
+            n = self._esc(name)
+            clauses.append(
+                f"(UPPER(PROJECT) LIKE '%{n}%' OR UPPER(COMPANY) LIKE '%{n}%')"
+            )
+        if address:
+            a = self._esc(address)
+            clauses.append(f"UPPER(STD_ADDR) LIKE '%{a}%'")
+        if city:
+            clauses.append(f"UPPER(STD_CITY) = '{self._esc(city)}'")
+        if state:
+            clauses.append(f"UPPER(STD_ST) = '{self._esc(state)}'")
+        where = " AND ".join(f"({c})" for c in clauses) if clauses else "1=1"
+        async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as client:
+            data = await _fetch_json(
+                client,
+                self._QUERY_URL,
+                params={
+                    "where": where,
+                    "outFields": self._FIELDS,
+                    "f": "json",
+                    "returnGeometry": "false",
+                    "resultRecordCount": self._MAX,
+                    "orderByFields": "PROJECT",
+                },
+            )
+        if not isinstance(data, dict):
+            return _error(name or address or "", "HUD LIHTC lookup failed.", source="hud_lihtc")
+        if data.get("error"):
+            return _error(
+                name or address or "",
+                f"HUD LIHTC query error: {data['error'].get('message', data['error'])}",
+                source="hud_lihtc",
+            )
+        features = data.get("features", [])
+        if not features:
+            return _no_results(
+                name or address or hud_id or "",
+                "No LIHTC properties matched. Subsidized properties trigger extra federal eviction notice rules — check HUD USER for the full database.",
+            )
+        return _ok(
+            query={"name": name, "address": address, "city": city, "state": state, "hud_id": hud_id},
+            source="HUD LIHTC Properties (eGIS)",
+            source_url="https://egis.hud.gov/arcgis/rest/services/gotit/LIHTCProperties/MapServer",
+            database_url="https://www.huduser.gov/portal/datasets/lihtc.html",
+            properties=[f.get("attributes", {}) for f in features],
+            total=len(features),
+            note="LIHTC status means federal income-targeting rules apply (e.g. extended notice periods). Verify current compliance status in HUD's LIHTCPUB database.",
+        )
+
+
+class DossierLookup:
+    """Composite landlord dossier — fans one query out to every free source.
+
+    Input is an owner/entity name, a street address, or both. When an
+    address is given, parcels resolve owner names first, then each owner
+    name fans out to the owner-parcel search (all parcels that owner holds).
+    Court and business lookups run against the best available name.
+    MCRO/SOS stay deep-links (their portals block automation); everything
+    else returns live data.
+    """
+
+    _MCRO_CASE_SEARCH = "https://publicaccess.courts.state.mn.us/CaseSearch"
+    _SOS_SEARCH = "https://mblsportal.sos.mn.gov/Business/Search"
+    _LIHTC_SEARCH = "https://www.huduser.gov/portal/datasets/lihtc.html"
+
+    def _deep_links(self, name: str, county: str, address: str) -> dict[str, str]:
+        links = {
+            "mcro_cases": self._MCRO_CASE_SEARCH,
+            "mn_sos_business": (
+                f"{self._SOS_SEARCH}?SearchType=Contains&SearchValue={quote_plus(name)}&SearchCriteria=Name"
+                if name else self._SOS_SEARCH
+            ),
+            "hud_lihtc_database": self._LIHTC_SEARCH,
+        }
+        if county:
+            links["county_gis_portal"] = {
+                "dakota": "https://www.co.dakota.mn.us/GIS",
+                "hennepin": "https://www.hennepin.us/residents/property-tax-and-records",
+                "ramsey": "https://maps.co.ramsey.mn.us/property/",
+            }.get(county.lower(), "")
+        if address:
+            links["google_maps"] = f"https://www.google.com/maps/search/{quote_plus(address)}"
+        return links
+
+    async def dossier(
+        self,
+        name: str | None = None,
+        address: str | None = None,
+        county: str | None = None,
+        city: str | None = None,
+        property_id: str | None = None,
+        state: str = "MN",
+    ) -> dict[str, Any]:
+        if not any([name, address, property_id]):
+            return _error(
+                "", "Provide a name, address, or property ID.", source="dossier"
+            )
+
+        prop = PropertyLookup()
+        landlord = LandlordLookup()
+        courts = CourtScraper()
+        violations = Violations()
+        lihtc = LihtcLookup()
+
+        # Phase 1: resolve identity from address -> parcels -> owner names
+        parcel_results: list[dict[str, Any]] = []
+        owner_names: list[str] = []
+        if address and county:
+            addr_res = await prop.lookup_address(county, address)
+            parcel_results.append(addr_res)
+            for r in (addr_res.get("results") or []):
+                for key in ("OWNER_NAME", "FULLNAME", "TAXPAYER_NAME", "OWNER"):
+                    v = r.get(key)
+                    if v and v not in owner_names:
+                        owner_names.append(v)
+
+        # Phase 2: owner-name parcel search for each discovered owner (cap 3)
+        owner_parcels: list[dict[str, Any]] = []
+        search_names = [n for n in owner_names[:3]]
+        if name:
+            search_names.insert(0, name)
+        for n in dict.fromkeys(search_names):
+            if county:
+                res = await prop.lookup_by_owner(county, n)
+                owner_parcels.append(res)
+
+        # Best name for downstream lookups
+        primary = name or (owner_names[0] if owner_names else "")
+
+        # Phase 3: parallel fan-out on the remaining sources
+        import asyncio
+
+        tasks = {
+            "business": landlord.lookup_business(primary),
+            "evictions": courts.search_evictions(primary),
+            "lihtc": lihtc.search(
+                name=primary or None,
+                address=address or None,
+                city=city or None,
+                state=state,
+            ),
+        }
+        if property_id:
+            tasks["hud_property"] = landlord.lookup_owner(property_id)
+        if city and address:
+            tasks["violations"] = violations.city_inspections(city, address)
+        results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+        named = dict(zip(tasks.keys(), results))
+        for k, v in named.items():
+            if isinstance(v, Exception):
+                named[k] = _error(primary or "", f"{k} lookup failed: {v}", source=k)
+
+        all_parcels = []
+        total_parcels = 0
+        for op in owner_parcels:
+            for p in op.get("parcels") or []:
+                all_parcels.append(p)
+            tp = op.get("total_parcels")
+            if isinstance(tp, int):
+                total_parcels += tp
+
+        return _ok(
+            query={"name": name, "address": address, "county": county, "city": city, "property_id": property_id, "state": state},
+            dossier={
+                "owners": owner_names,
+                "parcels_by_address": parcel_results,
+                "parcels_by_owner": owner_parcels,
+                "all_parcels": all_parcels[:100],
+                "total_parcels": total_parcels or len(all_parcels),
+                "business_entity": named.get("business"),
+                "hud_property": named.get("hud_property"),
+                "lihtc": named.get("lihtc"),
+                "court_evictions": named.get("evictions"),
+                "violations": named.get("violations"),
+            },
+            deep_links=self._deep_links(primary, county or "", address or ""),
+        )
+
+
 class APIRegistry:
     """
     Central access point for all free API modules.
@@ -750,6 +1039,8 @@ class APIRegistry:
         self.violations = Violations()
         self.inspections = Inspections()
         self.statutes = Statutes()
+        self.lihtc = LihtcLookup()
+        self.dossier = DossierLookup()
 
 
 # Global registry instance
