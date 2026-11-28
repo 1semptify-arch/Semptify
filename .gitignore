@@ -327,3 +327,11 @@ sandbox/uploads/
 sandbox/vault/
 sandbox/*.log
 sandbox/__pycache__/
+
+# Runtime user data (coview sessions + legal workspace) — never commit
+data/coview/
+data/legal_workspace/
+
+# Sandbox one-shot outputs and backups
+sandbox/slice6_out/
+sandbox/drill_rows_backup_*.json
