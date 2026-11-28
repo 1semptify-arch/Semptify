@@ -17827,3 +17827,25 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - **Intake:** `intake-6fc5e88a` — 4 `alert()` calls remain in
   vault-portal.js (low); `intake-84bca1e4` — 3 `prompt()` sites remain in
   office_inbox/advocate_client_detail/office_signer (low).
+
+## 2026-11-26 — Landlord Dossier (free_api module, dev work)
+
+- **New:** GET /freeapi/dossier?name=&address=&county=&city=&property_id= — composite landlord lookup fanning out to county parcels, MN SOS deep-link, HUD eGIS, MCRO deep-link, city violations.
+- **New:** GET /freeapi/dossier/page — single-page UI (form -> dossier cards).
+- **free_api_pack.py:** PropertyLookup.lookup_by_owner (Dakota Tax Parcels layer 71: FULLNAME/JOINT_OWNER + mailing addr + values/tax/beds/baths/year — verified live, 31 parcels for test LLC); DossierLookup class; api.dossier registry entry.
+- Verified: py_compile clean; live Dakota owner search returns parcels with FULLNAME, SITEADDRESS, TOTALVAL, TOTAL_TAX.
+- Limits: owner-parcel search automated for Dakota only (Hennepin/Ramsey graceful manual links); MCRO/SOS remain deep-links by design (WAF/ToS).
+
+## 2026-11-26 — Landlord Dossier verified live
+
+- free_api_dossier FunctionGroupContract added to register.py; module_contract.json updated to 12 groups.
+- Verified over HTTP on :8001 — GET /freeapi/dossier/page = 200; GET /freeapi/dossier?name=ALDEN+POND+APARTMENTS&county=Dakota returns status ok, total_parcels=31, deep_links (mcro_cases, mn_sos_business, hud_lihtc_database, county_gis_portal).
+- tests/module_health/test_free_api.py passes (repo-wide coverage gate fails on single-file runs — expected, not a regression).
+- App left running on :8001 for inspection.
+
+## 2026-11-26 — LIHTC wired live into free_api
+
+- New LihtcLookup class: live ArcGIS query on HUD eGIS LIHTCProperties layer (national, no key) — search by project/owner name, address, city+state, or HUD ID. Returns PROJECT/COMPANY/address/LI_UNITS/N_UNITS/HUD_ID.
+- New endpoint GET /freeapi/lihtc; dossier fan-out now includes lihtc (state param, default MN); dossier page renders a LIHTC card.
+- free_api_lihtc FunctionGroupContract added (13 groups); module_contract.json updated.
+- Verified: /freeapi/lihtc?name=POND&state=MN = 6 MN properties; dossier?name=ASHWOOD+PONDS returns lihtc.properties[0].

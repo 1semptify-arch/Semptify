@@ -329,8 +329,9 @@ sandbox/*.log
 sandbox/__pycache__/
 
 # Runtime user data (coview sessions + legal workspace) — never commit
-data/coview/
-data/legal_workspace/
+app/data/coview/
+app/data/legal_workspace/
+app/data/.setup_complete
 
 # Sandbox one-shot outputs and backups
 sandbox/slice6_out/
