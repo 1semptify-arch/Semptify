@@ -25,6 +25,7 @@
 | # | File | What it gives you |
 | --- | --- | --- |
 | 6 | `docs/admin/MOTIVATIONS.md` | Foundational motivations, language rules, Information Integrity Standards |
+| 6a | `docs/OAUTH_STORAGE_IDENTITY_MODEL.md` | The whole model in one doc: storage-as-identity, one OAuth client for the ecosystem, the two storage surfaces, the four buckets, builder rules |
 | 7 | `docs/AI_TEAM_OPERATING_PROTOCOL.md` | Three-way collaboration protocol, decision authority matrix, batching rules |
 | 8 | `docs/adr/` — all ADRs (currently 0001–0011) | Permanent dated decisions (storage, navigation, attraction, banned motivations, language, open access, OCR privacy, information orchestrator, fact-check freshness, token storage, OAuth user-data storage) — never edited |
 | 9 | `SEMPTIFY_SYSTEM_MANIFEST.md` | Module registry: active/disabled modules, tier map, golden rules — **required before touching any module or router** |

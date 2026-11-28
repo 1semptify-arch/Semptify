@@ -140,6 +140,32 @@ register_function_group(
 register_function_group(
     FunctionGroupContract(
         module="free_api",
+        group_name="free_api_dossier",
+        title="Free API Landlord Dossier (SSOT)",
+        description="CANONICAL composite landlord lookup: fans one name/address/property query across county parcels, MN SOS, HUD, MCRO, and city violations. Returns a consolidated dossier plus deep links.",
+        inputs=("name", "address", "county", "city", "property_id"),
+        outputs=("dossier", "deep_links"),
+        dependencies=("app.modules.free_api.router",),
+        deterministic=True,
+    )
+)
+
+register_function_group(
+    FunctionGroupContract(
+        module="free_api",
+        group_name="free_api_lihtc",
+        title="Free API LIHTC Property Lookup (SSOT)",
+        description="CANONICAL search HUD LIHTC (Low-Income Housing Tax Credit) properties by name, address, city/state, or HUD ID via HUD eGIS. Returns subsidized-property records.",
+        inputs=("name", "address", "city", "state", "hud_id"),
+        outputs=("properties",),
+        dependencies=("app.modules.free_api.router",),
+        deterministic=True,
+    )
+)
+
+register_function_group(
+    FunctionGroupContract(
+        module="free_api",
         group_name="free_api_statutes",
         title="Free API Statute Lookup (SSOT)",
         description="CANONICAL retrieve MN statute text by section number. Returns the statute text.",

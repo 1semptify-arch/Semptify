@@ -1,0 +1,5 @@
+{
+  "module": "evil",
+  "folder_tree": ["crm/stolen"],
+  "notes": "Negative fixture — declares a path inside ANOTHER module's subtree; resolver must reject."
+}

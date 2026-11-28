@@ -1,0 +1,5 @@
+{
+  "module": "crm",
+  "folder_tree": ["crm", "crm/exports", "crm/imports"],
+  "notes": "CRM vault space: exports/imports of contacts+matters. Nested paths exercise the F-001 resolver."
+}

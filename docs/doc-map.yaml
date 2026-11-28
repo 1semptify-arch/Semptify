@@ -291,3 +291,15 @@
     - app/core/config.py
     - requirements.txt
   category: admin
+
+- doc: OAUTH_STORAGE_IDENTITY_MODEL.md
+  covers:
+    - app/core/user_id.py
+    - app/core/vault_paths.py
+    - app/core/privacy_aup.py
+    - app/core/oauth_token_manager.py
+    - app/modules/storage/router.py
+    - app/modules/onboarding/config.py
+    - app/services/storage/__init__.py
+    - app/services/storage/local_disk.py
+  category: admin
