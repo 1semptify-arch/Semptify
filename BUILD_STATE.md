@@ -17849,3 +17849,24 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - New endpoint GET /freeapi/lihtc; dossier fan-out now includes lihtc (state param, default MN); dossier page renders a LIHTC card.
 - free_api_lihtc FunctionGroupContract added (13 groups); module_contract.json updated.
 - Verified: /freeapi/lihtc?name=POND&state=MN = 6 MN properties; dossier?name=ASHWOOD+PONDS returns lihtc.properties[0].
+
+## 2026-11-29 — Degraded boot when DB unreachable (task-88719b3f, PR #360, devin)
+
+- **Root cause fixed:** Neon quota exhaustion / scale-to-zero stalls killed the
+  app in lifespan Stage 3 — `wipe_and_reset` + `SystemExit` before uvicorn
+  bound, so even DB-free `/healthz` timed out and the whole service read dead.
+- **New `app/core/degraded_mode.py`:** 8s-bounded DB probe + outermost
+  middleware. `app.state.db_degraded` ⇒ DB-bound paths return honest 503
+  (HTML page for browsers, JSON for APIs, `Retry-After: 60`); `/health*`,
+  `/static`, bill-proxy prefixes, `/`, `/readyz` keep working. 60s-throttled
+  background re-probe clears the flag on recovery — no redeploy needed.
+- **`app/main.py`:** probe before Stage 3; migrations/init_db/module-overrides
+  skipped when unreachable; middleware registered after the bill proxy so it
+  runs before checkpoint/storage/gate middleware.
+- **Feature flags:** no change needed — `app/core/features.py` already has
+  300s TTL cache + 1h failure backoff + defaults fallback.
+- **Verified live:** `DATABASE_URL` pointing at refused postgres → app binds,
+  `/healthz`=`/health`=`/`=200, static 200, `/tenant/contacts`=503,
+  `/api/auth/me`=503 `{"status":"degraded"}`. Normal sqlite boot unchanged.
+- **Pending:** manual deploy — autoDeploy is OFF and prod is intentionally
+  down until the Neon quota reset 2026-12-01 (Brad's call, task-ac743acd).
