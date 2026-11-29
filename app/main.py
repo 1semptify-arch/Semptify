@@ -614,10 +614,26 @@ async def lifespan(_app: FastAPI):
                 lifespan_logger.error("   ❌ Migration verification error: %s", e)
                 return False
 
-        await run_stage(3, TOTAL_STAGES, "Database Migrations", run_migrations, verify_migrations)
+        # --- DB reachability gate ---
+        # When the database is unreachable (Neon quota exhausted, suspended
+        # compute, network partition) the app still boots and binds the port:
+        # DB-free routes (health probes, static, bill proxy, landing) keep
+        # working and DegradedModeMiddleware serves an honest 503 for
+        # DB-bound paths. A dead DB must never again SystemExit before bind.
+        from app.core.degraded_mode import probe_database
 
-        # --- STAGE 3c: Initialize Database (create_all for non-managed tables) ---
-        await run_stage(3, TOTAL_STAGES, "Initialize Database", init_database, verify_database)
+        db_reachable = await probe_database()
+        _app.state.db_degraded = not db_reachable
+        if db_reachable:
+            await run_stage(3, TOTAL_STAGES, "Database Migrations", run_migrations, verify_migrations)
+
+            # --- STAGE 3c: Initialize Database (create_all for non-managed tables) ---
+            await run_stage(3, TOTAL_STAGES, "Initialize Database", init_database, verify_database)
+        else:
+            lifespan_logger.warning(
+                "   ⚠️  DATABASE UNREACHABLE — skipping migrations/init; "
+                "booting in DEGRADED mode (DB-bound paths return 503)"
+            )
 
         # --- STAGE 3d: Initialize module_overrides schema + warm cache ---
         async def init_module_overrides():
@@ -651,7 +667,10 @@ async def lifespan(_app: FastAPI):
         def verify_module_overrides():
             return True
 
-        await run_stage(3, TOTAL_STAGES, "Module Overrides Init", init_module_overrides, verify_module_overrides)
+        if db_reachable:
+            await run_stage(3, TOTAL_STAGES, "Module Overrides Init", init_module_overrides, verify_module_overrides)
+        else:
+            lifespan_logger.warning("   ⚠️  Module Overrides Init skipped (degraded)")
 
         # --- STAGE 3.5: Load Module Contracts ---
         async def load_contracts():
@@ -6700,6 +6719,14 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
     _register_bill_platform_proxy(fastapi_app)
 
     register_stateless_routes(fastapi_app)
+
+    # Degraded mode: registered after every other add_middleware call so it
+    # runs FIRST (outermost). When app.state.db_degraded is set by the
+    # lifespan's DB probe, DB-bound paths short-circuit to an honest 503
+    # before the checkpoint/storage/gate middleware can hit the dead DB.
+    from app.core.degraded_mode import degraded_mode_dispatch
+
+    fastapi_app.middleware("http")(degraded_mode_dispatch)
 
     # Load module contracts now so the post-mount audit sees them. The lifespan
     # also calls load_all_contracts, but the registry is idempotent.
