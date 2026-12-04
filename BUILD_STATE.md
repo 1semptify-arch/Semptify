@@ -17868,5 +17868,22 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - **Verified live:** `DATABASE_URL` pointing at refused postgres → app binds,
   `/healthz`=`/health`=`/`=200, static 200, `/tenant/contacts`=503,
   `/api/auth/me`=503 `{"status":"degraded"}`. Normal sqlite boot unchanged.
-- **Pending:** manual deploy — autoDeploy is OFF and prod is intentionally
-  down until the Neon quota reset 2026-12-01 (Brad's call, task-ac743acd).
+- **Deployed:** manual Render deploy `dep-dc7fggsipgvc7388bbp0` went live
+  2026-12-01 on commit `3ca1bfb7`. Verified production `/healthz`, `/`, `/bill`,
+  and `/readyz` all returned 200; `/readyz` reported `database=true` and Neon
+  `alembic_version` matched repository head `20261110_voice_post_flags`.
+
+## 2026-12-04 — Freshness cron endpoints reachable (PR #362, devin)
+
+- **Fixed:** `/api/data-freshness/cron/daily-refresh` and
+  `/api/data-freshness/cron/hourly-deadlines` were documented as external
+  Render-compatible cron triggers but were not in the storage middleware public
+  path set, so external callers received 401 `storage_required`. Added both
+  paths beside `verify-landing-claims` in `app/core/storage_middleware.py`.
+- **Fixed:** `tools/cron/verify_landing_claims.py` now sends an explicit
+  User-Agent because Cloudflare bot-checks the default urllib user agent
+  (error 1010) before Render sees the request.
+- **Deployed:** manual Render deploy `dep-dc9aj78m7kps73fudhmg` went live on
+  merge commit `073a0c1b`. The external scheduler `tools/app_cron_runner.py`
+  was wired to Task Scheduler and all three cron endpoints were verified 200
+  after deploy.
