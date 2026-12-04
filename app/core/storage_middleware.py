@@ -148,6 +148,8 @@ PUBLIC_PATHS: set[str] = {
     # Public landing facts and cron endpoints
     "/api/landing/facts",
     "/api/data-freshness/cron/verify-landing-claims",
+    "/api/data-freshness/cron/daily-refresh",
+    "/api/data-freshness/cron/hourly-deadlines",
     # Public forms — anonymous submissions + public lists (public_forms router,
     # explicitly designed "public, no auth": voice board, tool requests,
     # contact, feedback, anonymous stories, tenant autofill)
