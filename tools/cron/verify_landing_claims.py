@@ -16,7 +16,12 @@ def main() -> int:
     req = urllib.request.Request(
         endpoint,
         method="POST",
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            # Cloudflare bot-checks the default Python-urllib UA (error 1010)
+            # before the request ever reaches Render — a browser UA is required.
+            "User-Agent": "semptify-cron/1.0 (+https://semptify.org)",
+        },
         data=b"{}",
     )
 
