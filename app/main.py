@@ -4355,6 +4355,138 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
         raise HTTPException(status_code=400, detail=f"Unknown setup step: {step}")
 
     # =========================================================================
+    # Settings Page
+    # =========================================================================
+
+    _SETTINGS_PROVIDER_LABELS = {
+        "google_drive": "Google Drive",
+        "dropbox": "Dropbox",
+        "onedrive": "OneDrive",
+    }
+
+    @fastapi_app.get("/settings", response_class=HTMLResponse)
+    async def settings_page(request: Request):
+        """Serve the settings page with vault-hydrated identity + preferences.
+
+        Guard mirrors the page_router contract guard this route replaces:
+        no user cookie → welcome/root, invalid storage user → reconnect.
+        Vault hydration is best-effort — unreadable or absent settings must
+        never break the page load (same posture as the setup wizard).
+        """
+        from app.core.storage_middleware import is_valid_storage_user
+        from app.core.user_id import COOKIE_USER_ID, get_provider_from_user_id
+
+        _raw = request.cookies.get(COOKIE_USER_ID)
+        user_id = str(_raw) if _raw is not None else None
+        if not user_id:
+            root_stage = navigation.get_stage("root")
+            root_path = root_stage.path if root_stage else "/"
+            return ssot_redirect(root_path, context="settings no user cookie")
+        if not is_valid_storage_user(user_id):
+            reconnect_stage = navigation.get_stage("storage_reconnect")
+            reconnect_path = reconnect_stage.path if reconnect_stage else "/storage/reconnect"
+            return ssot_redirect(reconnect_path, context="settings reconnect required")
+
+        profile: dict = {}
+        settings_data: dict = {}
+        try:
+            from app.core.auto_refresh import ensure_valid_token
+            from app.core.user_settings import load_identity, load_settings
+            from app.services.storage import get_provider
+
+            uid = extract_user_id(request)
+            if uid:
+                token_ok, tok, _status = await ensure_valid_token(uid)
+                if token_ok and tok and tok.access_token:
+                    storage = get_provider(
+                        get_provider_from_user_id(uid) or tok.provider,
+                        access_token=tok.access_token,
+                    )
+                    profile = await load_identity(storage)
+                    settings_data = await load_settings(storage)
+        except Exception as exc:
+            logger.debug("Settings hydrate skipped: %s", exc)
+
+        provider_name = get_provider_from_user_id(user_id)
+        return templates.TemplateResponse(
+            request,
+            "pages/settings.html",
+            {
+                "user": {
+                    "name": profile.get("name", ""),
+                    "email": profile.get("email", ""),
+                },
+                "privacy": settings_data.get("privacy", {}),
+                "notifications": settings_data.get("notifications", {}),
+                "storage": {
+                    "provider": _SETTINGS_PROVIDER_LABELS.get(
+                        provider_name or "", provider_name or "No provider connected"
+                    ),
+                    "status": "Connected",
+                },
+            },
+        )
+
+    @fastapi_app.post("/settings")
+    async def settings_save(request: Request, user: UserContext = Depends(yellow_access)):
+        """Persist settings-page fields to the user's own vault.
+
+        Identity fields (name, email) merge into records/profile.json so
+        setup-wizard keys survive; privacy + notification preferences write
+        to records/settings.json. SSOT privacy rule: nothing user-keyed
+        lands in Semptify's DB.
+        """
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+
+        name = str(body.get("name") or "").strip()
+        email = str(body.get("email") or "").strip()
+        if email and "@" not in email:
+            raise HTTPException(status_code=400, detail="Email address looks incomplete")
+
+        privacy_in = body.get("privacy")
+        notifications_in = body.get("notifications")
+        privacy = privacy_in if isinstance(privacy_in, dict) else {}
+        notifications = notifications_in if isinstance(notifications_in, dict) else {}
+
+        from app.core.user_settings import save_identity, save_settings
+        from app.services.storage import get_provider
+
+        storage = get_provider(user.provider.value, access_token=user.access_token)
+        try:
+            if not await save_identity(storage, name=name, email=email):
+                raise HTTPException(status_code=502, detail="Could not save profile to storage")
+            if not await save_settings(storage, privacy=privacy, notifications=notifications):
+                raise HTTPException(status_code=502, detail="Could not save settings to storage")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error("Settings save failed: %s", exc)
+            raise HTTPException(status_code=502, detail="Could not save settings to storage") from exc
+        return {"status": "saved"}
+
+    @fastapi_app.post("/settings/reset")
+    async def settings_reset(user: UserContext = Depends(yellow_access)):
+        """Restore all settings-page preferences to their defaults."""
+        from app.core.user_settings import reset_settings
+        from app.services.storage import get_provider
+
+        storage = get_provider(user.provider.value, access_token=user.access_token)
+        try:
+            if not await reset_settings(storage):
+                raise HTTPException(status_code=502, detail="Could not reset settings in storage")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error("Settings reset failed: %s", exc)
+            raise HTTPException(status_code=502, detail="Could not reset settings in storage") from exc
+        return {"status": "reset"}
+
+    # =========================================================================
     # Eviction Defense Page
     # =========================================================================
 

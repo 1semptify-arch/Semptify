@@ -1,3 +1,44 @@
+## Session — 2026-12-08 — POST /settings save handler + vault-backed settings (devin, task task-75466e51)
+
+**Context:** intake-triage-2026-11-29 — `pages/settings.html` fetch() POSTs
+JSON to `/settings`, but no POST handler existed (405). Same missing-backend
+pattern as POST /setup (task-44171189). GET /settings was served by the
+generic page_router with no user/vault context, so fields rendered blank.
+
+**Done:**
+- `app/core/user_settings.py` (new) — vault-resident settings per the
+  ADR-0008 §2.7 / experience_token pattern: privacy + notification prefs
+  in `records/settings.json` (new `VAULT_SETTINGS_FILE`), name/email merged
+  into `records/profile.json` preserving setup-wizard keys. `_read_json`
+  uses `file_exists` so transient read errors raise instead of silently
+  clobbering profile keys on merge.
+- `app/main.py` — `GET /settings` moved off page_router (added to
+  `_SKIP_ROUTES`) so it can hydrate identity + prefs from the vault
+  (best-effort, same posture as GET /setup); guard mirrors the page_router
+  contract guard (no cookie → root, invalid storage user → reconnect).
+  `POST /settings` (yellow_access) validates + persists both vault files;
+  `POST /settings/reset` restores defaults. `/settings/delete-account`
+  remains unimplemented (404, same as before — no self-serve deletion
+  backend exists; GDPR scaffolding is dormant).
+- No FunctionGroupContract added: `/settings` + `/settings/reset` are
+  auth-gated non-public paths (`is_public_path` → False), so route-audit
+  coverage isn't required — verified live. An initial contract attempt
+  failed contract_route_check (page_router has no product-manifest entry)
+  and was dropped.
+- Defaults: analytics opt-in OFF (privacy posture), profile/case-data
+  visibility OFF, email alerts + deadline reminders ON.
+
+**Verified:** `py_compile` clean on all touched files. Full app boot
+blocked locally by pre-existing env issue (intake-b9c1c5bf): App Control
+policy blocks greenlet/asyncpg DLLs → DB unreachable → degraded mode 503s
+all DB-bound paths. Worked around for boot: asyncpg stubbed via
+sys.modules; app reached "ALL STAGES COMPLETE" + healthz 200. Live route
+checks limited to degraded-mode behavior (503 on /settings — expected).
+`app/core/user_settings.py` verified end-to-end against LocalDiskProvider:
+11/11 checks — defaults, save round-trip, profile merge preserves
+role/source, reset restores defaults. pytest still blocked by same env
+issue.
+
 ## Session — 2026-11-23 — POST /setup endpoint: wizard profile + first case persist (swe-2, task task-44171189)
 
 **Context:** intake-85f2d845 — the setup wizard's Next/Finish called
