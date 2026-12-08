@@ -1,6 +1,6 @@
 ---
 mode: agent
-description: Verify, compile, test, commit, and push all work to main so Render deploys it
+description: Verify, compile, test, commit, and ship all work via branch + PR so Render deploys it
 ---
 
 # Ship Prompt
@@ -95,7 +95,13 @@ Run: `git commit -m "<message>"` in cwd `<repo_root>`.
 
 ---
 
-### Step 6 — Push to the real GitHub remote
+### Step 6 — Ship via branch + PR (main is PR-only)
+
+**`main` on `1semptify-arch/Semptify` is protected by a repository ruleset**
+(GH013: "Changes must be made through a pull request"). Direct pushes are
+always rejected — do NOT attempt `git push <remote> main`; go straight to
+the PR flow. (Updated 2026-12-08: the old try-main-then-fallback path wasted
+a guaranteed-failed push on every ship.)
 
 **Do not assume the remote named `origin` points at GitHub.** Some checkouts (e.g.
 `modules\app-semptify-fastapi`) have `origin` pointing at a local path (another checkout on
@@ -104,28 +110,21 @@ disk), with the actual GitHub remote under a different name (e.g. `github-direct
 1. Run `git remote -v` in cwd `<repo_root>` and identify the remote whose URL is
    `https://github.com/1semptify-arch/Semptify.git` — use that remote name for the push, not
    whichever is literally named `origin`.
-2. Run: `git push <github-remote-name> main` in cwd `<repo_root>`.
-3. **If the push is rejected with a branch-protection error** (`GH013: Repository rule
-   violations`, "Changes must be made through a pull request"): do not force-push or bypass
-   this. Instead:
-   - `git checkout -b <descriptive-branch-name>`
-   - `git push <github-remote-name> <descriptive-branch-name>`
-   - `gh pr create --repo 1semptify-arch/Semptify --base main --head <descriptive-branch-name> --title "<title>" --body "<summary + test plan>"`
-   - Report the PR URL to the user and STOP. Do not merge it yourself — the user reviews and
-     merges via the GitHub UI.
-   - Switch back to `main` locally (`git checkout main`) once the branch is pushed.
+2. `git checkout -b <descriptive-branch-name>`
+3. `git push <github-remote-name> <descriptive-branch-name>`
+4. `gh pr create --repo 1semptify-arch/Semptify --base main --head <descriptive-branch-name> --title "<title>" --body "<summary + test plan>"`
+5. Report the PR URL to the user and STOP. Do not merge it yourself — the user reviews and
+   merges via the GitHub UI.
+6. Switch back to `main` locally (`git checkout main`) once the branch is pushed.
 
 ---
 
-### Step 7 — Confirm pushed
+### Step 7 — Confirm the PR is up
 
-Run: `git log --oneline -3` in cwd `<repo_root>` (if pushed directly to main), or
-`gh pr view <number> --repo 1semptify-arch/Semptify --json number,title,url,mergeable` (if a PR
-was opened).
+Run: `gh pr view <number> --repo 1semptify-arch/Semptify --json number,title,url,mergeable`
 
-Tell the user either:
-- "Render is now deploying commit [hash]. Check <https://dashboard.render.com> to watch the deploy log." (direct push case), or
-- "Opened PR #[number] at [url] — branch protection requires review before this reaches main and deploys." (PR case)
+Tell the user: "Opened PR #[number] at [url] — branch protection requires review before
+this reaches main and deploys. Render deploys after merge."
 
 ---
 
@@ -139,11 +138,8 @@ Update `<repo_root>\BUILD_STATE.md` with:
 - What is known broken or pending
 - What the next session should start with
 
-If pushing directly succeeded, commit this separately:
-Run: `git add BUILD_STATE.md && git commit -m "docs: update BUILD_STATE after session ship" && git push <github-remote-name> main` in cwd `<repo_root>`.
-
-If a PR was opened in Step 6, fold the BUILD_STATE.md update into that same PR instead of a
-separate direct-to-main commit (it will also be blocked by branch protection).
+Commit this on the PR branch and push — it updates the open PR automatically:
+Run: `git add BUILD_STATE.md && git commit -m "docs: update BUILD_STATE after session ship" && git push <github-remote-name> <descriptive-branch-name>` in cwd `<repo_root>`
 
 ---
 
