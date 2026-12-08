@@ -105,6 +105,11 @@ VAULT_RECORDS_FILE = normalize_cloud_path(f"{VAULT_RECORDS}/records.json")
 # role label). Plain JSON record, user-owned; not an overlay anchor.
 VAULT_PROFILE_FILE = normalize_cloud_path(f"{VAULT_RECORDS}/profile.json")
 
+# Per-user settings — privacy + notification preferences edited on the
+# Settings page, plus the identity fields (name, email) merged into
+# profile.json. Plain JSON record, user-owned; not an overlay anchor.
+VAULT_SETTINGS_FILE = normalize_cloud_path(f"{VAULT_RECORDS}/settings.json")
+
 # Per-user derived-data anchor for computed tenant artifacts (pattern detection
 # records first). Derived means regenerated from vault documents — still
 # tenant-owned, so it lives in the user's cloud, not the server DB.
