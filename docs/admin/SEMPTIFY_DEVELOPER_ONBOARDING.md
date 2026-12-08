@@ -308,11 +308,18 @@ Both must return with no output (exit code 0 = clean).
 
 ### Step 9 — Ship it
 
+`main` is protected by the `protect-main` ruleset — direct pushes are rejected
+(GH013). Ship via a branch and pull request:
+
 ```powershell
+git checkout -b feat/your-module
 git add app/modules/your_module/ app/core/product_manifest.py alembic/versions/
 git commit -m "feat: add your_module — brief description"
-git push origin main
+git push -u origin feat/your-module
+gh pr create --base main --title "feat: add your_module" --body "<summary + test plan>"
 ```
+
+Open the PR, let CI run, and merge through the GitHub UI. Render deploys after merge.
 
 ---
 
@@ -390,7 +397,7 @@ POST /api/capabilities/{user_id}/grant
 
 ## 10. Pre-Ship Checklist
 
-Before opening a pull request or pushing to main, verify every item:
+Before opening a pull request, verify every item:
 
 - [ ] Blueprint written and approved by project owner
 - [ ] Blueprint saved to `docs/blueprints/your_module_name_blueprint.md` with status `BUILT`
