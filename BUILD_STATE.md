@@ -17887,3 +17887,36 @@ sessions); embedded images are dropped from edited exports (noted to user).
   merge commit `073a0c1b`. The external scheduler `tools/app_cron_runner.py`
   was wired to Task Scheduler and all three cron endpoints were verified 200
   after deploy.
+
+## 2026-12-07 — Law Library citation corrections (task-a5b7648b, devin)
+
+- **Source:** semptify-site verification (`task-2be6decd`,
+  `semptify-site/docs/law-library-verification-2026-12-07.md`) found ~15
+  wrong/dead citations in the app-side law data that the site exports.
+- **Fixed in `app/modules/law_library/expanded_laws.py` (16 entries):**
+  - Wrong-section cites corrected: CoC 42 U.S.C. § 11302 → §§ 11381–11389;
+    ESG § 11371 → §§ 11371–11378; HQS 24 C.F.R. § 982.401 → § 5.703;
+    APS/emergency services § 626.5571 → § 626.557 (subd. 11c for emergency);
+    financial exploitation § 609.2325 → § 609.2335; tenant organizing
+    § 504B.285 → § 504B.212; prompt payment repealed § 326.975 →
+    § 337.10 subd. 3 (verified live on revisor.mn.gov).
+  - Fabricated/false-content entries rewritten honestly:
+    `minneapolis_rent_control_and_just_cause` (no rent control exists — now
+    describes Charter § 4.1(g) authorization + Minneapolis Code § 244.2060
+    notice), `st_paul_rental_housing_registry` (no rental license — now
+    Fire CO ch. 40 + DSI), `minnesota_notice_of_sale_new_owner` (§ 504B.151
+    is distressed-sales only — now describes lease/deposit running to new
+    owner), `minnesota_unconscionable_lease_terms` (no MN statute — now
+    common-law framing + UCC 2A-203 analogy), `emotional_support_animals_hud`
+    (FHEO-2020-01 withdrawn Sept 2025 — now cites 42 U.S.C. § 3604(f)(3)(B)).
+  - St. Paul rent stabilization cite corrected to Legislative Code ch. 193A
+    (3% cap, real program).
+- **Fixed in `app/modules/law_library/router.py`:** `assistance_animals`
+  entry dropped withdrawn FHEO-2020-01 cite → 42 U.S.C. § 3604(f)(3)(B) +
+  24 C.F.R. § 100.204, withdrawal noted in key_points.
+- **Verified:** py_compile clean; ALL_LAWS loads (119 entries, all required
+  fields); zero stale citations remain. Full pytest suite not run — local
+  conftest import fails on asyncpg C-extension in this environment
+  (pre-existing, unrelated to change).
+- **Pending:** PR + merge to main (PR-only); semptify-site re-export will
+  pick up corrected data on next `tools/export_phase2.py` run.

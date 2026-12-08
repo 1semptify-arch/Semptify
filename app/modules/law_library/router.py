@@ -382,11 +382,11 @@ ADA_DISABILITY_LAWS = {
     "assistance_animals": {
         "id": "assistance_animals",
         "title": "Assistance Animals in Housing (FHA/Section 504)",
-        "citation": "24 C.F.R. § 100.204; HUD FHEO Notice 2020-01",
+        "citation": "42 U.S.C. § 3604(f)(3)(B); 24 C.F.R. § 100.204",
         "category": "disability",
         "subcategory": "reasonable_accommodations",
         "jurisdiction": "federal",
-        "summary": "Federal guidance on assistance animals as reasonable accommodations in housing, distinct from ADA service animals.",
+        "summary": "Federal law on assistance animals as reasonable accommodations in housing, distinct from ADA service animals. HUD's 2020 guidance notice on this topic was withdrawn in September 2025; the statutory and regulatory duties remain.",
         "key_points": [
             "Two types: Service Animals and Emotional Support Animals (ESAs)",
             "Service animals perform tasks related to disability",
@@ -397,10 +397,11 @@ ADA_DISABILITY_LAWS = {
             "Cannot require special training or certification",
             "Breed/size/weight restrictions generally don't apply",
             "Can deny if animal poses direct threat or causes substantial damage",
+            "HUD withdrew FHEO Notice 2020-01 in September 2025 — the Fair Housing Act duty itself remains",
         ],
         "full_text": "An assistance animal is not a pet. It is an animal that works, provides assistance, or performs tasks for the benefit of a person with a disability, or that provides emotional support that alleviates one or more identified effects of a person's disability...",
         "related_forms": ["assistance_animal_request", "healthcare_provider_letter"],
-        "effective_date": "2020-01-28",
+        "effective_date": "1988-09-13",
         "documentation": "Healthcare provider letter for ESAs describing disability-related need",
     },
     "reasonable_accommodations": {
