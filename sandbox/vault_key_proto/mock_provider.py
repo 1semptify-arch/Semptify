@@ -20,6 +20,11 @@ class MockProvider:
         self.fail_next_writes: int = 0        # next N uploads raise
         self.truncate_next_write: bool = False  # next upload silently truncates
         self.offline: bool = False            # everything raises
+        # Targeted fault injection — lets a test hit vault.config specifically
+        # rather than whichever write happens to be first.
+        self.fail_path_fragment: str | None = None
+        self.fail_fragment_writes: int = 0
+        self.truncate_path_fragment: str | None = None
 
     # -- internal helpers -------------------------------------------------
     def _gate(self):
@@ -40,13 +45,25 @@ class MockProvider:
     def upload_file(self, folder_path: str, name: str, content: bytes) -> bool:
         self._gate()
         self.calls.append(("upload_file", f"{folder_path}/{name}"))
+        path = f"{folder_path}/{name}"
         if self.fail_next_writes > 0:
             self.fail_next_writes -= 1
             raise ConnectionError("write failed (injected)")
+        if (
+            self.fail_path_fragment
+            and self.fail_path_fragment in path
+            and self.fail_fragment_writes > 0
+        ):
+            self.fail_fragment_writes -= 1
+            raise ConnectionError("targeted write failed (injected)")
         if folder_path not in self._folders:
             raise RuntimeError(f"parent folder missing: {folder_path}")
-        if self.truncate_next_write:
+        truncate = self.truncate_next_write or (
+            self.truncate_path_fragment and self.truncate_path_fragment in path
+        )
+        if truncate:
             self.truncate_next_write = False
+            self.truncate_path_fragment = None
             content = content[: max(1, len(content) // 2)]  # silent truncation
         self._folders[folder_path][name] = bytes(content)
         return True
