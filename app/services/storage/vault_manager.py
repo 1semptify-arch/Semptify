@@ -86,181 +86,15 @@ def decrypt_token(encrypted: bytes, user_id: str) -> MasterToken:
 # =============================================================================
 
 
-def generate_rehome_html(user_id: str, provider: str, base_url: str) -> str:
+def generate_rehome_html(user_id: str, provider: str, base_url: str, capability: str) -> str:
+    """Deprecated delegate — canonical implementation is app.core.rehome.
+
+    Kept only so stale imports fail loud at the signature (capability is
+    required) instead of silently producing the old insecure GET-link page.
     """
-    Generate Rehome.html - the reconnection script users click to sync new devices.
-    This file is stored in user's cloud storage root Semptify5.0 folder.
-    """
-    from app.core.user_id import parse_user_id
+    from app.core.rehome import generate_rehome_html as _canonical
 
-    _, role, _ = parse_user_id(user_id)
-
-    provider_names = {"google_drive": "Google Drive", "dropbox": "Dropbox", "onedrive": "OneDrive"}
-    provider_display = provider_names.get(provider, provider)
-
-    provider_icons = {"google_drive": "🔷", "dropbox": "📦", "onedrive": "☁️"}
-    provider_icon = provider_icons.get(provider, "📁")
-
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Semptify - Reconnect Device</title>
-    <style>
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: #f8fafc;
-        }}
-        .container {{
-            background: #1e293b;
-            border-radius: 20px;
-            padding: 40px;
-            max-width: 420px;
-            text-align: center;
-            box-shadow: 0 25px 50px rgba(0,0,0,0.5);
-            border: 1px solid #334155;
-        }}
-        .logo {{ font-size: 3.5rem; margin-bottom: 15px; }}
-        h1 {{ font-size: 1.8rem; margin-bottom: 8px; color: #f8fafc; }}
-        .subtitle {{ color: #94a3b8; margin-bottom: 25px; font-size: 0.95rem; }}
-        .info-box {{
-            background: #334155;
-            border-radius: 12px;
-            padding: 20px;
-            margin-bottom: 25px;
-            text-align: left;
-        }}
-        .info-row {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 10px 0;
-            border-bottom: 1px solid #475569;
-        }}
-        .info-row:last-child {{ border-bottom: none; }}
-        .info-label {{ color: #94a3b8; font-size: 0.9rem; }}
-        .info-value {{ font-weight: 600; display: flex; align-items: center; gap: 8px; }}
-        .btn {{
-            width: 100%;
-            padding: 16px 30px;
-            font-size: 1.1rem;
-            font-weight: 600;
-            border: none;
-            border-radius: 12px;
-            cursor: pointer;
-            transition: all 0.2s;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 10px;
-        }}
-        .btn-primary {{
-            background: linear-gradient(135deg, #3b82f6, #8b5cf6);
-            color: white;
-        }}
-        .btn-primary:hover {{
-            transform: translateY(-2px);
-            box-shadow: 0 10px 30px rgba(59,130,246,0.4);
-        }}
-        .btn-primary:active {{ transform: translateY(0); }}
-        .status {{
-            margin-top: 20px;
-            padding: 15px;
-            border-radius: 10px;
-            display: none;
-            font-size: 0.95rem;
-        }}
-        .status.loading {{
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 10px;
-            background: #334155;
-        }}
-        .status.error {{
-            display: block;
-            background: rgba(239,68,68,0.2);
-            color: #ef4444;
-        }}
-        .spinner {{
-            width: 20px;
-            height: 20px;
-            border: 3px solid #475569;
-            border-top-color: #3b82f6;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-        }}
-        @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
-        .security-note {{
-            margin-top: 20px;
-            padding: 12px;
-            background: rgba(16,185,129,0.1);
-            border-radius: 8px;
-            font-size: 0.8rem;
-            color: #10b981;
-        }}
-        .security-note strong {{ display: block; margin-bottom: 4px; }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="logo">🏠</div>
-        <h1>Welcome Back</h1>
-        <p class="subtitle">Reconnect this device to your Semptify account</p>
-
-        <div class="info-box">
-            <div class="info-row">
-                <span class="info-label">Storage Provider</span>
-                <span class="info-value">{provider_icon} {provider_display}</span>
-            </div>
-            <div class="info-row">
-                <span class="info-label">Account Type</span>
-                <span class="info-value" style="text-transform: capitalize;">🏷️ {role or "User"}</span>
-            </div>
-            <div class="info-row">
-                <span class="info-label">Account ID</span>
-                <span class="info-value" style="font-family: 'SF Mono', Monaco, monospace; font-size: 0.85rem;">🔑 {user_id}</span>
-            </div>
-        </div>
-
-        <!-- Direct link: works from file:// without any JS fetch restrictions -->
-        <a href="{base_url}/storage/rehome/{user_id}" class="btn btn-primary" id="rehomeBtn">
-            <span>🔗</span> Connect This Device
-        </a>
-
-        <div class="status" id="status"></div>
-
-        <div class="security-note">
-            <strong>🔒 Secure Connection</strong>
-            Your data stays encrypted in your {provider_display}.
-            Semptify never stores your files on external servers.
-        </div>
-
-        <div style="margin-top:16px; font-size:0.8rem; color:#64748b;">
-            If the button doesn't work, copy this link into your browser:<br>
-            <code style="word-break:break-all; color:#94a3b8;">{base_url}/storage/rehome/{user_id}</code>
-        </div>
-    </div>
-
-    <script>
-        // NOTE: This file is opened from cloud storage (file:// origin).
-        // Do NOT use fetch() here — file:// cannot make network requests.
-        // Navigation via href works fine; fetch() is blocked by browser security.
-
-        // Auto-redirect after 1.5s so user doesn't even need to click
-        setTimeout(() => {{
-            window.location.href = "{base_url}/storage/rehome/{user_id}";
-        }}, 1500);
-    </script>
-</body>
-</html>"""
+    return _canonical(user_id, provider, base_url, capability)
 
 
 def generate_vault_manifest(user_id: str, created_at: str) -> str:
@@ -573,13 +407,15 @@ class VaultManager:
             )
             created.append({"type": "file", "path": DEVICE_KEYS_FILE})
 
-            # Create Rehome.html
-            rehome_html = generate_rehome_html(self.user_id, provider_name, self.base_url)
-            await self.storage.upload_file(
-                file_content=rehome_html.encode(),
-                destination_path=SEMPTIFY_ROOT,
-                filename="Rehome.html",
-                mime_type="text/html",
+            # Create the rehome pair (rehome.json hash record + Rehome.html
+            # bearer credential) through the one canonical writer.
+            from app.core.rehome import ensure_rehome_pair
+
+            await ensure_rehome_pair(
+                storage=self.storage,
+                user_id=self.user_id,
+                provider=provider_name,
+                base_url=self.base_url,
             )
             created.append({"type": "file", "path": REHOME_FILE})
 
@@ -761,17 +597,18 @@ class VaultManager:
 
             provider_name = token.provider or "google_drive"
 
-            # Generate rehome HTML
-            rehome_html = generate_rehome_html(self.user_id, provider_name, self.base_url)
+            # Rotation: a fresh capability invalidates every old Rehome.html
+            # copy immediately. This is the revocation path for exposed files.
+            from app.core.rehome import ensure_rehome_pair
 
-            # Upload to storage
-            await self.storage.upload_file(
-                file_content=rehome_html.encode(),
-                destination_path=SEMPTIFY_ROOT,
-                filename="Rehome.html",
-                mime_type="text/html",
+            pair = await ensure_rehome_pair(
+                storage=self.storage,
+                user_id=self.user_id,
+                provider=provider_name,
+                base_url=self.base_url,
+                force_rotate=True,
             )
-            return True
+            return pair["status"] == "rotated"
         except Exception as e:
             logger.error("Failed to regenerate rehome file: %s", e)
             return False

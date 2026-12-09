@@ -12,7 +12,6 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.rehome import generate_rehome_html
 from app.core.utc import utc_now
 from app.core.vault_paths import (
     AUTH_FOLDER,
@@ -157,29 +156,31 @@ class VaultInstaller:
             except Exception as e:
                 results["errors"].append(f"Failed to create {destination_path}/{filename}: {str(e)}")
 
-        # Rehome.html — written directly to SEMPTIFY_ROOT (not inside Vault/)
-        # VaultClient.upload() prepends VAULT_ROOT so we use the storage provider directly.
+        # Rehome pair — rehome.json (hash record) + Rehome.html (bearer
+        # credential). Written directly to SEMPTIFY_ROOT / AUTH_FOLDER (not
+        # inside Vault/) so we use the storage provider directly. One canonical
+        # writer: app.core.rehome.ensure_rehome_pair.
         try:
             from app.core.config import get_settings
+            from app.core.rehome import ensure_rehome_pair
 
             settings = get_settings()
             base_url = (settings.public_base_url or "https://semptify.org").rstrip("/")
-            rehome_html = generate_rehome_html(
+            storage = self.vault_client._get_storage()
+            pair = await ensure_rehome_pair(
+                storage=storage,
                 user_id=self.user_id,
                 provider=self.provider_name,
                 base_url=base_url,
             )
-            storage = self.vault_client._get_storage()
-            await storage.upload_file(
-                file_content=rehome_html.encode(),
-                destination_path=SEMPTIFY_ROOT,
-                filename="Rehome.html",
-                mime_type="text/html",
-            )
+            results["files_created"].append(f"{AUTH_FOLDER}/rehome.json")
             results["files_created"].append(f"{SEMPTIFY_ROOT}/Rehome.html")
-            logger.debug("Created Rehome.html at %s/Rehome.html", SEMPTIFY_ROOT)
+            if pair["status"] in ("written", "rotated"):
+                # A fresh pair means any previously distributed Rehome.html is
+                # dead. During initial install this is the expected path.
+                logger.debug("Rehome pair %s at %s/Rehome.html", pair["status"], SEMPTIFY_ROOT)
         except Exception as e:
-            results["errors"].append(f"Failed to create Rehome.html: {str(e)}")
+            results["errors"].append(f"Failed to create rehome pair: {str(e)}")
 
     async def _create_data_files(self, results: dict):
         """Create initial data files using Vault SDK."""
