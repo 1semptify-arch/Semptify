@@ -1,0 +1,424 @@
+"""Stress suite for the vault-key prototype — every skeptical angle Brad ordered.
+
+Run:  venv311/python sandbox/vault_key_proto/test_stress.py
+Each check prints PASS/FAIL. Failure modes covered:
+
+  happy path, no-plaintext-at-rest proof, key4 memory lifecycle,
+  wrong-order derivation, wrong server secret, missing/corrupted piece3,
+  bit-flip tampering on sealed key4 and on content, interrupted birth
+  at every step, re-birth idempotency, session expiry/forgery/wrong-user,
+  rotation grace, attacker-with-provider-access-only, attacker-with-server-only,
+  provider offline mid-operation, silent truncation.
+"""
+
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from mock_provider import MockProvider  # noqa: E402
+from vault_keys import (  # noqa: E402
+    AUTH,
+    PIECE3_FILE,
+    SEALED_KEY4_FILE,
+    VAULT,
+    SessionToken,
+    VaultKeySystem,
+    VaultLockedError,
+    VaultStateError,
+    derive_unwrap_key,
+)
+
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append((name, ok, detail))
+    print(("PASS" if ok else "FAIL"), "-", name, ("| " + detail) if detail else "")
+
+
+def fresh_system(user="user-test-01", secret=b"server-secret-v1", salt=b"salt-0123456789abcdef01234567"):
+    p = MockProvider()
+    return p, VaultKeySystem(p, user, secret, salt)
+
+
+SECRET = b"server-secret-v1"
+SALT = b"salt-0123456789abcdef01234567"
+USER = "user-test-01"
+
+# --- 1. Happy path: birth -> unlock -> write -> read byte-identical ----------
+p, v = fresh_system()
+v.birth()
+s = v.unlock()
+v.write_content(s, VAULT, "lease.pdf", b"LEASE-CONTENT-SECRET")
+back = v.read_content(s, VAULT, "lease.pdf")
+check("happy path: write/read byte-identical", back == b"LEASE-CONTENT-SECRET")
+
+# --- 2. No plaintext at rest: content nor key4 plaintext anywhere in vault ---
+blob = p.all_content_bytes()
+check(
+    "no plaintext at rest: secret content never appears anywhere in vault",
+    b"LEASE-CONTENT-SECRET" not in blob,
+)
+key4_now = v.key4_in_memory()
+check(
+    "no plaintext at rest: key4 never appears anywhere in vault storage",
+    key4_now is not None and key4_now not in blob,
+)
+
+# --- 3. key4 memory lifecycle: exists during session, gone after lock() ------
+check("key4 in memory during unlocked session", key4_now is not None)
+v.lock()
+check("key4 evaporates after lock()", v.key4_in_memory() is None)
+try:
+    v.write_content(s, VAULT, "x", b"x")
+    check("write after lock() refused", False)
+except VaultLockedError:
+    check("write after lock() refused", True)
+
+# --- 4. Wrong derivation order: permuted pieces must NOT unseal --------------
+piece3 = v.piece3_plaintext()
+wrong = None
+try:
+    # swap piece1 and piece3 positions — wrong order
+    k = derive_unwrap_key(piece3, SALT, SECRET, USER)
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    sealed = p.raw_bytes(AUTH, SEALED_KEY4_FILE)
+    AESGCM(k).decrypt(sealed[:12], sealed[12:], USER.encode())
+    wrong = "unsealed(!)"
+except Exception:
+    wrong = "failed-as-required"
+check("wrong-order derivation cannot unseal key4", wrong == "failed-as-required")
+
+# --- 5. Wrong server secret cannot unlock ------------------------------------
+p2, v2 = fresh_system()
+v2.birth()
+evil = VaultKeySystem(p2, USER, b"wrong-secret", SALT)
+try:
+    evil.unlock()
+    check("wrong server secret cannot unlock", False)
+except VaultLockedError:
+    check("wrong server secret cannot unlock", True)
+
+# --- 6. Attacker with provider access only (has piece3 + all ciphertext) -----
+# simulates full compromise of the user's cloud account: everything visible,
+# but no server pieces. Attempt every derivation lacking correct piece1/piece2.
+compromised_blob = p2.all_content_bytes()
+attacker_can_read_plaintext = b"LEASE" in compromised_blob  # nothing plaintext written yet anyway
+try:
+    k = derive_unwrap_key(b"attacker-guess", SALT, piece3, USER)
+    sealed = p2.raw_bytes(AUTH, SEALED_KEY4_FILE)
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    AESGCM(k).decrypt(sealed[:12], sealed[12:], USER.encode())
+    provider_only = "unsealed(!)"
+except Exception:
+    provider_only = "failed-as-required"
+check("attacker with full cloud compromise but no server secret: cannot unseal",
+      provider_only == "failed-as-required")
+
+# --- 7. Attacker with server breach only (piece1+piece2, no vault access) ----
+# has correct secret+salt but no piece3 — substitute random bytes for piece3
+try:
+    k = derive_unwrap_key(SECRET, SALT, b"\x00" * 32, USER)
+    sealed = p2.raw_bytes(AUTH, SEALED_KEY4_FILE)
+    AESGCM(k).decrypt(sealed[:12], sealed[12:], USER.encode())
+    server_only = "unsealed(!)"
+except Exception:
+    server_only = "failed-as-required"
+check("attacker with full server breach but no vault access: cannot unseal",
+      server_only == "failed-as-required")
+
+# --- 8. Bit-flip tampering on sealed key4: detected, never silent ------------
+p3, v3 = fresh_system()
+v3.birth()
+p3.corrupt_file(AUTH, SEALED_KEY4_FILE, byte_index=20)
+try:
+    v3.unlock()
+    check("bit-flipped sealed key4 detected at unlock (not silent)", False)
+except VaultLockedError:
+    check("bit-flipped sealed key4 detected at unlock (not silent)", True)
+
+# --- 9. Bit-flip tampering on content: detected at read ----------------------
+p4, v4 = fresh_system()
+v4.birth()
+s4 = v4.unlock()
+v4.write_content(s4, VAULT, "evidence.jpg", b"EVIDENCE-BYTES")
+p4.corrupt_file(VAULT, "evidence.jpg", byte_index=15)
+try:
+    v4.read_content(s4, VAULT, "evidence.jpg")
+    check("bit-flipped content detected at read (not silent)", False)
+except VaultLockedError:
+    check("bit-flipped content detected at read (not silent)", True)
+
+# --- 10. Corrupted piece3 (truncated): loud error -----------------------------
+p5, v5 = fresh_system()
+v5.birth()
+p5.upload_file.__wrapped__ if False else None  # no-op guard
+p5._folders[AUTH][PIECE3_FILE] = b"\x01\x02\x03"  # truncate brutally
+try:
+    v5.unlock()
+    check("corrupted piece3 raises loud error", False)
+except (VaultStateError, VaultLockedError):
+    check("corrupted piece3 raises loud error", True)
+
+# --- 11. Interrupted birth at every step: resume completes correctly ---------
+# Simulate crash after structure only: folders exist, nothing else.
+p6 = MockProvider()
+v6 = VaultKeySystem(p6, USER, SECRET, SALT)
+for f in ("Semptify5.0", VAULT, f"Semptify5.0/.semptify", AUTH):
+    p6.create_folder(f)
+# crash happened here — now resume with a fresh object (new process)
+v6b = VaultKeySystem(p6, USER, SECRET, SALT)
+rep = v6b.birth()
+s6 = v6b.unlock()
+v6b.write_content(s6, VAULT, "doc", b"AFTER-RESUME")
+ok_resume = v6b.read_content(s6, VAULT, "doc") == b"AFTER-RESUME"
+check("interrupted birth (structure only) resumes and completes", ok_resume,
+      f"resumed_from={rep['resumed_from']}")
+
+# resume from piece3-exists (crash mid-sealing)
+p7 = MockProvider()
+v7 = VaultKeySystem(p7, USER, SECRET, SALT)
+for f in ("Semptify5.0", VAULT, "Semptify5.0/.semptify", AUTH):
+    p7.create_folder(f)
+import os
+p7.upload_file(AUTH, PIECE3_FILE, os.urandom(32))
+v7b = VaultKeySystem(p7, USER, SECRET, SALT)
+rep7 = v7b.birth()
+piece3_preserved = p7.raw_bytes(AUTH, PIECE3_FILE)
+s7 = v7b.unlock()
+v7b.write_content(s7, VAULT, "doc", b"RESUME2")
+check("interrupted birth (piece3 written) resumes WITHOUT regenerating piece3",
+      rep7["resumed_from"] == "piece3-exists"
+      and v7b.read_content(s7, VAULT, "doc") == b"RESUME2"
+      and p7.raw_bytes(AUTH, PIECE3_FILE) == piece3_preserved)
+
+# --- 12. Re-birth idempotency: second birth must not brick the vault ---------
+p8, v8 = fresh_system()
+v8.birth()
+s8 = v8.unlock()
+v8.write_content(s8, VAULT, "original", b"ORIGINAL-DATA")
+original_piece3 = p8.raw_bytes(AUTH, PIECE3_FILE)
+original_sealed = p8.raw_bytes(AUTH, SEALED_KEY4_FILE)
+v8.lock()
+# re-run birth (e.g. user re-visits onboarding, retry loop, double-click)
+v8again = VaultKeySystem(p8, USER, SECRET, SALT)
+v8again.birth()
+same_pieces = (p8.raw_bytes(AUTH, PIECE3_FILE) == original_piece3
+               and p8.raw_bytes(AUTH, SEALED_KEY4_FILE) == original_sealed)
+s8b = v8again.unlock()
+still_readable = v8again.read_content(s8b, VAULT, "original") == b"ORIGINAL-DATA"
+check("re-birth is idempotent — pieces untouched, content still decrypts",
+      same_pieces and still_readable)
+
+# --- 13. Session expiry: after TTL, everything refused ------------------------
+p9, v9 = fresh_system()
+v9.birth()
+s9 = v9.unlock()
+future = time.time() + 3700
+import vault_keys as vk
+orig_verify = vk.verify_session
+vk.verify_session = lambda t, u, sec: orig_verify(t, u, sec, now=future)
+try:
+    v9.write_content(s9, VAULT, "late", b"LATE")
+    expired_refused = False
+except VaultLockedError:
+    expired_refused = True
+finally:
+    vk.verify_session = orig_verify
+check("expired session token refused", expired_refused)
+
+# --- 14. Forged session token: rejected ---------------------------------------
+forgery = SessionToken("deadbeef", USER, time.time() + 1000, "vault-rw", "forgedsig")
+try:
+    v9.write_content(forgery, VAULT, "hack", b"HACK")
+    forged_refused = False
+except VaultLockedError:
+    forged_refused = True
+check("forged session token rejected", forged_refused)
+
+# --- 15. Session token for wrong user: rejected --------------------------------
+p10, v10 = fresh_system()
+v10.birth()
+s10 = v10.unlock()
+other = VaultKeySystem(p10, "user-OTHER", SECRET, SALT)
+try:
+    other.write_content(s10, VAULT, "cross", b"CROSS")
+    cross_refused = False
+except VaultLockedError:
+    cross_refused = True
+except Exception:
+    cross_refused = True
+check("session token cannot be used against another user's context", cross_refused)
+
+# --- 16. Wrong user_id in unlock: fails (user-binding) -------------------------
+evil_user = VaultKeySystem(p10, "user-OTHER", SECRET, SALT)
+try:
+    evil_user.unlock()
+    wrong_user_fails = False
+except (VaultLockedError, VaultStateError):
+    wrong_user_fails = True
+check("unlock with wrong user_id fails (key is user-bound)", wrong_user_fails)
+
+# --- 17. Rotation grace: new secret + history still unlocks --------------------
+p11, v11 = fresh_system()
+v11.birth()
+s11 = v11.unlock()
+v11.write_content(s11, VAULT, "pre-rotation", b"PRE-ROT")
+v11.lock()
+rotated = VaultKeySystem(p11, USER, b"server-secret-v2", SALT,
+                         server_secret_history=[SECRET])
+try:
+    s11b = rotated.unlock()
+    rot_ok = rotated.read_content(s11b, VAULT, "pre-rotation") == b"PRE-ROT"
+except Exception as e:
+    rot_ok = False
+check("rotation: old content still unlocks during grace (history)", rot_ok)
+
+# --- 18. Rotation without history: fails (expected) then history saves ---------
+rot_bad = VaultKeySystem(p11, USER, b"server-secret-v2", SALT)  # no history
+try:
+    rot_bad.unlock()
+    nohist_fails = False
+except VaultLockedError:
+    nohist_fails = True
+check("rotation without history correctly fails (proves binding to secret)", nohist_fails)
+
+# --- 19. Provider offline mid-write: loud, not silent --------------------------
+p12, v12 = fresh_system()
+v12.birth()
+s12 = v12.unlock()
+p12.fail_next_writes = 1
+try:
+    v12.write_content(s12, VAULT, "during-outage", b"X")
+    offline_loud = False
+except ConnectionError:
+    offline_loud = True
+check("provider write failure surfaces loud (no silent swallow)", offline_loud)
+
+# --- 20. Silent truncation by provider: detected at read -----------------------
+p13, v13 = fresh_system()
+v13.birth()
+s13 = v13.unlock()
+p13.truncate_next_write = True
+v13.write_content(s13, VAULT, "truncated", b"TRUNCATE-ME-PLEASE")
+try:
+    v13.read_content(s13, VAULT, "truncated")
+    trunc_detected = False
+except VaultLockedError:
+    trunc_detected = True
+except Exception:
+    trunc_detected = True
+check("silent provider truncation detected at read (GCM auth)", trunc_detected)
+
+# --- 21. Missing sealed key entirely: clear state error ------------------------
+p14, v14 = fresh_system()
+v14.birth()
+p14.delete_file(AUTH, SEALED_KEY4_FILE)
+try:
+    v14.unlock()
+    missing_loud = False
+except VaultStateError:
+    missing_loud = True
+check("missing sealed key raises clear state error", missing_loud)
+
+# --- 22. Two independent users, same server: total isolation -------------------
+pA = MockProvider()
+alice = VaultKeySystem(pA, "alice", SECRET, b"alice-salt-01234567890123456789")
+alice.birth()
+sA = alice.unlock()
+alice.write_content(sA, VAULT, "a-doc", b"ALICE-SECRET")
+# bob on same server secret, his own vault (separate provider account)
+pB = MockProvider()
+bob = VaultKeySystem(pB, "bob", SECRET, b"bob-salt-0123456789012345678901")
+bob.birth()
+# bob tries to derive with alice's piece3 (cross-user attack with server access)
+try:
+    k = derive_unwrap_key(SECRET, b"bob-salt-0123456789012345678901",
+                          alice.piece3_plaintext(), "bob")
+    sealedA = pA.raw_bytes(AUTH, SEALED_KEY4_FILE)
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    AESGCM(k).decrypt(sealedA[:12], sealedA[12:], b"bob")
+    cross = "unsealed(!)"
+except Exception:
+    cross = "failed-as-required"
+check("cross-user attack fails even with server access (user+salt binding)",
+      cross == "failed-as-required")
+
+
+# ===========================================================================
+# ROUND 2 — bugs found in self-audit of coverage. These EXPOSE flaws; they
+# must FAIL before the fix and PASS after.
+# ===========================================================================
+
+# --- 23. Crash DURING sealed-key write: resume must self-heal, not brick ----
+p15 = MockProvider()
+v15 = VaultKeySystem(p15, USER, SECRET, SALT)
+for f in ("Semptify5.0", VAULT, "Semptify5.0/.semptify", AUTH):
+    p15.create_folder(f)
+import os as _os
+p15.upload_file(AUTH, PIECE3_FILE, _os.urandom(32))
+# crash mid-write: sealed file exists but is truncated garbage
+p15.upload_file(AUTH, SEALED_KEY4_FILE, _os.urandom(10))  # too short to ever unseal
+v15b = VaultKeySystem(p15, USER, SECRET, SALT)
+healed = False
+try:
+    v15b.birth()  # must detect the unsealable file and re-seal safely
+    s15 = v15b.unlock()
+    v15b.write_content(s15, VAULT, "post-heal", b"HEALED")
+    healed = v15b.read_content(s15, VAULT, "post-heal") == b"HEALED"
+except Exception as e:
+    healed = False
+check("crash mid-seal: birth self-heals instead of bricking the vault", healed)
+
+# --- 24. Crash DURING piece3 write (pre-seal): regeneration is safe ----------
+p16 = MockProvider()
+v16 = VaultKeySystem(p16, USER, SECRET, SALT)
+for f in ("Semptify5.0", VAULT, "Semptify5.0/.semptify", AUTH):
+    p16.create_folder(f)
+p16._folders[AUTH][PIECE3_FILE] = b"\x01\x02"  # truncated partial write, no sealed key yet
+v16b = VaultKeySystem(p16, USER, SECRET, SALT)
+healed2 = False
+try:
+    v16b.birth()  # truncated piece3 + NO sealed key = safe to regenerate
+    s16 = v16b.unlock()
+    v16b.write_content(s16, VAULT, "post-heal", b"HEALED2")
+    healed2 = v16b.read_content(s16, VAULT, "post-heal") == b"HEALED2"
+except Exception:
+    healed2 = False
+check("crash mid-piece3-write (pre-seal): safe regeneration, birth completes", healed2)
+
+# --- 25. Corrupt sealed key WITH existing content: must NOT regenerate -------
+# (regenerating would orphan real user data forever — loud error is the only
+# acceptable outcome; silent "repair" is data destruction)
+p17 = MockProvider()
+v17 = VaultKeySystem(p17, USER, SECRET, SALT)
+v17.birth()
+s17 = v17.unlock()
+v17.write_content(s17, VAULT, "precious", b"USER-EVIDENCE")
+v17.lock()
+p17.corrupt_file(AUTH, SEALED_KEY4_FILE, byte_index=5)
+sealed_before = p17.raw_bytes(AUTH, SEALED_KEY4_FILE)
+v17b = VaultKeySystem(p17, USER, SECRET, SALT)
+raised = False
+try:
+    v17b.birth()
+except VaultStateError:
+    raised = True
+except Exception:
+    raised = True
+untouched = p17.raw_bytes(AUTH, SEALED_KEY4_FILE) == sealed_before
+check("corrupt key + existing content: loud error, sealed file never silently replaced",
+      raised and untouched)
+
+# -----------------------------------------------------------------------------
+print()
+passed = sum(1 for _, ok, _ in results if ok)
+print(f"RESULT: {passed}/{len(results)} checks passed")
+if passed != len(results):
+    print("FAILURES:")
+    for n, ok, d in results:
+        if not ok:
+            print("  FAIL -", n, d)
+    sys.exit(1)

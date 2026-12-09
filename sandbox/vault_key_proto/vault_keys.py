@@ -1,0 +1,320 @@
+"""Vault Key model — four-piece crypto prototype (sandbox proof, not production code).
+
+Implements Brad's design as captured 2026-12-08 in the queue design log:
+
+  piece1 — server secret (server-held, outside vault)
+  piece2 — per-user salt (server DB, outside vault)
+  piece3 — user key (inside vault, plaintext-at-rest, invisible, vault-bound)
+  key4   — master content key; exists at rest only SEALED inside the vault;
+           unsealed in memory for the milliseconds of the unlock, then gone.
+
+Derivation order is FIXED and part of the security (correct order or nothing):
+  server_fold = HKDF(ikm=piece1,            info="semptify-server-fold")
+  unwrap_key  = HKDF(ikm=piece3, salt=piece2,
+                     info="vault-master:" + user_id + ":" + server_fold)
+
+Sealed key4  = AES-256-GCM(unwrap_key)[key4],  aad = user_id
+Content files = AES-256-GCM(key4)[content],    aad = vault path
+
+Session token = minted at unlock: signed payload {id, user, expiry, scope},
+HMAC-signed with the server secret. Modules present the token; the server
+verifies — they never see key4.
+
+Birth ceremony is RESUMABLE: it inspects artifact presence and completes
+whatever is missing, never regenerating piece3 (regenerating it would orphan
+the sealed key4 forever). Birth writes NO user content — content begins only
+after the ceremony completes, so an interrupted birth never strands data.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac as hmac_mod
+import json
+import os
+import time
+from dataclasses import dataclass
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+ROOT = "Semptify5.0"
+VAULT = f"{ROOT}/Vault"
+SYSTEM = f"{ROOT}/.semptify"
+AUTH = f"{SYSTEM}/auth"
+
+PIECE3_FILE = "piece3.key"
+SEALED_KEY4_FILE = "master.key.sealed"
+TOKEN_BACKUP_FILE = "token.enc"
+
+SESSION_TTL_SECONDS = 3600
+
+
+class VaultError(Exception):
+    """Base for all vault-key failures — never silent, always explicit."""
+
+
+class VaultLockedError(VaultError):
+    """Unlock failed — wrong pieces, tampering, or corruption."""
+
+
+class VaultStateError(VaultError):
+    """Vault state inconsistent — partial birth, missing artifacts."""
+
+
+# ---------------------------------------------------------------------------
+# Key derivation — fixed order, documented, not reorderable
+# ---------------------------------------------------------------------------
+
+def server_fold(piece1: bytes) -> bytes:
+    return HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=None, info=b"semptify-server-fold"
+    ).derive(piece1)
+
+
+def derive_unwrap_key(piece1: bytes, piece2: bytes, piece3: bytes, user_id: str) -> bytes:
+    fold = server_fold(piece1)
+    info = b"vault-master:" + user_id.encode() + b":" + fold
+    return HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=piece2, info=info
+    ).derive(piece3)
+
+
+# ---------------------------------------------------------------------------
+# Session token — minted at unlock, HMAC-signed, expiring, user-bound
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SessionToken:
+    token_id: str
+    user_id: str
+    expires_at: float
+    scope: str
+    signature: str
+
+
+def _sign_session(payload: bytes, server_secret: bytes) -> str:
+    return hmac_mod.new(server_secret, payload, hashlib.sha256).hexdigest()
+
+
+def mint_session(user_id: str, server_secret: bytes, scope: str = "vault-rw",
+                 ttl: int = SESSION_TTL_SECONDS, now: float | None = None) -> SessionToken:
+    now = time.time() if now is None else now
+    token_id = os.urandom(16).hex()
+    expires = now + ttl
+    payload = f"{token_id}|{user_id}|{expires}|{scope}".encode()
+    return SessionToken(token_id, user_id, expires, scope, _sign_session(payload, server_secret))
+
+
+def verify_session(token: SessionToken, user_id: str, server_secret: bytes,
+                   now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    payload = f"{token.token_id}|{token.user_id}|{token.expires_at}|{token.scope}".encode()
+    expected = _sign_session(payload, server_secret)
+    if not hmac_mod.compare_digest(expected, token.signature):
+        return False
+    if token.user_id != user_id:
+        return False
+    if now >= token.expires_at:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# The vault key system
+# ---------------------------------------------------------------------------
+
+class VaultKeySystem:
+    def __init__(self, provider, user_id: str, server_secret: bytes, user_salt: bytes | None = None,
+                 server_secret_history: list[bytes] | None = None):
+        self.provider = provider
+        self.user_id = user_id
+        self.server_secret = server_secret
+        # piece2 — per-user salt, server-side. Generated once per user at birth.
+        self.user_salt = user_salt
+        self.server_secret_history = server_secret_history or []
+        # key4 lives here ONLY during an unlocked moment — never persisted.
+        self._key4: bytes | None = None
+
+    # -- birth ceremony ----------------------------------------------------
+
+    def birth(self) -> dict:
+        """Create the vault key structure. Resumable — safe to re-run after
+        interruption; REFUSES nothing but never regenerates existing pieces.
+
+        Order is load-bearing: structure -> piece3 -> key4 sealed -> token backup.
+        No user content is ever written during birth.
+        """
+        report = {"resumed_from": None, "steps_completed": []}
+
+        # Step 1 — structure (idempotent by provider contract)
+        for folder in (ROOT, VAULT, SYSTEM, AUTH):
+            self.provider.create_folder(folder)
+        report["steps_completed"].append("structure")
+
+        # Step 2 — piece3: create once, regenerate ONLY if nothing depends on it.
+        # If a sealed key4 exists, piece3 is load-bearing forever — losing it is
+        # unrecoverable BY DESIGN and must be loud. If no sealed key4 exists yet
+        # (crash before/during piece3 write), regeneration is perfectly safe.
+        piece3 = None
+        if self.provider.file_exists(AUTH, PIECE3_FILE):
+            piece3 = self.provider.download_file(AUTH, PIECE3_FILE)
+            if len(piece3) != 32:
+                if self.provider.file_exists(AUTH, SEALED_KEY4_FILE):
+                    raise VaultStateError(
+                        f"piece3 corrupted: expected 32 bytes, found {len(piece3)} — "
+                        "sealed key4 depends on it; unrecoverable by design, NOT reseeded"
+                    )
+                piece3 = None  # pre-seal corruption: safe to regenerate
+            else:
+                report["resumed_from"] = report["resumed_from"] or "piece3-exists"
+        if piece3 is None:
+            piece3 = os.urandom(32)
+            self.provider.upload_file(AUTH, PIECE3_FILE, piece3)
+        report["steps_completed"].append("piece3")
+
+        # Step 3 — key4: generate in memory, seal, evaporate.
+        # If a sealed key already exists, VERIFY it actually unseals before
+        # accepting it — a crash mid-write leaves a plausible-looking corpse.
+        # Regeneration is safe only while zero user content exists; once content
+        # is written, silent regeneration would orphan it forever — loud instead.
+        need_seal = True
+        if self.provider.file_exists(AUTH, SEALED_KEY4_FILE):
+            try:
+                self._unseal_key4()
+                need_seal = False
+                report["resumed_from"] = report["resumed_from"] or "sealed-key4-exists"
+            except (VaultLockedError, VaultStateError):
+                if self._user_content_exists():
+                    raise VaultStateError(
+                        "sealed master key fails authentication AND user content exists — "
+                        "never silently regenerating (that would destroy the data it protects); "
+                        "escalate to recovery tooling"
+                    )
+                # birth-phase corpse: nothing depends on it, safe to re-seal
+        if need_seal:
+            key4 = os.urandom(32)
+            if self.user_salt is None:
+                self.user_salt = os.urandom(32)
+            unwrap = derive_unwrap_key(self.server_secret, self.user_salt, piece3, self.user_id)
+            nonce = os.urandom(12)
+            sealed = nonce + AESGCM(unwrap).encrypt(nonce, key4, self.user_id.encode())
+            self.provider.upload_file(AUTH, SEALED_KEY4_FILE, sealed)
+            key4 = None  # evaporate — never at rest in usable form
+            del key4
+        report["steps_completed"].append("key4-sealed")
+
+        # Step 4 — token backup placeholder (encrypted provider token would go
+        # here in production; prototype proves the write ordering only)
+        if not self.provider.file_exists(AUTH, TOKEN_BACKUP_FILE):
+            probe = os.urandom(16)
+            key4 = self._unseal_key4()  # uses the pieces just written
+            nonce = os.urandom(12)
+            enc = nonce + AESGCM(key4).encrypt(nonce, probe, b"token-backup")
+            self.provider.upload_file(AUTH, TOKEN_BACKUP_FILE, enc)
+            key4 = None
+            del key4
+        report["steps_completed"].append("token-backup")
+        return report
+
+    # -- unlock ceremony ---------------------------------------------------
+
+    def _read_piece3(self) -> bytes:
+        try:
+            piece3 = self.provider.download_file(AUTH, PIECE3_FILE)
+        except FileNotFoundError:
+            raise VaultStateError("piece3 missing — vault uninitialized or corrupted")
+        if len(piece3) != 32:
+            raise VaultStateError(f"piece3 corrupted: expected 32 bytes, found {len(piece3)}")
+        return piece3
+
+    def _unseal_key4(self, server_secret: bytes | None = None) -> bytes:
+        secret = server_secret or self.server_secret
+        piece3 = self._read_piece3()
+        if self.user_salt is None:
+            raise VaultStateError("user salt (piece2) unavailable — server-side state missing")
+        try:
+            sealed = self.provider.download_file(AUTH, SEALED_KEY4_FILE)
+        except FileNotFoundError:
+            raise VaultStateError("sealed master key missing — vault corrupted")
+        nonce, ct = sealed[:12], sealed[12:]
+        unwrap = derive_unwrap_key(secret, self.user_salt, piece3, self.user_id)
+        try:
+            return AESGCM(unwrap).decrypt(nonce, ct, self.user_id.encode())
+        except Exception:
+            raise VaultLockedError(
+                "master key unseal failed — wrong pieces, wrong order, or tampering detected"
+            )
+
+    def unlock(self) -> SessionToken:
+        """The ceremony: raw storage read of sealed bytes -> combine pieces in
+        correct order -> unseal key4 in memory -> mint the session token.
+        key4 stays in memory only, bound to this object for the session."""
+        # try current secret, then history (rotation grace)
+        secrets = [self.server_secret] + list(self.server_secret_history)
+        last_err = None
+        for secret in secrets:
+            try:
+                self._key4 = self._unseal_key4(secret)
+                break
+            except VaultLockedError as e:
+                last_err = e
+        else:
+            raise last_err or VaultLockedError("unlock failed")
+        return mint_session(self.user_id, self.server_secret)
+
+    def lock(self):
+        """End of the milliseconds — key4 evaporates."""
+        self._key4 = None
+
+    # -- content operations (require valid session) -------------------------
+
+    def _check_session(self, session: SessionToken):
+        if not verify_session(session, self.user_id, self.server_secret):
+            raise VaultLockedError("session invalid, expired, forged, or wrong user")
+        if self._key4 is None:
+            raise VaultLockedError("vault locked — run the unlock ceremony")
+
+    def write_content(self, session: SessionToken, folder: str, name: str, plaintext: bytes):
+        self._check_session(session)
+        if not self.provider.folder_exists(folder):
+            self.provider.create_folder(folder)
+        nonce = os.urandom(12)
+        aad = f"{folder}/{name}".encode()
+        ct = nonce + AESGCM(self._key4).encrypt(nonce, plaintext, aad)
+        self.provider.upload_file(folder, name, ct)
+
+    def read_content(self, session: SessionToken, folder: str, name: str) -> bytes:
+        self._check_session(session)
+        blob = self.provider.download_file(folder, name)
+        nonce, ct = blob[:12], blob[12:]
+        aad = f"{folder}/{name}".encode()
+        try:
+            return AESGCM(self._key4).decrypt(nonce, ct, aad)
+        except Exception:
+            raise VaultLockedError(
+                f"content authentication failed for {folder}/{name} — "
+                "tampering or corruption detected, NOT silent"
+            )
+
+    def _user_content_exists(self) -> bool:
+        """True if any file exists outside the system/auth region — i.e. real
+        user content the sealed key protects. During birth this is always
+        False (birth writes no user content); after onboarding, True."""
+        for folder in self.provider.list_folders():
+            if folder.startswith(SYSTEM):
+                continue
+            if self.provider.list_files(folder):
+                return True
+        return False
+
+    # -- forensics -----------------------------------------------------------
+
+    def piece3_plaintext(self) -> bytes:
+        """Test-only access to the raw piece3 — proves what is (and isn't) at rest."""
+        return self.provider.raw_bytes(AUTH, PIECE3_FILE)
+
+    def key4_in_memory(self) -> bytes | None:
+        """Test-only — proves when key4 does and doesn't exist."""
+        return self._key4
