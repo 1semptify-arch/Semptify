@@ -106,3 +106,33 @@ async def test_vault_client_create_folders_uses_parent_before_child_resolver(mon
     assert leaf in storage.folders
     assert storage.calls.index(SEMPTIFY_ROOT) < storage.calls.index(VAULT_ROOT)
     assert storage.calls.index(parent) < storage.calls.index(leaf)
+
+
+class ListCaptureStorage:
+    def __init__(self):
+        self.paths = []
+
+    async def list_files(self, path: str):
+        self.paths.append(path)
+        return []
+
+
+@pytest.mark.anyio
+async def test_vault_client_list_files_accepts_canonical_absolute_path(monkeypatch):
+    storage = ListCaptureStorage()
+
+    def fake_get_provider(provider_name: str, access_token: str):
+        return storage
+
+    monkeypatch.setattr("app.services.storage.get_provider", fake_get_provider)
+    client = VaultClient(
+        provider="google_drive",
+        access_token="mock-access-token",
+        user_id="GUtest1234",
+        folder_spec=TENANT_VAULT,
+    )
+
+    await client.list_files(f"{VAULT_ROOT}/documents")
+    await client.list_files("documents")
+
+    assert storage.paths == [f"{VAULT_ROOT}/documents", f"{VAULT_ROOT}/documents"]

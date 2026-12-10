@@ -23,7 +23,8 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from app.core.vault_paths import VAULT_ROOT
+from app.core.path_utils import normalize_cloud_path
+from app.core.vault_paths import SEMPTIFY_ROOT, VAULT_ROOT
 from app.sdk.vault.folder_spec import TENANT_VAULT, VaultFolderSpec
 
 logger = logging.getLogger("semptify.vault.sdk")
@@ -291,9 +292,13 @@ class VaultClient:
         return await storage.download_file(file_path)
 
     async def list_files(self, subfolder: str):
-        """List files in a vault subfolder."""
+        """List files in a vault subfolder or canonical absolute vault path."""
         storage = self._get_storage()
-        folder_path = f"{VAULT_ROOT}/{subfolder}"
+        normalized = normalize_cloud_path(subfolder)
+        if normalized == SEMPTIFY_ROOT or normalized.startswith(f"{SEMPTIFY_ROOT}/"):
+            folder_path = normalized
+        else:
+            folder_path = f"{VAULT_ROOT}/{normalized.lstrip('/')}"
         return await storage.list_files(folder_path)
 
     async def delete(self, subfolder: str, filename: str) -> bool:
