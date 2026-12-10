@@ -266,3 +266,29 @@ def test_generated_html_form_fields_drive_step1(rig):
     assert payload["uid"] == USER_ID
     r2 = rig["client"].post("/storage/rehome/confirm", data={"rehome_ticket": ticket})
     assert "semptify_uid=" in r2.headers.get("set-cookie", "")
+
+
+# --- session/restore retirement (same vulnerability class) -------------------
+
+def test_session_restore_never_sets_cookie_even_with_live_session(rig, monkeypatch):
+    """Regression: /storage/api/session/restore used to mint a cookie for anyone
+    POSTing a user_id with a live server-side session — the rehome hole in a
+    second outfit. It must now always require fresh cryptographic proof."""
+    async def live_session(db, user_id, auto_refresh=True):
+        return {"access_token": "tok", "provider": PROVIDER}
+
+    monkeypatch.setattr(storage_router, "get_valid_session", live_session)
+    r = rig["client"].post("/storage/api/session/restore", json={"user_id": USER_ID})
+    assert "semptify_uid" not in r.headers.get("set-cookie", "")
+    body = r.json()
+    assert body.get("oauth_required") is True
+    assert body.get("success") is False
+
+
+def test_session_restore_no_session_also_clean(rig, monkeypatch):
+    async def no_session(db, user_id, auto_refresh=True):
+        return None
+
+    monkeypatch.setattr(storage_router, "get_valid_session", no_session)
+    r = rig["client"].post("/storage/api/session/restore", json={"user_id": USER_ID})
+    assert "semptify_uid" not in r.headers.get("set-cookie", "")

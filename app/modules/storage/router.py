@@ -2822,24 +2822,27 @@ async def restore_session(
 
         provider, role, provider_account_id = parse_user_id(user_id)
 
-        # Check for existing valid session in DB
-        from app.services.storage import get_valid_session
-
+        # Check for existing valid session in DB — module-local function
+        # (the old `from app.services.storage import get_valid_session` targeted
+        # a symbol that does not exist there; this endpoint was silently broken
+        # before the security retirement).
         session = await get_valid_session(db, user_id, auto_refresh=True)
 
         if session:
-            # Valid session exists - restore cookie and redirect
-            # Set secure cookie - secure=False for localhost HTTP, True for HTTPS production
-            set_auth_cookie(response, user_id)
-
-            # Route to role-appropriate dashboard
-            from app.core.workflow_engine import route_user
-
-            redirect_url = await route_user(user_id, documents_present=True, has_active_case=True)
-
+            # SECURITY (2026-12-09, same class as the rehome hole): this endpoint
+            # used to mint an auth cookie for anyone who POSTed a user_id that had
+            # a live server-side session — no proof of anything. Server-side state
+            # is never proof. Session restoration now ALWAYS requires fresh
+            # cryptographic proof: the rehome capability flow or OAuth reconnect.
+            logger.warning(
+                "session/restore cookie path retired — refused user=%s***",
+                user_id[:4],
+            )
             return {
-                "success": True,
-                "redirect_url": redirect_url,
+                "success": False,
+                "oauth_required": True,
+                "oauth_url": f"/storage/providers?user_id={user_id}",
+                "message": "Please re-authenticate with your storage provider, or use your Rehome.html file.",
             }
 
         # No valid session - need OAuth re-authentication
