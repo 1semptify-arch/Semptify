@@ -4,6 +4,52 @@ description: Product positioning and GUI pillars for Semptify
 
 # Product Positioning
 
+## Mission canon (Brad, 2026-12-10 — binding on every agent, AI, and person working on this)
+
+**Semptify is not a business model.** It is a public-benefit tool — built
+for the general public, non-commercial, non-biased, no pressure, no
+promotion, no monetization of users. It exists only to give people solid,
+basic tools to use. Funding, grants, and donations are about keeping the
+lights on — never profit.
+
+**Semptify is not legal advice.** It is an organizational and documentation
+tool. The core idea: **let the documents speak for themselves.** A tenant
+should never have to re-tell months of chaos over the phone — they organize
+their documents, timeline, and evidence once, then hand an attorney, legal
+aid, HOME Line, or advocate the organized case and say "look through it —
+can you help me?" The product's job is documentation, organization,
+timeline, and sharing — communicating what actually happened through the
+tenant's own records.
+
+**CARDINAL RULE: no sign-up, no sign-in (Brad, 2026-12-10).** A tenant
+never creates a Semptify account — no registration form, no username, no
+password, no email capture, no accounts database. The user's own cloud
+storage connection IS their identity: connect Google/Dropbox/OneDrive and
+they are in. Semptify never holds credentials and never has an accounts
+table worth breaching. Never add a signup/login surface for users. (Steward
+and admin passcode gates are operator controls, not user accounts — they
+are fine; user-facing login is not.)
+
+**The privacy boundary behind the rule (Brad, 2026-12-10):** we do not WANT
+user information — no names, no emails, no contact details, no behavioral
+tracking, no records of who anybody is. Identity overhead belongs to the
+storage provider: the user's cloud sign-in is the key to their storage, and
+their storage is their security. Everything they own lives in THEIR cloud,
+not on our servers. The reasons are structural, not just ethical: less
+server overhead and congestion, and — critically — no records means nothing
+for a curious party to ever find. There is no name to search because the
+name was never collected. Implementation precision for agents: the
+pseudonymous role-prefixed user id (`GU…`/`DU…`/`OU…`) exists only as a
+technical key for gates and vault ownership — it is not an account and must
+never be joined to a name, email, or any identifying detail. Operational
+telemetry must never carry user content, names, or identifying data; log
+paths and non-identifying error detail only.
+
+**The simple path is the product.** Most users want: upload documents →
+understand what they have → hand it off to someone who can help. Advanced
+tools exist for power users, but they stay behind progressive disclosure —
+never in front of a stressed tenant.
+
 ## Priorities
 
 1. **User-friendly and simple.** "Quick, Easy, and painless."
