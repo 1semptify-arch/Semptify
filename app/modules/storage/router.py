@@ -2285,42 +2285,62 @@ async def rehome_device(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Rehome endpoint - called from Rehome.html in user's cloud storage.
-    Verifies token exists in storage, then sets cookie on new device.
+    Legacy GET rehome — RETIRED as a cookie-issuing path.
 
-    This is the reconnection flow:
-    1. User lost cookie / new device / new browser
-    2. User opens Rehome.html from their cloud storage
-    3. Rehome.html redirects here with their user_id
-    4. We verify their token exists in storage (proof of ownership)
-    5. Verify session is valid with provider
-    6. Mark storage_connected gate
-    7. Set cookie and redirect to app
+    Security fix (handoffs/rehome-auth-fix-spec-2026-12-09.md, Brad-approved):
+    the old GET endpoint minted a valid auth cookie for anyone who knew a
+    user_id — every check was server-side state, the requester proved nothing.
+    GET rehome now NEVER sets a cookie. Recovery requires either the current
+    Rehome.html bearer credential (POST /storage/rehome) or full OAuth
+    reconnect, which proves control through the provider.
     """
-    from app.core.cookie_auth import set_auth_cookie
-    from app.modules.onboarding.gates import mark_gate
+    provider, _role, _unique = parse_user_id(user_id)
+    provider_names = {"google_drive": "Google Drive", "dropbox": "Dropbox", "onedrive": "OneDrive"}
+    provider_display = provider_names.get(provider, "your storage provider")
+    return HTMLResponse(
+        content=_error_html(
+            "Use Your Rehome File",
+            f"This link can't reconnect your device anymore. Open the current Rehome.html "
+            f"inside your {provider_display} Semptify5.0 folder and click Connect This Device. "
+            "If the file is missing or out of date, reconnect your storage account instead.",
+        ),
+        status_code=410,
+    )
+
+
+async def _rehome_load_verified_context(
+    db: AsyncSession,
+    request: Request,
+    user_id: str,
+    provider: str,
+) -> tuple[dict | None, HTMLResponse | None]:
+    """Shared rehome validation: identity, session, provider token, vault.
+
+    Returns (context, None) on success or (None, error_response) on failure.
+    NEVER issues a cookie — that happens only at the confirm step.
+    """
     from app.services.storage.vault_manager import get_vault_manager
 
-    # Validate user ID format
-    provider, role, unique = parse_user_id(user_id)
-    if not provider or not unique:
-        return HTMLResponse(
+    parsed_provider, _role, unique = parse_user_id(user_id)
+    if not parsed_provider or not unique:
+        return None, HTMLResponse(
             content=_error_html(
                 "Invalid Account", "The account ID is invalid. Please try again from your cloud storage."
             ),
+            status_code=400,
+        )
+    if provider != parsed_provider:
+        return None, HTMLResponse(
+            content=_error_html("Invalid Account", "The account and storage provider do not match."),
             status_code=400,
         )
 
     provider_names = {"google_drive": "Google Drive", "dropbox": "Dropbox", "onedrive": "OneDrive"}
     provider_display = provider_names.get(provider, provider)
 
-    # Try to load existing session from database to get access token
     session = await get_session_from_db(db, user_id)
-
     if not session:
-        # No session in DB - need full OAuth re-authentication
-        logger.warning("Rehome failed: no DB session for user=%s***", user_id[:4])
-        return HTMLResponse(
+        return None, HTMLResponse(
             content=_error_html(
                 "Session Not Found",
                 f"No active session found. Please reconnect your {provider_display} account to restore access.",
@@ -2328,32 +2348,25 @@ async def rehome_device(
             status_code=401,
         )
 
-    # Verify session token is still valid with provider
     access_token = session.get("access_token")
     refresh_token = session.get("refresh_token")
-
     if not access_token:
-        logger.error("Rehome failed: no access token in session for user=%s***", user_id[:4])
-        return HTMLResponse(
+        return None, HTMLResponse(
             content=_error_html(
                 "Invalid Session", "Session exists but has no access token. Please reconnect your storage."
             ),
             status_code=401,
         )
 
-    # Validate token with provider
     is_valid = await validate_token_with_provider(provider, access_token)
     if not is_valid:
-        # Token expired or invalid - try refresh
         if refresh_token:
-            logger.info("Rehome: token invalid, attempting refresh for user=%s***", user_id[:4])
             new_token_data = await refresh_access_token(db, user_id, provider, refresh_token)
             if new_token_data:
                 access_token = new_token_data.get("access_token")
                 is_valid = True
             else:
-                logger.error("Rehome failed: token refresh failed for user=%s***", user_id[:4])
-                return HTMLResponse(
+                return None, HTMLResponse(
                     content=_error_html(
                         "Token Expired",
                         f"Your {provider_display} session has expired and could not be refreshed. Please reconnect.",
@@ -2361,13 +2374,11 @@ async def rehome_device(
                     status_code=401,
                 )
         else:
-            logger.error("Rehome failed: token invalid and no refresh token for user=%s***", user_id[:4])
-            return HTMLResponse(
+            return None, HTMLResponse(
                 content=_error_html("Token Expired", f"Your {provider_display} session has expired. Please reconnect."),
                 status_code=401,
             )
 
-    # Verify token exists in cloud storage (proof of ownership)
     try:
         from app.services.storage import get_provider
 
@@ -2375,23 +2386,32 @@ async def rehome_device(
         vault = get_vault_manager(storage, user_id, str(request.base_url).rstrip("/"))
 
         if not await vault.validate_token():
-            logger.error("Rehome failed: token not found in cloud storage for user=%s***", user_id[:4])
-            return HTMLResponse(
+            return None, HTMLResponse(
                 content=_error_html(
                     "Vault Not Found", "Your vault could not be found in cloud storage. Please complete initial setup."
                 ),
                 status_code=404,
             )
 
-        # Token valid! Register this device
-        device_id = secrets.token_urlsafe(16)
-        user_agent = request.headers.get("User-Agent", "Unknown")
-        await vault.register_device(device_id, "Rehomed Device", user_agent)
-        logger.info("Rehome: device registered for user=%s*** device_id=%s", user_id[:4], device_id[:8])
+        from app.core.vault_paths import REHOME_FILE
 
+        try:
+            raw_record = await storage.download_file(REHOME_FILE)
+            record = json.loads(raw_record.decode("utf-8"))
+        except Exception:
+            return None, HTMLResponse(
+                content=_error_html(
+                    "Recovery Not Set Up",
+                    "This vault does not have a current recovery credential. Please reconnect your storage "
+                    "account — once you are signed in, regenerating Rehome.html restores file-based recovery.",
+                ),
+                status_code=404,
+            )
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.exception("Rehome failed: vault verification error for user=%s***: %s", user_id[:4], e)
-        return HTMLResponse(
+        logger.exception("Rehome: vault verification error for user=%s***: %s", user_id[:4], e)
+        return None, HTMLResponse(
             content=_error_html(
                 "Verification Failed",
                 f"Could not verify your vault in {provider_display}. Please try again or reconnect.",
@@ -2399,23 +2419,201 @@ async def rehome_device(
             status_code=500,
         )
 
-    # Mark storage_connected gate as complete
+    return (
+        {
+            "session": session,
+            "access_token": access_token,
+            "vault": vault,
+            "record": record,
+            "provider_display": provider_display,
+        },
+        None,
+    )
+
+
+@router.post("/rehome")
+async def rehome_submit(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Rehome step 1 — capability proof. Called by the form inside Rehome.html.
+
+    Validates the bearer capability against the hash record in the vault,
+    then returns a confirmation page. NEVER issues a cookie here — the first
+    POST cannot be a cookie-issuing primitive or cross-site forms could
+    silently log victims into attacker accounts (login CSRF).
+    """
+    from app.core.rehome import (
+        mint_rehome_ticket,
+        validate_rehome_record,
+        verify_rehome_capability,
+    )
+
+    form = await request.form()
+    user_id = str(form.get("user_id") or "")
+    provider = str(form.get("provider") or "")
+    capability = str(form.get("rehome_capability") or "")
+
+    context, error = await _rehome_load_verified_context(db, request, user_id, provider)
+    if error is not None:
+        return error
+
+    record = context["record"]
+    if not validate_rehome_record(record, user_id, provider):
+        logger.warning("Rehome: malformed/mismatched rehome record for user=%s***", user_id[:4])
+        return HTMLResponse(
+            content=_error_html(
+                "Recovery File Outdated",
+                "Your Rehome.html does not match this vault's recovery record. Sign in with your storage "
+                "account and regenerate Rehome.html, then use the new file.",
+            ),
+            status_code=403,
+        )
+
+    if not verify_rehome_capability(record, capability):
+        logger.warning("Rehome: capability mismatch for user=%s***", user_id[:4])
+        return HTMLResponse(
+            content=_error_html(
+                "Recovery File Outdated",
+                "This Rehome.html is no longer valid — a newer one was created. Use the current file in "
+                "your Semptify5.0 folder, or reconnect your storage account.",
+            ),
+            status_code=403,
+        )
+
+    # Capability proven. Mint the short-lived confirmation ticket — no cookie yet.
+    device_id = secrets.token_urlsafe(16)
+    ticket = mint_rehome_ticket(user_id, provider, device_id)
+
+    from html import escape as _esc
+
+    _p, role, _u = parse_user_id(user_id)
+    masked_id = (user_id[:4] + "...") if len(user_id) > 4 else user_id
+    confirm_html = f"""<!DOCTYPE html>
+<html>
+<head>
+    <title>Confirm Connection</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        body {{
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+            color: #f8fafc;
+            display: flex; align-items: center; justify-content: center;
+            min-height: 100vh; margin: 0; padding: 20px;
+        }}
+        .box {{
+            background: #1e293b; padding: 40px; border-radius: 20px;
+            text-align: center; max-width: 450px; width: 100%;
+            box-shadow: 0 25px 50px rgba(0,0,0,0.5); border: 1px solid #334155;
+        }}
+        h1 {{ color: #f8fafc; margin-bottom: 15px; font-size: 1.6rem; }}
+        .info {{
+            background: #334155; padding: 20px; border-radius: 12px;
+            margin: 25px 0; text-align: left;
+        }}
+        .row {{ display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #475569; }}
+        .row:last-child {{ border-bottom: none; }}
+        .label {{ color: #94a3b8; }}
+        .value {{ font-weight: 600; }}
+        .warn {{
+            background: rgba(245,158,11,0.12); color: #f59e0b;
+            padding: 12px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 20px;
+        }}
+        .btn {{
+            width: 100%; padding: 16px 30px; font-size: 1.1rem; font-weight: 600;
+            border: none; border-radius: 12px; cursor: pointer;
+            background: linear-gradient(135deg, #3b82f6, #8b5cf6); color: white;
+        }}
+        .btn:hover {{ transform: translateY(-2px); box-shadow: 0 10px 30px rgba(59,130,246,0.4); }}
+    </style>
+</head>
+<body>
+    <div class="box">
+        <h1>Connect this device?</h1>
+        <p style="color:#94a3b8;">You are about to connect this browser to the account below.</p>
+        <div class="info">
+            <div class="row">
+                <span class="label">Storage</span>
+                <span class="value">{_esc(context["provider_display"])}</span>
+            </div>
+            <div class="row">
+                <span class="label">Account Type</span>
+                <span class="value" style="text-transform: capitalize;">{_esc(role or "User")}</span>
+            </div>
+            <div class="row">
+                <span class="label">Account</span>
+                <span class="value" style="font-family: monospace;">{_esc(masked_id)}</span>
+            </div>
+        </div>
+        <div class="warn">Only continue if you opened your own Rehome.html from your own storage.</div>
+        <form method="post" action="/storage/rehome/confirm">
+            <input type="hidden" name="rehome_ticket" value="{_esc(ticket, quote=True)}">
+            <button type="submit" class="btn">Yes, Connect This Device</button>
+        </form>
+    </div>
+</body>
+</html>"""
+    return HTMLResponse(content=confirm_html)
+
+
+@router.post("/rehome/confirm")
+async def rehome_confirm(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Rehome step 2 — the ONLY cookie-issuing rehome path.
+
+    Verifies the signed 5-minute ticket from step 1, re-validates session,
+    record presence, and vault, registers the device exactly once, then sets
+    the auth cookie on the final response.
+    """
+    from app.core.rehome import validate_rehome_record, verify_rehome_ticket
+    from app.modules.onboarding.gates import mark_gate
+
+    form = await request.form()
+    ticket = str(form.get("rehome_ticket") or "")
+    payload = verify_rehome_ticket(ticket)
+    if payload is None:
+        return HTMLResponse(
+            content=_error_html(
+                "Confirmation Expired",
+                "The confirmation expired or was invalid. Open your Rehome.html and try again.",
+            ),
+            status_code=403,
+        )
+
+    user_id = str(payload["uid"])
+    provider = str(payload["provider"])
+    device_id = str(payload["device_id"])
+
+    context, error = await _rehome_load_verified_context(db, request, user_id, provider)
+    if error is not None:
+        return error
+
+    # Catch rotation/deletion during the confirmation window.
+    if not validate_rehome_record(context["record"], user_id, provider):
+        return HTMLResponse(
+            content=_error_html(
+                "Recovery Changed",
+                "The recovery credential changed while confirming. Open the current Rehome.html and try again.",
+            ),
+            status_code=403,
+        )
+
+    vault = context["vault"]
+    user_agent = request.headers.get("User-Agent", "Unknown")
+    await vault.register_device(device_id, "Rehomed Device", user_agent)
+    logger.info("Rehome: device registered for user=%s*** device_id=%s", user_id[:4], device_id[:8])
+
     try:
         await mark_gate(db, user_id, "storage_connected")
-        logger.info("Rehome: storage_connected gate marked for user=%s***", user_id[:4])
     except Exception as e:
         logger.warning("Rehome: failed to mark storage_connected gate for user=%s***: %s", user_id[:4], e)
 
-    # Set the auth cookie
-    import os
-
-    is_localhost = os.environ.get("ENVIRONMENT", "development") == "development"
-    is_secure = False if is_localhost else True
-    set_auth_cookie(response, user_id, secure=is_secure)
-
-    # Show success page
-    response = HTMLResponse(
-        content=f"""<!DOCTYPE html>
+    success_html = f"""<!DOCTYPE html>
 <html>
 <head>
     <title>Reconnected!</title>
@@ -2425,80 +2623,31 @@ async def rehome_device(
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
             color: #f8fafc;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 100vh;
-            margin: 0;
+            display: flex; align-items: center; justify-content: center;
+            min-height: 100vh; margin: 0;
         }}
         .box {{
-            background: #1e293b;
-            padding: 50px;
-            border-radius: 20px;
-            text-align: center;
-            max-width: 450px;
+            background: #1e293b; padding: 50px; border-radius: 20px;
+            text-align: center; max-width: 450px;
             box-shadow: 0 25px 50px rgba(0,0,0,0.5);
         }}
-        .success-icon {{ font-size: 4rem; margin-bottom: 20px; }}
         h1 {{ color: #10b981; margin-bottom: 15px; }}
-        .info {{
-            background: #334155;
-            padding: 20px;
-            border-radius: 12px;
-            margin: 25px 0;
-            text-align: left;
-        }}
-        .row {{
-            display: flex;
-            justify-content: space-between;
-            padding: 10px 0;
-            border-bottom: 1px solid #475569;
-        }}
-        .row:last-child {{ border-bottom: none; }}
-        .label {{ color: #94a3b8; }}
-        .value {{ font-weight: 600; }}
         .redirect {{ color: #94a3b8; font-size: 0.9rem; margin-top: 20px; }}
-        .spinner {{
-            display: inline-block;
-            width: 16px;
-            height: 16px;
-            border: 2px solid #475569;
-            border-top-color: #10b981;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-            margin-right: 8px;
-        }}
-        @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
     </style>
 </head>
 <body>
     <div class="box">
-        <div class="success-icon">○</div>
         <h1>Welcome Home!</h1>
-        <p>This device is now connected to your Semptify account.</p>
-        <div class="info">
-            <div class="row">
-                <span class="label">Storage</span>
-                <span class="value">{provider_display}</span>
-            </div>
-            <div class="row">
-                <span class="label">Account Type</span>
-                <span class="value" style="text-transform: capitalize;">{role or "User"}</span>
-            </div>
-            <div class="row">
-                <span class="label">Account ID</span>
-                <span class="value" style="font-family: monospace;">{user_id}</span>
-            </div>
-        </div>
-        <p class="redirect"><span class="spinner"></span> Taking you to your dashboard...</p>
+        <p>This device is now connected to your Semptify account on {context["provider_display"]}.</p>
+        <p class="redirect">Taking you to your dashboard...</p>
     </div>
 </body>
 </html>"""
-    )
 
-    set_auth_cookie(response, user_id)
-
-    return response
+    final = HTMLResponse(content=success_html)
+    set_auth_cookie(final, user_id, secure=request.url.scheme == "https")
+    logger.info("Rehome: auth cookie set for user=%s***", user_id[:4])
+    return final
 
 
 def _error_html(title: str, message: str) -> str:
@@ -2673,24 +2822,27 @@ async def restore_session(
 
         provider, role, provider_account_id = parse_user_id(user_id)
 
-        # Check for existing valid session in DB
-        from app.services.storage import get_valid_session
-
+        # Check for existing valid session in DB — module-local function
+        # (the old `from app.services.storage import get_valid_session` targeted
+        # a symbol that does not exist there; this endpoint was silently broken
+        # before the security retirement).
         session = await get_valid_session(db, user_id, auto_refresh=True)
 
         if session:
-            # Valid session exists - restore cookie and redirect
-            # Set secure cookie - secure=False for localhost HTTP, True for HTTPS production
-            set_auth_cookie(response, user_id)
-
-            # Route to role-appropriate dashboard
-            from app.core.workflow_engine import route_user
-
-            redirect_url = await route_user(user_id, documents_present=True, has_active_case=True)
-
+            # SECURITY (2026-12-09, same class as the rehome hole): this endpoint
+            # used to mint an auth cookie for anyone who POSTed a user_id that had
+            # a live server-side session — no proof of anything. Server-side state
+            # is never proof. Session restoration now ALWAYS requires fresh
+            # cryptographic proof: the rehome capability flow or OAuth reconnect.
+            logger.warning(
+                "session/restore cookie path retired — refused user=%s***",
+                user_id[:4],
+            )
             return {
-                "success": True,
-                "redirect_url": redirect_url,
+                "success": False,
+                "oauth_required": True,
+                "oauth_url": f"/storage/providers?user_id={user_id}",
+                "message": "Please re-authenticate with your storage provider, or use your Rehome.html file.",
             }
 
         # No valid session - need OAuth re-authentication

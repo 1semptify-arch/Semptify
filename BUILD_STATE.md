@@ -1,3 +1,38 @@
+## Session — 2026-12-09 — account-takeover security fixes opened for PR ship (devin, task ship-account-takeover-fixes-2026-12-09)
+
+**Context:** CP-006 checkpointed two local, undeployed production-security fixes:
+the rehome flow could mint an auth cookie without fresh cryptographic proof, and
+`POST /storage/api/session/restore` was a second same-class cookie-issuing path.
+Brad first approved shipping all six unpushed module commits, then corrected scope
+back to the recommended security-only ship. PR #368 (all six commits) was closed
+unmerged and superseded by PR #369.
+
+**Done:**
+- Opened PR #369: `devin/security-cookie-fixes-20261209` → `main`.
+- Security-only cherry-picks included: `32d757b2` (from `d745be5d` —
+  capability-bound rehome; no cookie on first POST; only a signed short-lived
+  confirmation ticket can mint `semptify_uid`) and `cbe14cd3` (from `db504c5d` —
+  `session/restore` retired as a cookie path; always `oauth_required`).
+- The four unrelated vault-key sandbox/docs commits remain local-only for a later
+  separate ship decision.
+- Verified Render production boot logs before merge: `Security mode: enforced`
+  (not `open`).
+
+**Verified on the exact PR branch:** `py_compile` clean on `app/main.py`,
+`app/core/navigation.py`, `app/core/rehome.py`, `app/modules/storage/router.py`,
+`app/modules/vault_installer/installer.py`, `app/services/storage/vault_manager.py`,
+and `app/services/vault_provisioning.py`. Focused regression tests:
+`pytest tests/test_rehome_capability.py tests/test_rehome_endpoints.py -q --noconftest -o addopts=""`
+— 39/39 pass. `git diff --check` clean; secret/PII scan found only auth-code
+identifiers, no real secrets or tenant data. Full-app local runtime remains blocked
+by the pre-existing asyncpg/greenlet DLL issue documented in CP-006. Existing
+GitHub CI on `main` was already red before this PR (27 failed / 1974 passed on
+run 48162818829), dominated by unrelated stale tests.
+
+**Pending:** Brad review/merge of PR #369. Render deploys only after merge. After
+merge, bump the master-repo submodule gitlink per the ship skill and verify the
+deployed rehome/session-restore behavior against production.
+
 ## Session — 2026-12-08 — POST /settings save handler + vault-backed settings (devin, task task-75466e51)
 
 **Context:** intake-triage-2026-11-29 — `pages/settings.html` fetch() POSTs

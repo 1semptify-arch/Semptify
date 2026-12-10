@@ -190,31 +190,32 @@ async def _ensure_rehome_file(client: VaultClient, user: UserContext, provider_n
     (partial install, older spec). Idempotent: never overwrites an
     existing file. Returns an error string or None.
     """
-    from app.core.rehome import generate_rehome_html
+    from app.core.rehome import ensure_rehome_pair
 
     storage = client._get_storage()  # system files live outside Vault/ — same pattern as vault_installer
     try:
-        if await asyncio.wait_for(storage.file_exists(vp.REHOME_HTML_FILE), timeout=25.0):
-            return None
         from app.core.config import get_settings
 
         base_url = (get_settings().public_base_url or "https://semptify.org").rstrip("/")
+        # Canonical pair writer: validates rehome.json + Rehome.html together,
+        # preserves a valid pair, repairs a missing/mismatched one. Never
+        # rotates on a repair pass — rotation is explicit only.
         await asyncio.wait_for(
-            storage.upload_file(
-                file_content=generate_rehome_html(user.user_id, provider_name, base_url).encode(),
-                destination_path=vp.SEMPTIFY_ROOT,
-                filename="Rehome.html",
-                mime_type="text/html",
+            ensure_rehome_pair(
+                storage=storage,
+                user_id=user.user_id,
+                provider=provider_name,
+                base_url=base_url,
             ),
             timeout=25.0,
         )
         return None
     except TimeoutError:
-        logger.error("Rehome.html write timed out for user %s", user.user_id[:6] + "***")
-        return "Timed out writing Rehome.html — retrying is safe"
+        logger.error("Rehome pair write timed out for user %s", user.user_id[:6] + "***")
+        return "Timed out writing rehome pair — retrying is safe"
     except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.error("Rehome.html write failed for user %s: %s", user.user_id[:6] + "***", e)
-        return f"Rehome.html: {e}"
+        logger.error("Rehome pair write failed for user %s: %s", user.user_id[:6] + "***", e)
+        return f"Rehome pair: {e}"
 
 
 async def _run_vault_db(db: AsyncSession, user: UserContext) -> dict:
