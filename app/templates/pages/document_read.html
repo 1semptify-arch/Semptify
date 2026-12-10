@@ -225,9 +225,12 @@
     min-height: 44px;
   }
   .dr-btn--primary {
-    background: #6B8E6B;
-    color: #fff;
+    background: var(--color-accent-strong);
+    color: var(--color-accent-text);
     font-weight: 600;
+  }
+  .dr-btn--primary:hover {
+    background: var(--color-accent-strong-hover);
   }
   .dr-btn--secondary {
     background: var(--tone-200, #e5e7eb);
@@ -246,7 +249,7 @@
     padding: 0.5rem;
     min-height: 44px;
   }
-  .dr-status--done { color: #2f5d3a; }
+  .dr-status--done { color: var(--color-accent-strong); }
 </style>
 {% endblock %}
 
