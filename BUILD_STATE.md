@@ -1,3 +1,51 @@
+## Session — 2026-12-10 — unified vault folder creation conversion opened for PR ship (devin, task unified-vault-creation-conversion)
+
+**Context:** CP-006 follow-up approved by Brad under the exact scoped spec in
+`handoffs/onboarding-lazy-conversion-spec-2026-12-08.md`: unify vault-folder
+creation through one resolver, verify whether the cloud `timeline/events.json`
+seed is DB-only before trimming it, and make no gate/OAuth/routing/template/flow
+or new-feature changes.
+
+**Done:**
+- Opened PR #371: `devin/unified-vault-creation-20261210` → `main`.
+- `app/sdk/vault/folders.py` is now the canonical parent-before-child resolver.
+  `VaultClient.create_folders()`, module lazy provisioning, legacy vault-manager
+  initialization, vault repair/upload setup, vault DB provisioning, and role
+  config installation all route through the same creation mechanism.
+- Module folder creation keeps its `semptify.<module>.manifest.json` compat
+  stamps and now uses the same strict parent chain; failed leaves are not
+  stamped as if created.
+- `app/modules/onboarding/role_config.py` now resolves nested folder-tree
+  entries segment-by-segment (`documents/leases` under the canonical documents
+  anchor) while rejecting unknown roots and traversal.
+- Timeline audit result: the onboarding finale writes timeline rows to the
+  tenant `vault.db` through `timeline_store`, not cloud `timeline/events.json`.
+  The installer seed was therefore removed and `Vault/timeline` moved from
+  eager provisioning to lazy first-write creation.
+
+**Verified:** `py_compile` clean on every touched Python file. Focused tests:
+`pytest tests/test_folder_requirements.py tests/test_vault_client.py tests/test_module_vault.py tests/test_vault_installer.py tests/test_vault_configs.py tests/test_vault_db.py tests/test_timeline_vault.py --noconftest -o addopts="" -q`
+— **59/59 pass**. Runtime verified on local uvicorn with SQLite +
+LocalDiskProvider: `/onboarding/api/vault/init` 200/success with the exact base
+tenant tree; `/onboarding/api/vault/security` 200/success with token backup,
+system files, Rehome pair, document index, and overlay registry; local vault
+disk confirmed no `Vault/timeline/events.json` seed; upload extraction and
+overlay checks passed.
+
+**Follow-up fix included after Brad approval:** the final onboarding
+verification blocker was fixed in the same PR. `OAuthToken.from_dict()` now
+deserializes the persisted session shape used by onboarding/system checks, and
+`VaultClient.list_files()` accepts canonical absolute vault paths instead of
+doubling them under `VAULT_ROOT`. Focused token/client tests pass. Most
+importantly, the full local onboarding finale now reaches `vault_status:
+active` with all five checks passing: token usable, folder tree, test file
+present, extraction ran, and overlay created. Full-repo Ruff remains noisy on
+pre-existing baseline issues; targeted checks pass.
+
+**Pending:** PR #371 CI/merge/deploy. After merge, sync local main, bump the
+master-repo gitlink, trigger/check Render deploy, and verify folder birth plus
+onboarding verification behavior in production.
+
 ## Session — 2026-12-09 — account-takeover security fixes opened for PR ship (devin, task ship-account-takeover-fixes-2026-12-09)
 
 **Context:** CP-006 checkpointed two local, undeployed production-security fixes:

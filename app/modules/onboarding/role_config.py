@@ -64,14 +64,29 @@ for _name, _value in inspect.getmembers(_vault_paths, lambda v: isinstance(v, st
 
 
 def _resolve_leaf(leaf: str) -> str:
-    """Map a leaf name to a canonical vault path constant."""
-    if leaf in _LEAF_TO_VAULT_PATH:
-        return _LEAF_TO_VAULT_PATH[leaf]
-    raise ValueError(
-        f"folder_tree leaf {leaf!r} is not a known direct subfolder of "
-        f"VAULT_ROOT under vault_paths.py. Known leaves: "
-        f"{sorted(_LEAF_TO_VAULT_PATH)}"
-    )
+    """Map a folder_tree entry to a canonical vault path.
+
+    Direct leaves resolve through vault_paths.py constants. Nested entries use
+    their first segment as the canonical anchor and append the remaining
+    segments, so ``documents/leases`` resolves under ``VAULT_DOCUMENTS`` while
+    unknown roots and traversal segments stay fail-closed.
+    """
+    normalized = normalize_cloud_path(leaf)
+    parts = normalized.split("/") if normalized else []
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"folder_tree leaf {leaf!r} is not a valid vault-relative path")
+
+    anchor = parts[0]
+    if anchor not in _LEAF_TO_VAULT_PATH:
+        raise ValueError(
+            f"folder_tree leaf {leaf!r} is not a known direct subfolder of "
+            f"VAULT_ROOT under vault_paths.py. Known leaves: "
+            f"{sorted(_LEAF_TO_VAULT_PATH)}"
+        )
+    resolved = _LEAF_TO_VAULT_PATH[anchor]
+    if len(parts) > 1:
+        resolved = f"{resolved}/{'/'.join(parts[1:])}"
+    return resolved
 
 
 def _load_json_config(role_type: str) -> dict:

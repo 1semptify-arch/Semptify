@@ -23,7 +23,8 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from app.core.vault_paths import VAULT_ROOT
+from app.core.path_utils import normalize_cloud_path
+from app.core.vault_paths import SEMPTIFY_ROOT, VAULT_ROOT
 from app.sdk.vault.folder_spec import TENANT_VAULT, VaultFolderSpec
 
 logger = logging.getLogger("semptify.vault.sdk")
@@ -161,10 +162,17 @@ class VaultClient:
         storage = self._get_storage()
         result = VaultResult()
 
+        # One creation mechanism for eager birth, repair, and lazy first-use:
+        # the canonical resolver creates every missing parent segment in order.
+        # The shared ensured set avoids duplicate provider calls across the
+        # parent-first spec while still making deep paths safe.
+        from app.sdk.vault.folders import ensure_folder_path
+
+        ensured: set[str] = set()
         for folder_path in self._folder_spec.all_folders:
             try:
                 logger.debug("Creating vault folder: %s", folder_path)
-                created = await storage.create_folder(folder_path)
+                created = await ensure_folder_path(storage, folder_path, ensured)
                 if created:
                     result.folders.append(FolderResult(path=folder_path, status="ok"))
                 else:
@@ -172,7 +180,7 @@ class VaultClient:
                         FolderResult(
                             path=folder_path,
                             status="error",
-                            detail="create_folder returned False",
+                            detail="create_folder returned False in parent chain",
                         )
                     )
             except Exception as exc:
@@ -284,9 +292,13 @@ class VaultClient:
         return await storage.download_file(file_path)
 
     async def list_files(self, subfolder: str):
-        """List files in a vault subfolder."""
+        """List files in a vault subfolder or canonical absolute vault path."""
         storage = self._get_storage()
-        folder_path = f"{VAULT_ROOT}/{subfolder}"
+        normalized = normalize_cloud_path(subfolder)
+        if normalized == SEMPTIFY_ROOT or normalized.startswith(f"{SEMPTIFY_ROOT}/"):
+            folder_path = normalized
+        else:
+            folder_path = f"{VAULT_ROOT}/{normalized.lstrip('/')}"
         return await storage.list_files(folder_path)
 
     async def delete(self, subfolder: str, filename: str) -> bool:

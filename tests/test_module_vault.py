@@ -34,6 +34,33 @@ async def test_folders_created_on_first_use(provider):
     assert f"{V}/letters" not in provider.folders
 
 
+class StrictParentStorage(FakeStorageProvider):
+    """Dropbox-like fake: a leaf cannot be created unless its parent exists."""
+
+    def __init__(self):
+        super().__init__()
+        self.create_calls = []
+
+    async def create_folder(self, folder_path: str) -> bool:
+        self.create_calls.append(folder_path)
+        parent = folder_path.rsplit("/", 1)[0] if "/" in folder_path else ""
+        if parent and parent not in self.folders:
+            return False
+        self.folders.add(folder_path)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_module_folders_created_parent_before_child():
+    provider = StrictParentStorage()
+    result = await ensure_module_folders(provider, "crm")
+
+    assert result.ok
+    assert f"{V}/crm/exports" in provider.folders
+    assert provider.create_calls.index("Semptify5.0") < provider.create_calls.index(V)
+    assert provider.create_calls.index(f"{V}/crm") < provider.create_calls.index(f"{V}/crm/exports")
+
+
 @pytest.mark.asyncio
 async def test_manifest_stamped_in_leaves(provider):
     await ensure_module_folders(provider, "crm")
