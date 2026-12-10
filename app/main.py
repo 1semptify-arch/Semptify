@@ -249,6 +249,7 @@ from app.core.contract_loader import load_all_contracts
 from app.core.lazy_routers import defer_router_registration, lazy_routers_enabled, run_deferred_registration
 from app.core.product_manifest import ProductTier, is_mvp_deploy, register_tiers
 from app.core.utc import utc_now
+from app.services.tenant_path import build_tenant_path_steps
 
 # Tier configuration: production = CORE/EXTENDED/ADVOCATE/ADMIN; development = all
 _LIVE_TIERS: dict[str, list[ProductTier]] = {
@@ -4742,124 +4743,6 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
         except Exception:  # pylint: disable=broad-exception-caught
             return False
 
-    def _tenant_path_steps(
-        vault_connected: bool,
-        document_count: int,
-        journal_count: int,
-        next_deadline: dict | None,
-    ) -> list[dict]:
-        """The marked path for the tenant home — deterministic and chronological.
-
-        Every step carries a state: 'done', 'now', or 'later'. Exactly one
-        step is 'now' — the first incomplete action — and it carries the
-        page's primary call to action. If all concrete steps are done, a
-        steady-state 'keep your record current' step becomes 'now' so the
-        path never dead-ends. An urgent deadline (<= 7 days) overrides and
-        becomes 'now' — Time to Real Help beats routine order.
-        """
-        steps = [
-            {
-                "done": vault_connected,
-                "label": "Your storage is connected" if vault_connected else "Connect your storage",
-                "detail": (
-                    "Everything you save stays in your own vault."
-                    if vault_connected
-                    else "Link your storage so your documents have a safe home."
-                ),
-                "href": "/storage/providers",
-                "cta": "Connect storage",
-            },
-            {
-                "done": document_count > 0,
-                "label": (
-                    "Your documents are saved"
-                    if document_count > 0
-                    else "Save your first document"
-                ),
-                "detail": (
-                    f"{document_count} document{'s' if document_count != 1 else ''} in your vault."
-                    if document_count > 0
-                    else "Notices, letters, photos — they matter later."
-                ),
-                "href": "/tenant/capture",
-                "cta": "Add a document",
-            },
-            {
-                "done": journal_count > 0,
-                "label": (
-                    "What happened is on the record"
-                    if journal_count > 0
-                    else "Record what happened"
-                ),
-                "detail": (
-                    f"{journal_count} journal entr{'ies' if journal_count != 1 else 'y'} — dated, in your own words."
-                    if journal_count > 0
-                    else "Write it down while it's fresh — dates and details matter later."
-                ),
-                "href": "/gui/record/journal/create",
-                "cta": "Write in your journal",
-            },
-        ]
-        for step in steps:
-            step["state"] = "done" if step.pop("done") else "later"
-
-        if all(s["state"] == "done" for s in steps):
-            steps.append(
-                {
-                    "state": "later",
-                    "label": "Keep your record current",
-                    "detail": "New notice, conversation, or payment — log it as it happens.",
-                    "href": "/tenant/capture",
-                    "cta": "Record something",
-                }
-            )
-
-        # Reference steps — always available, always later in the path.
-        steps.extend(
-            [
-                {
-                    "state": "later",
-                    "label": "Know your rights",
-                    "detail": "Plain-English guides and the actual law.",
-                    "href": "/law-library",
-                },
-                {
-                    "state": "later",
-                    "label": "Get help when you need it",
-                    "detail": "Guided help, hotlines, and legal aid near you.",
-                    "href": "/tenant/get-help",
-                },
-            ]
-        )
-
-        # Exactly one 'now': the first step that isn't done. Deadline wins.
-        urgent = (
-            next_deadline
-            and next_deadline.get("days_remaining") is not None
-            and next_deadline["days_remaining"] <= 7
-        )
-        if urgent:
-            days = next_deadline["days_remaining"]
-            steps.insert(
-                0,
-                {
-                    "state": "now",
-                    "label": f"A deadline is coming — {next_deadline['title']}",
-                    "detail": (
-                        f"{next_deadline['date']} — {days} day{'s' if days != 1 else ''} away. "
-                        "Talk to a person before it passes."
-                    ),
-                    "href": "/tenant/get-help",
-                    "cta": "Get help now",
-                },
-            )
-        else:
-            for step in steps:
-                if step["state"] != "done":
-                    step["state"] = "now"
-                    break
-        return steps
-
     def _role_setup_page(request: Request, role_key: str):
         """Render the shared first-run setup page for a role home (pre-FINALE)."""
         from app.core.role_surfacing import get_role_display_name, get_role_wording
@@ -5004,6 +4887,17 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                 context = {}
                 if request.query_params.get("layout", "").lower() == "b":
                     context["dc_layout"] = "b"
+                # MD3 (Brad, 2026-12-10): tenants get one way to share — the
+                # lane-one Legal Share link. The legacy authenticated-recipient
+                # share button stays for pro roles but never renders for tenants.
+                dc_uid = extract_user_id(request) or ""
+                if dc_uid:
+                    from app.core.user_id import parse_user_id as _parse_uid
+
+                    _, dc_role, _ = _parse_uid(dc_uid)
+                else:
+                    dc_role = None
+                context["dc_hide_share"] = dc_role in (None, "tenant", "user")
                 return templates.TemplateResponse(request, "pages/document_center.html", context)
             except Exception as e:  # pylint: disable=broad-exception-caught
                 logger.warning("DC template error, falling back to documents page: %s", e)
@@ -5052,6 +4946,38 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
             context="tenant_home legacy redirect",
         )
 
+    async def _newest_unreviewed_document(user_id: str) -> str | None:
+        """Newest vault document whose read the tenant hasn't confirmed (D3).
+
+        'Unreviewed' means review_state_json.manual_status is not 'verified' —
+        which includes documents whose read hasn't even started, exactly the
+        lane-one moment. Never raises: the home must render even when the
+        vault index is unreachable.
+        """
+        try:
+            from app.services.vault_upload_service import get_vault_service
+
+            service = get_vault_service()
+            docs = await service.get_user_documents(user_id)
+            if not docs:
+                return None
+
+            def _created(d):
+                return str(getattr(d, "created_at", None) or "")
+
+            import json as _json
+
+            for doc in sorted(docs, key=_created, reverse=True):
+                try:
+                    state = _json.loads(getattr(doc, "review_state_json", None) or "{}")
+                except (ValueError, TypeError):
+                    state = {}
+                if state.get("manual_status") != "verified":
+                    return doc.vault_id
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.debug("unreviewed-document probe failed for %s: %s", user_id[:6] + "***", e)
+        return None
+
     @fastapi_app.get("/tenant/start", response_class=HTMLResponse)
     @fastapi_app.get("/tenant/start/", response_class=HTMLResponse)
     async def tenant_home_next(request: Request, db: AsyncSession = Depends(get_db)):
@@ -5091,11 +5017,13 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                 "date": briefcase.timeline.next_deadline.date,
                 "days_remaining": briefcase.timeline.next_deadline.days_until,
             }
-        context["path_steps"] = _tenant_path_steps(
+        unreviewed_vault_id = await _newest_unreviewed_document(user_id) if user_id else None
+        context["path_steps"] = build_tenant_path_steps(
             context["vault_connected"],
             context["document_count"],
             context["journal_count"],
             context["next_deadline"],
+            unreviewed_vault_id,
         )
         return templates.TemplateResponse(request, "pages/tenant_home_next.html", context)
 

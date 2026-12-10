@@ -12,7 +12,50 @@
     var state = {
         currentDoc: null,
         bundle: null,
+        writesEnabled: false,
     };
+
+    /* Same timezone rule as the tenant read page: dates from documents are
+       calendar dates, not moments — render in UTC so the day never shifts. */
+    function fmtReadDate(iso) {
+        try {
+            var d = new Date(iso);
+            if (isNaN(d.getTime())) return String(iso);
+            return d.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+        } catch (e) { return String(iso); }
+    }
+
+    /* What Semptify read — shown only when the sharer confirmed it (MD1). */
+    function renderRead(docId) {
+        var panel = document.getElementById("rsRead");
+        if (!panel) return;
+        var reads = (state.bundle && state.bundle.reads) || {};
+        var read = reads[docId];
+        if (!read) { panel.hidden = true; return; }
+        document.getElementById("rsReadType").textContent =
+            String(read.document_type || "document").replace(/_/g, " ");
+        document.getElementById("rsReadSummary").textContent = read.summary || "";
+        var fill = function (id, items, fmt) {
+            var ul = document.getElementById(id);
+            ul.innerHTML = "";
+            (items || []).slice(0, 8).forEach(function (it) {
+                var li = document.createElement("li");
+                li.textContent = fmt(it);
+                ul.appendChild(li);
+            });
+        };
+        fill("rsReadDates", read.dates, function (d) {
+            return fmtReadDate(d.date) + (d.label ? " — " + String(d.label).replace(/_/g, " ") : "");
+        });
+        fill("rsReadAmounts", read.amounts, function (a) {
+            var val = typeof a.amount === "number" ? "$" + a.amount.toLocaleString() : String(a.amount);
+            return (a.label ? String(a.label).replace(/_/g, " ") + ": " : "") + val + (a.period ? " (" + a.period + ")" : "");
+        });
+        fill("rsReadParties", read.parties, function (p) {
+            return p.name + (p.role ? " (" + String(p.role).replace(/_/g, " ") + ")" : "");
+        });
+        panel.hidden = false;
+    }
 
     function esc(s) {
         var d = document.createElement("div");
@@ -70,7 +113,10 @@
         full.hidden = false;
         full.href = API + "/document/" + encodeURIComponent(d.id) + "/content";
         document.getElementById("rsViewerEmpty").hidden = true;
-        document.getElementById("rsAskForm").hidden = false;
+        renderRead(d.id);
+        // MD2: reviewer writes stay off for the lane-one slice — no ask UI
+        // when the module flag has them disabled.
+        document.getElementById("rsAskForm").hidden = !state.writesEnabled;
         document.getElementById("rsAskMsg").textContent = "";
         document.getElementById("rsAskBody").value = "";
         document.getElementById("rsAskSubject").value = "";
@@ -200,8 +246,14 @@
         document.getElementById("rsLoading").hidden = true;
         shell.hidden = false;
 
+        state.writesEnabled = !!bundle.writes_enabled;
+        if (!state.writesEnabled) {
+            var threadsSection = document.getElementById("rsThreads");
+            if (threadsSection) threadsSection.hidden = true;
+        }
+
         document.getElementById("rsCaseTitle").textContent =
-            (bundle.summary && bundle.summary.title) || "Shared case file";
+            (bundle.summary && bundle.summary.title) || "Shared documents";
         var meta = [];
         if (bundle.reviewer_label) meta.push("Prepared for " + bundle.reviewer_label);
         if (bundle.expires_at) meta.push("Link works until " + fmtDate(bundle.expires_at));

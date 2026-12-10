@@ -145,3 +145,22 @@ register_function_group(
         deterministic=False,
     )
 )
+
+register_function_group(
+    FunctionGroupContract(
+        module="legal_share",
+        group_name="ls_document_share",
+        title="Legal Share Document-First Link (SSOT)",
+        description=(
+            "LANE-ONE canonical share: create an anonymous, read-only, expiring /r/{token} "
+            "link for a list of vault documents — no case required (D1), no capability row, "
+            "IDs-only share event, 30-day default (V15 one-tap). Reviewer writes are off "
+            "unless LEGAL_SHARE_REVIEWER_WRITES=1 (MD2). Cross-module callers use "
+            "app.modules.legal_share.public — never internals."
+        ),
+        inputs=("user_id", "document_ids"),
+        outputs=("share_id", "share_url", "expires_at"),
+        dependencies=("app.modules.legal_share.router", "app.modules.legal_share.public"),
+        deterministic=False,
+    )
+)

@@ -259,14 +259,38 @@ async def get_share(user: UserContext, share_id: str) -> SimpleNamespace | None:
     return None
 
 
+# Share-view write throttle (lane-one PR-C): a reviewer refreshing the page
+# must not rewrite the owner's vault overlay every time. First access is
+# always recorded; repeats inside the window are read-only.
+ACCESS_WRITE_THROTTLE_SECONDS = 3600
+
+
 async def record_share_access(share_token: str) -> None:
-    """Bump access_count/accessed_at on the share record. Best-effort."""
+    """Bump access_count/accessed_at on the share record. Best-effort.
+
+    Throttled: if the previous recorded access is inside the throttle window,
+    no overlay write happens at all.
+    """
     resolved = await resolve_share_with_owner(share_token)
     if not resolved:
         return
     view, user = resolved
     for o in await _list_share_overlays(user):
         if o.overlay_id == view.overlay_id:
+            last = o.payload.get("accessed_at")
+            if last:
+                try:
+                    from datetime import datetime as _dt
+
+                    last_dt = _dt.fromisoformat(str(last))
+                    if last_dt.tzinfo is None:
+                        from datetime import UTC as _UTC
+
+                        last_dt = last_dt.replace(tzinfo=_UTC)
+                    if (utc_now() - last_dt).total_seconds() < ACCESS_WRITE_THROTTLE_SECONDS:
+                        return
+                except (ValueError, TypeError):
+                    pass  # unreadable timestamp — fall through and record fresh
             o.payload["access_count"] = (o.payload.get("access_count") or 0) + 1
             o.payload["accessed_at"] = utc_now().isoformat()
             manager = await _get_manager(user)

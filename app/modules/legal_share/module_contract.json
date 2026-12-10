@@ -1,11 +1,12 @@
 {
   "module_name": "Legal Share",
-  "layout": "app/modules/legal_share/ — service.py (CASE_SHARE + REVIEW_THREAD overlay stores), release_service.py (gated release + chain-of-custody — DocRef resolver across vault_index/documents identity spaces, zip bundle builder, RELEASE_RECORD overlay store, chronological custody assembler), router.py (APIRouter at /api/legal-share + pages_router at root for /legal-share and /r/{token}), register.py (6 function groups), module_contract.json, tests/. Tenant page: /legal-share renders pages/legal_share.html. Reviewer page: /r/{token} renders pages/reviewer_share.html (or reviewer_unavailable.html for expired/revoked/unknown tokens).",
+  "layout": "app/modules/legal_share/ \u2014 service.py (CASE_SHARE + REVIEW_THREAD overlay stores), release_service.py (gated release + chain-of-custody \u2014 DocRef resolver across vault_index/documents identity spaces, zip bundle builder, RELEASE_RECORD overlay store, chronological custody assembler), router.py (APIRouter at /api/legal-share + pages_router at root for /legal-share and /r/{token}), register.py (6 function groups), module_contract.json, tests/. Tenant page: /legal-share renders pages/legal_share.html. Reviewer page: /r/{token} renders pages/reviewer_share.html (or reviewer_unavailable.html for expired/revoked/unknown tokens).",
   "inputs": [
     {
       "name": "case_id",
       "type": "field",
-      "required": true
+      "required": false,
+      "note": "optional since lane-one (D1): a share is a documents list always; a case only adds optional sections"
     },
     {
       "name": "reviewer_label",
@@ -82,17 +83,17 @@
     {
       "input_name": "case_id",
       "source": "dropdown",
-      "note": "Incident id — resolved against the tenant's own INCIDENT overlays via case_review.service.resolve_case; 404 if not theirs."
+      "note": "Incident id \u2014 resolved against the tenant's own INCIDENT overlays via case_review.service.resolve_case; 404 if not theirs."
     },
     {
       "input_name": "reviewer_label",
       "source": "typed",
-      "note": "Tenant-chosen display name for the reviewer (e.g. 'Attorney Lee'). Not an identity — display only."
+      "note": "Tenant-chosen display name for the reviewer (e.g. 'Attorney Lee'). Not an identity \u2014 display only."
     },
     {
       "input_name": "tenant_message",
       "source": "typed",
-      "note": "Optional short note from the tenant shown at the top of the reviewer page — the 'tenant's message' half of the share surface. Stored verbatim on the CASE_SHARE payload."
+      "note": "Optional short note from the tenant shown at the top of the reviewer page \u2014 the 'tenant's message' half of the share surface. Stored verbatim on the CASE_SHARE payload."
     },
     {
       "input_name": "document_ids",
@@ -112,7 +113,7 @@
     {
       "input_name": "token",
       "source": "auto_detect",
-      "note": "Owner-scoped share token '{user_id}:{urlsafe32}' — the entire reviewer credential. Resolves the owner vault with no server-side index."
+      "note": "Owner-scoped share token '{user_id}:{urlsafe32}' \u2014 the entire reviewer credential. Resolves the owner vault with no server-side index."
     },
     {
       "input_name": "document_id",
@@ -132,12 +133,12 @@
     {
       "input_name": "body",
       "source": "typed",
-      "note": "Question/answer text — stored verbatim; Semptify never drafts or suggests legal content."
+      "note": "Question/answer text \u2014 stored verbatim; Semptify never drafts or suggests legal content."
     },
     {
       "input_name": "user_id",
       "source": "auto_detect",
-      "note": "yellow_access cookie/session for tenant routes. Reviewer routes take no user_id — the token is the credential. Release routes use get_current_user (UserContext) so the linked-advocate deny path is reachable and logged."
+      "note": "yellow_access cookie/session for tenant routes. Reviewer routes take no user_id \u2014 the token is the credential. Release routes use get_current_user (UserContext) so the linked-advocate deny path is reachable and logged."
     },
     {
       "input_name": "doc_id",
@@ -147,22 +148,22 @@
     {
       "input_name": "release_id",
       "source": "auto_detect",
-      "note": "RELEASE_RECORD payload release_id — identifies one released bundle for download."
+      "note": "RELEASE_RECORD payload release_id \u2014 identifies one released bundle for download."
     },
     {
       "input_name": "download",
       "source": "dropdown",
-      "note": "Boolean query flag — custody-log returns a JSON attachment when true."
+      "note": "Boolean query flag \u2014 custody-log returns a JSON attachment when true."
     }
   ],
   "preview_state": "Reviewer sees the shared slice only: case summary, selected documents (metadata + read-only byte stream), evidence notes, deadlines, and this share's threads. Expired/revoked/unknown tokens render a calm 'not available' page.",
   "review_state": "Tenant sees every share with access count, last opened, unread question count, and full threads; revoke is a deliberate bottom-of-page action.",
   "output_type": "record",
-  "output_how": "CASE_SHARE overlays anchored 'case-shares:{effective_id}' at VAULT_RECORDS_FILE; REVIEW_THREAD overlays anchored 'review-threads:{case_id}' at VAULT_CASE_REVIEW_FILE — both written via UnifiedOverlayManager into the tenant's own OAuth-connected cloud vault.",
-  "output_where": "Tenant's cloud vault — Semptify servers hold no share state and no thread content.",
+  "output_how": "CASE_SHARE overlays anchored 'case-shares:{effective_id}' at VAULT_RECORDS_FILE; REVIEW_THREAD overlays anchored 'review-threads:{case_id}' at VAULT_CASE_REVIEW_FILE \u2014 both written via UnifiedOverlayManager into the tenant's own OAuth-connected cloud vault.",
+  "output_where": "Tenant's cloud vault \u2014 Semptify servers hold no share state and no thread content.",
   "output_why": "Lets a tenant hand a structured case file to an outside attorney/advocate with document-tied Q&A, without the reviewer needing any Semptify identity.",
-  "process_description": "Tenant picks a case → picks which documents/notes/deadlines are shared (filed material on by default, drafts off) → names the reviewer → picks expiry (7/30/90 days) → gets a /r/{token} link. The reviewer opens the link anonymously, reads documents, and asks questions tied to specific documents. The tenant sees unread questions and replies in their own words. Revoke or expiry closes the share. Creating a share sets legal_share_initialized through the existing Case Review path.",
-  "process_context": "Supersedes Case Review spec §8 (sharing outside Semptify) — Brad approved in-Semptify sharing 2026-09-27. Replaces the OneDrive folder-tree + index-file workflow with the same structure plus a per-document question action.",
+  "process_description": "Tenant picks a case \u2192 picks which documents/notes/deadlines are shared (filed material on by default, drafts off) \u2192 names the reviewer \u2192 picks expiry (7/30/90 days) \u2192 gets a /r/{token} link. The reviewer opens the link anonymously, reads documents, and asks questions tied to specific documents. The tenant sees unread questions and replies in their own words. Revoke or expiry closes the share. Creating a share sets legal_share_initialized through the existing Case Review path.",
+  "process_context": "Supersedes Case Review spec \u00a78 (sharing outside Semptify) \u2014 Brad approved in-Semptify sharing 2026-09-27. Replaces the OneDrive folder-tree + index-file workflow with the same structure plus a per-document question action.",
   "narrative_events": [
     {
       "verb": "saved",
@@ -176,18 +177,18 @@
     }
   ],
   "invariants": [
-    "The reviewer has no Semptify identity — no account, no role, no login; the owner-scoped token is the entire credential.",
-    "No write/edit path to original documents exists anywhere in this module — reviewer reads stream through shared_document_stream only.",
+    "The reviewer has no Semptify identity \u2014 no account, no role, no login; the owner-scoped token is the entire credential.",
+    "No write/edit path to original documents exists anywhere in this module \u2014 reviewer reads stream through shared_document_stream only.",
     "certified is hardcoded False on every overlay this module creates.",
-    "Share grants, threads, questions, and answers persist only as overlays in the tenant's vault — no server-side case-content tables.",
+    "Share grants, threads, questions, and answers persist only as overlays in the tenant's vault \u2014 no server-side case-content tables.",
     "Reviewer scope is the share's explicit document id list; out-of-scope ids return document_not_shared.",
     "Revocation and expiry are enforced at the token gate on every reviewer request, not just at page load.",
-    "All thread text is authored by the party who typed it — no Semptify-generated legal content.",
-    "Error responses never echo tenant data, vault paths, user ids, or document ids — static error codes and generic messages only.",
-    "Reviewer document streams emit the original bytes verbatim — including metadata embedded inside the file — plus the display filename and MIME type. Nothing is scrubbed on this path; the original is immutable and the share UI warns that hidden details travel with the file.",
-    "A release is the only way a changed document comes into existence, and it is always a NEW artifact under Vault/releases/{doc_id}/ — the original file is never opened for write anywhere in this module.",
-    "A linked advocate's release attempt returns 403 release_denied and writes a release_denied row to document_access_logs — never silent, never implicitly delegated.",
+    "All thread text is authored by the party who typed it \u2014 no Semptify-generated legal content.",
+    "Error responses never echo tenant data, vault paths, user ids, or document ids \u2014 static error codes and generic messages only.",
+    "Reviewer document streams emit the original bytes verbatim \u2014 including metadata embedded inside the file \u2014 plus the display filename and MIME type. Nothing is scrubbed on this path; the original is immutable and the share UI warns that hidden details travel with the file.",
+    "A release is the only way a changed document comes into existence, and it is always a NEW artifact under Vault/releases/{doc_id}/ \u2014 the original file is never opened for write anywhere in this module.",
+    "A linked advocate's release attempt returns 403 release_denied and writes a release_denied row to document_access_logs \u2014 never silent, never implicitly delegated.",
     "Released-artifact hash, release timestamp, and the DocumentProof certificate travel together: inside the bundle (certificate.json + release.json) and in the RELEASE_RECORD overlay payload.",
-    "The custody log is per-document, chronological, and exportable — intake, access rows (view/annotate/review/denied), share grants, and releases, merged and sorted by timestamp."
+    "The custody log is per-document, chronological, and exportable \u2014 intake, access rows (view/annotate/review/denied), share grants, and releases, merged and sorted by timestamp."
   ]
 }

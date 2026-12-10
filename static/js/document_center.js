@@ -296,7 +296,10 @@
         document.getElementById('dcAnnotTools').style.display = 'flex';
         document.getElementById('dcProcessBtn').style.display = '';
         document.getElementById('dcExplainBtn').style.display = '';
-        document.getElementById('dcShareBtn').style.display = '';
+        // MD3: tenants never see the legacy share button — lane-one Legal
+        // Share is the one way to share. Pro roles keep it.
+        const dcShareBtnEl = document.getElementById('dcShareBtn');
+        if (!dcShareBtnEl.hasAttribute('data-md3-hidden')) dcShareBtnEl.style.display = '';
         resetMeaningPane();
         const fname = (d.filename || '').toLowerCase();
         const isPdf = fname.endsWith('.pdf');

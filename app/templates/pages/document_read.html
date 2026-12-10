@@ -116,6 +116,26 @@
     </div>
   </section>
 
+  <!-- 4. Share with a helper — one tap (V15), 30-day link, anonymous read-only -->
+  <section class="dr-zone" id="dr-share-zone" aria-label="Share with a helper" hidden>
+    <h2 class="dr-zone-title">Share with a helper</h2>
+    <p class="dr-note" id="dr-share-explain">A caseworker, a family member, anyone you trust.
+       One tap makes a private link to this document's original. They read it — nothing else,
+       no sign-in, nothing to install. The link works for 30 days.</p>
+    <div id="dr-share-actions">
+      <button type="button" id="dr-share-create" class="dr-btn dr-btn--primary">Create a share link</button>
+      <span id="dr-share-msg" class="dr-note" role="status"></span>
+    </div>
+    <div id="dr-share-result" hidden>
+      <label for="dr-share-url">Your private link — copy it and send it however you like</label>
+      <div class="dr-share-row">
+        <input type="text" id="dr-share-url" class="dr-input" readonly>
+        <button type="button" id="dr-share-copy" class="dr-btn dr-btn--secondary">Copy</button>
+      </div>
+      <p class="dr-note" id="dr-share-until"></p>
+    </div>
+  </section>
+
 </div>
 {% endblock %}
 
@@ -145,6 +165,20 @@
     display: grid;
     gap: 0.65rem;
     align-content: start;
+  }
+  .dr-share-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: stretch;
+  }
+  .dr-input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--tone-300, #d1d5db);
+    border-radius: 6px;
+    font-size: 0.9rem;
+    background: var(--tone-50, #fafaf9);
   }
   .dr-zone-title {
     font-size: 1.05rem;
@@ -243,7 +277,14 @@
     looksRight: document.getElementById("dr-looks-right"),
     saveType: document.getElementById("dr-save-type"),
     typeSelect: document.getElementById("dr-type-select"),
-    retry: document.getElementById("dr-retry")
+    retry: document.getElementById("dr-retry"),
+    shareZone: document.getElementById("dr-share-zone"),
+    shareCreate: document.getElementById("dr-share-create"),
+    shareMsg: document.getElementById("dr-share-msg"),
+    shareResult: document.getElementById("dr-share-result"),
+    shareUrl: document.getElementById("dr-share-url"),
+    shareCopy: document.getElementById("dr-share-copy"),
+    shareUntil: document.getElementById("dr-share-until")
   };
 
   var pollTimer = null;
@@ -310,6 +351,7 @@
     hide(els.pending); hide(els.missing);
     show(els.read);
     show(els.confirmZone);
+    show(els.shareZone);
     stopPolling();
   }
 
@@ -390,6 +432,54 @@
     polls = 0;
     startExtraction();
     poll();
+  });
+
+  // One-tap share (V15): create the link, show it, copy it. 30-day default,
+  // no note, no expiry choices in the lane-one surface — those sit behind
+  // "more options" in the full Legal Share UI later.
+  els.shareCreate.addEventListener("click", function () {
+    els.shareCreate.disabled = true;
+    els.shareMsg.textContent = "Making your link…";
+    fetch("/api/legal-share/shares", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        document_ids: [vaultId],
+        reviewer_label: "Helper",
+        expires_days: 30
+      })
+    }).then(function (r) {
+      if (!r.ok) throw new Error("share_failed_" + r.status);
+      return r.json();
+    }).then(function (data) {
+      var share = data && data.share;
+      var path = share && share.share_url;
+      if (!path) throw new Error("share_no_url");
+      var url = window.location.origin + path;
+      els.shareUrl.value = url;
+      show(els.shareResult);
+      els.shareMsg.textContent = "";
+      hide(els.shareCreate);
+      if (share.expires_at) {
+        els.shareUntil.textContent = "The link works until " + fmtDate(share.expires_at) +
+          ". After that it stops on its own.";
+      }
+    }).catch(function () {
+      els.shareMsg.textContent = "Couldn't make the link — try again.";
+      els.shareCreate.disabled = false;
+    });
+  });
+
+  els.shareCopy.addEventListener("click", function () {
+    els.shareUrl.select();
+    var done = function () { els.shareCopy.textContent = "Copied"; };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(els.shareUrl.value).then(done, done);
+    } else {
+      try { document.execCommand("copy"); } catch (e) {}
+      done();
+    }
   });
 
   // Boot: ask for the read; the endpoint decides ready/pending/not_started.

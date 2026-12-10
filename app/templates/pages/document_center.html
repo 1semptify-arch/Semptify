@@ -50,7 +50,7 @@
         <button id="dcDownloadBtn" class="frame-btn" type="button" style="display:none;">Download</button>
         <button id="dcProcessBtn" class="frame-btn" type="button" style="display:none; padding:0.25rem 0.5rem; font-size:0.75rem;">◆ Process now</button>
         <button id="dcExplainBtn" class="frame-btn" type="button" style="display:none; padding:0.25rem 0.5rem; font-size:0.75rem;">What does this mean?</button>
-        <button id="dcShareBtn" class="frame-btn" type="button" style="display:none; padding:0.25rem 0.5rem; font-size:0.75rem;">↗ Share</button>
+        <button id="dcShareBtn" class="frame-btn" type="button" style="display:none; padding:0.25rem 0.5rem; font-size:0.75rem;"{% if dc_hide_share %} data-md3-hidden="1"{% endif %}>↗ Share</button>
         <div id="dcAnnotTools" style="display:none; gap:0.25rem; margin-left:auto;">
             <button type="button" class="frame-btn dc-annot-tool" data-tool="highlight" style="padding:0.25rem 0.5rem; font-size:0.75rem;">▸ Highlight</button>
             <button type="button" class="frame-btn dc-annot-tool" data-tool="note" style="padding:0.25rem 0.5rem; font-size:0.75rem;">▸ Note</button>
@@ -243,5 +243,5 @@
 <script src="/static/js/vendor/jszip.min.js"></script>
 <script src="/static/js/docx_export.js?v=20260921-01"></script>
 <script src="/static/js/media_player.js?v=20260921-01"></script>
-<script src="/static/js/document_center.js?v=20260923-02"></script>
+<script src="/static/js/document_center.js?v=20261210-01"></script>
 {% endblock %}
