@@ -1,3 +1,43 @@
+## Session — 2026-12-10 — lane-one read-page dead-end fixes opened for PR ship (devin/swe-2, task plan-20261210-lane-one-read-page-fix-dead-end-for-phot-189e)
+
+**Context:** Child of the lane-one slice in PR #373. Brad approved four verified fixes:
+read failure must not dead-end sharing, photos need local OCR when Azure is absent,
+`.docx` needs real extraction, and automatic extraction retries need a server-side cap.
+
+**Done:**
+- Opened PR #376: `swe2/lane-one-readpage-fix-20261210` → `main`.
+- `app/templates/pages/document_read.html` keeps the share zone available in the terminal
+  read-failure state, adds one calm line that the original can still be shared, hides the
+  retry control at terminal failure, and repairs the page-local `hidden` handling so the
+  confirmation zone cannot leak into the failure state.
+- `app/services/document_intake.py` extracts `.docx` paragraph/table text through the
+  already-shipped `python-docx` dependency and falls back to local Tesseract OCR for image
+  bytes when Azure Document Intelligence is not configured. Legacy binary `.doc` remains an
+  honest placeholder.
+- `app/modules/document_center/public.py` + `router.py` cap automatic first-read extraction
+  at 3 attempts per server process and expose terminal `failed` through both POST
+  `/first-read` and GET `/read`, so the browser stops polling/re-downloading.
+- No onboarding edits. No issues, recommendations, legal references, or new content-bearing
+  event/log payloads were added.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean;
+`pytest app/modules/document_center/tests/test_first_read.py -q --no-cov` 13/13;
+`pytest tests/test_lane_one_first_read.py -q --no-cov` 4/4. IronBee runtime verification
+against an isolated local uvicorn instance at 375px used a seeded local-storage tenant:
+real `.docx` became ready with lease text, photo PNG became ready through local OCR, an
+invalid image ended at terminal `failed` after exactly 3 attempts and a fourth POST did not
+start extraction, the failure state showed the original document area plus share zone with
+no retry/confirmation leak or horizontal overflow, browser console had no warnings/errors,
+share creation succeeded, the anonymous share bundle contained the original document with
+`reads: {}` (MD1 gate unchanged), and anonymous original-content fetch returned 200.
+
+**Caveat:** extraction attempt counts are process-local like the existing `_IN_FLIGHT`
+registry. A server restart resets the counter; that is acceptable for the current
+single-instance Render MVP but is not persistent crash-proof state.
+
+**Pending:** Brad reviews/merges PR #376. Render deploys remain manual after merge; then run
+the production lane-one pass with a real photo and Word file.
+
 ## Session — 2026-12-10 — lane-one slice merged and deployed to production (devin, task plan-20261210-lane-one-slice-first-upload-check-what-s-8b23)
 
 **Context:** Monday-deadline lane per `handoffs/module-architecture-attack-and-plan-2026-12-10.md`
