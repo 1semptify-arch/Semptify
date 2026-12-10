@@ -4,6 +4,28 @@ description: Product positioning and GUI pillars for Semptify
 
 # Product Positioning
 
+## Mission canon (Brad, 2026-12-10 — binding on every agent, AI, and person working on this)
+
+**Semptify is not a business model.** It is a public-benefit tool — built
+for the general public, non-commercial, non-biased, no pressure, no
+promotion, no monetization of users. It exists only to give people solid,
+basic tools to use. Funding, grants, and donations are about keeping the
+lights on — never profit.
+
+**Semptify is not legal advice.** It is an organizational and documentation
+tool. The core idea: **let the documents speak for themselves.** A tenant
+should never have to re-tell months of chaos over the phone — they organize
+their documents, timeline, and evidence once, then hand an attorney, legal
+aid, HOME Line, or advocate the organized case and say "look through it —
+can you help me?" The product's job is documentation, organization,
+timeline, and sharing — communicating what actually happened through the
+tenant's own records.
+
+**The simple path is the product.** Most users want: upload documents →
+understand what they have → hand it off to someone who can help. Advanced
+tools exist for power users, but they stay behind progressive disclosure —
+never in front of a stressed tenant.
+
 ## Priorities
 
 1. **User-friendly and simple.** "Quick, Easy, and painless."
