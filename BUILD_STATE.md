@@ -1,3 +1,46 @@
+## Session — 2026-12-10 — lane-one slice merged and deployed to production (devin, task plan-20261210-lane-one-slice-first-upload-check-what-s-8b23)
+
+**Context:** Monday-deadline lane per `handoffs/module-architecture-attack-and-plan-2026-12-10.md`
+— storage onboarding → first document → quick read → anonymous share link.
+Brad approved merge+deploy for production testing with enforced security.
+
+**Shipped:** PR #373 (squash `aa498435`), deployed 13:23 UTC (Render dep-dcdaf33m8hqs739qh1jg).
+
+- **PR-A** — quick read extracted from vault bytes at read time, descriptive-only
+  DOCUMENT_EXTRACTION overlay written into the tenant's own vault; read page at
+  `/dc/read/{vault_id}` (original first, plain read second, confirm third)
+- **PR-B** — "Check what Semptify read" step on tenant home; `_tenant_path_steps`
+  extracted to `app/services/tenant_path.py` (was nested, untestable)
+- **PR-C** — document-first share: case_id optional, one tap, 30-day link,
+  reviewer writes off (MD2), IDs-only events, throttled access writes;
+  `legal_share/public.py` declares the cross-module surface
+- **PR-D** — legal_share beta + mounted in render_mvp
+- **PR-E/F1** — positronic mesh trigger excised from copy-from-sync upload path;
+  filenames no longer logged in the DOCUMENT_ADDED subscriber
+- **Extraction fix** — amount labels follow nearest keyword; periods read from
+  the amount's own line (a deposit after the rent line is a deposit now)
+- **Truthful failure** — share after idle-timeout explains + links re-entry
+  instead of a lying "try again"
+
+**Verified:** 27/27 lane-one suites, 28/28 legal_share incl. legacy, 4/4 amounts
+regression, route audit green (1218 contracts), full IronBee passes at
+375px/1280px locally, all 7 CI gates (lint/security/test/build/datetime-lint/
+style-guard — style-guard caught 3 hardcoded hexes, fixed with design tokens
+before merge). Production smoke: `/r/not-a-token` renders calm copy, legal-share
+API mounted (401 not 404), read route exists, bill + main site unaffected.
+
+**Production note:** one isolated `Provisioning folders timed out` error 14 min
+post-deploy (user GUX8O6***) — environmental signature (cold Neon wake + Drive
+API latency on first hit), no repetition in following hour, provisioning is
+retry-safe and untouched by this lane. Watch during Brad's live pass.
+
+**Pending:** Brad's production live pass (spec ship bar) — then queue task
+completes. D5 truthful-narrative pick (`handoffs/d5-truthful-narrative-wording-2026-12-10.md`).
+Idle-timeout enforcement inconsistency documented for post-Monday core-auth
+decision (`handoffs/idle-timeout-inconsistent-enforcement-2026-12-10.md`).
+`document_recognition.py` still carries pre-fix amount labeling.
+Render deploys are MANUAL (autoDeploy off) — merging never deploys by itself.
+
 ## Session — 2026-12-10 — unified vault folder creation conversion opened for PR ship (devin, task unified-vault-creation-conversion)
 
 **Context:** CP-006 follow-up approved by Brad under the exact scoped spec in
