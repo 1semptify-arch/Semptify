@@ -676,44 +676,7 @@ def create_router(config: OnboardingConfig) -> APIRouter:
                 user.user_id[:6] + "***",
             )
 
-        # 3. Ensure the Pass-1 extraction pipeline ran for this doc
-        #    (background, non-blocking — the verifier polls its status)
-        def _ensure_pipeline() -> None:
-            try:
-                from app.services.document_intake import DocumentIntakeEngine
-
-                engine = DocumentIntakeEngine()
-                if any(d.vault_id == vault_doc.vault_id for d in engine.get_user_documents(user.user_id)):
-                    return
-
-                async def _run() -> None:
-                    try:
-                        from app.services.document_flow_orchestrator import DocumentFlowOrchestrator
-
-                        intake_doc = await engine.intake_document(
-                            user_id=user.user_id,
-                            file_content=file_bytes,
-                            filename=original_name,
-                            mime_type=mime_type,
-                            vault_id=vault_doc.vault_id,
-                        )
-                        await engine.process_document(intake_doc.id)
-                        orchestrator = DocumentFlowOrchestrator()
-                        await orchestrator.process_document_complete(
-                            doc_id=intake_doc.id, user_id=user.user_id, db_session=db
-                        )
-                    except Exception as pipeline_err:
-                        logger.warning(
-                            "Background pipeline error for vault_doc %s: %s", vault_doc.vault_id, pipeline_err
-                        )
-
-                asyncio.create_task(_run())
-            except Exception as exc:
-                logger.warning("Could not ensure intake pipeline for %s: %s", vault_doc.vault_id, exc)
-
-        _ensure_pipeline()
-
-        # 4. The gate — every check must return an explicit verdict.
+        # 3. The gate — every check must return an explicit verdict.
         #    active: all pass -> mark document_uploaded. failed: name the check.
         #    verifying: still running -> caller retries (detect-first makes it
         #    idempotent — never a duplicate upload).
@@ -1074,7 +1037,7 @@ body {{ font-family: Georgia, serif; background: #fdfcfa; color: #1e293b; min-he
     <div class="provider-grid">{provider_cards}</div>
     <div class="trust">
         <strong>Your privacy is protected.</strong> {config.product_name} stores documents in your personal
-        cloud storage. We never have access to your files. You can disconnect at any time.
+        cloud storage. You can disconnect at any time.
     </div>
     <div class="returning"><a href="/storage/reconnect">Set up before? Reconnect to your storage &rarr;</a></div>
 </div>
@@ -1097,7 +1060,7 @@ _VAULT_FACTS = [
     "Landlords cannot enter your home without 24 hours\u2019 notice, except in emergencies.",
     "Discrimination based on race, disability, or having children is illegal under federal and state law.",
     "You have the right to organize with other tenants to address building-wide issues.",
-    "Semptify stores all your documents in YOUR cloud storage \u2014 we never see your files.",
+    "Semptify stores all your documents in YOUR cloud storage.",
 ]
 
 
