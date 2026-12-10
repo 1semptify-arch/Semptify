@@ -46,6 +46,35 @@ pre-existing baseline issues; targeted checks pass.
 master-repo gitlink, trigger/check Render deploy, and verify folder birth plus
 onboarding verification behavior in production.
 
+## Session — 2026-12-09 — account-takeover security fixes deployed to production (devin, task ship-account-takeover-fixes-2026-12-09)
+
+**Context:** follow-up closeout for the security-only PR ship recorded below.
+Brad explicitly instructed the agent to merge PR #369 after its checks went green.
+
+**Done:**
+- Merged PR #369 as squash commit `e5b0e734` (`Close account-takeover cookie paths (#369)`).
+- Reset local module `main` to merged `github-direct/main`; the broader local-only
+  vault-key sandbox/docs stack remains preserved on branch
+  `devin/security-vault-key-sandbox-20261209`, not merged.
+- Bumped the master-repo submodule gitlink to `e5b0e734` in master-repo commit
+  `2e9368c`; unrelated live-state/orchestrator files were not included.
+- Render auto-deploy did not fire because auto-deploy is disabled. Manually
+  triggered Render deploy `dep-dcd0jetbedkc7398frc0`; deploy is `live` on commit
+  `e5b0e734f20868f8488bf9a568b7dccdf44cab2e`.
+
+**Production verification (IronBee backend protocol calls, 2026-12-10T02:11Z):**
+`GET /healthz` returned 200. `GET /storage/rehome/test-user` returned 410 with
+no `Set-Cookie`. `POST /storage/rehome` with an invalid capability returned 400
+with no `Set-Cookie`. `POST /storage/api/session/restore` returned 200 with
+`success:false`, `oauth_required:true`, and no `Set-Cookie`. This confirms the
+two retired unauthenticated cookie-issuing paths are closed in production.
+
+**Pending:** none for the security ship itself. CP-006 follow-up work remains
+queued separately: unified vault creation conversion, clean-birth-only four-key
+trace revision, cookie-proof standing rule, asyncpg/greenlet local boot blocker,
+provider-matrix sacrificial test accounts, and the in-memory SESSIONS
+multi-instance hazard.
+
 ## Session — 2026-12-09 — account-takeover security fixes opened for PR ship (devin, task ship-account-takeover-fixes-2026-12-09)
 
 **Context:** CP-006 checkpointed two local, undeployed production-security fixes:
