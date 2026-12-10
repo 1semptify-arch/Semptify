@@ -506,58 +506,6 @@ async def copy_from_sync_to_vault(
     except Exception as e:
         logger.warning(f"Overlay creation failed for {document_id} (copy-from-sync): {e}")
 
-    # Trigger mesh workflow based on document type (mirrors main upload path)
-    try:
-        import asyncio
-
-        from app.core.positronic_mesh import WorkflowType, positronic_mesh
-
-        workflow_type = None
-        trigger_context = {
-            "document_id": document_id,
-            "certificate_id": certificate_id,
-            "filename": filename,
-            "mime_type": mime_type,
-            "document_type": document_type,
-            "overlay_id": overlay_id,
-            "timeline_events_count": certificate.get("timeline_events_extracted", 0),
-            "source": "copy-from-sync",
-        }
-
-        if document_type in ("eviction_notice", "summons", "court_order"):
-            workflow_type = WorkflowType.EVICTION_DEFENSE
-        elif document_type in ("lease", "rental_agreement"):
-            workflow_type = WorkflowType.LEASE_ANALYSIS
-        elif document_type in ("hearing_notice", "motion", "evidence_list"):
-            workflow_type = WorkflowType.COURT_PREP
-
-        if not workflow_type and filename:
-            fname_lower = filename.lower()
-            if any(word in fname_lower for word in ("evict", "notice", "summons", "quit")):
-                workflow_type = WorkflowType.EVICTION_DEFENSE
-            elif any(word in fname_lower for word in ("lease", "rental", "agreement")):
-                workflow_type = WorkflowType.LEASE_ANALYSIS
-            elif any(word in fname_lower for word in ("hearing", "court", "motion")):
-                workflow_type = WorkflowType.COURT_PREP
-
-        if workflow_type:
-            asyncio.create_task(
-                positronic_mesh.start_workflow(
-                    workflow_type=workflow_type,
-                    user_id=user.user_id,
-                    trigger="copy_from_sync",
-                    initial_context=trigger_context,
-                )
-            )
-            logger.info(f"Triggered {workflow_type.value} workflow for {document_id} (copy-from-sync)")
-            certificate["mesh_workflow_triggered"] = workflow_type.value
-        else:
-            certificate["mesh_workflow_triggered"] = None
-
-    except Exception as e:
-        logger.warning(f"Mesh workflow trigger failed for {document_id} (copy-from-sync): {e}")
-        certificate["mesh_workflow_triggered"] = "error"
-
     function_token = issue_function_access_token(
         user.user_id,
         context={

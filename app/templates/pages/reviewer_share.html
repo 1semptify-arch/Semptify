@@ -11,7 +11,7 @@
   "ask a question" → existing questions & answers. Mobile stacks in the
   same order.
 #}
-{% block title %}Shared case file — Semptify{% endblock %}
+{% block title %}Shared documents — Semptify{% endblock %}
 {% block body_class %}shell reviewer-share{% endblock %}
 {% block safety_exit %}{% include "components/safety_exit.html" %}{% endblock %}
 {% block main_class %}shell-main shell-main--top{% endblock %}
@@ -22,13 +22,13 @@
 {% endblock %}
 
 {% block content %}
-<div id="rsLoading" class="rs-loading" role="status">Opening the shared case file…</div>
+<div id="rsLoading" class="rs-loading" role="status">Opening the shared documents…</div>
 
 <div id="rsShell" class="rs-shell" hidden data-token="{{ token }}">
     <!-- 1. Case identity -->
     <header class="rs-head">
-        <p class="shell-eyebrow">Shared case file</p>
-        <h1 id="rsCaseTitle">Case file</h1>
+        <p class="shell-eyebrow">Shared with you</p>
+        <h1 id="rsCaseTitle">Shared documents</h1>
         <p class="rs-meta" id="rsMeta"></p>
         <p class="rs-message" id="rsMessage" hidden></p>
     </header>
@@ -91,7 +91,7 @@
 {% block sidebar %}
 <h2>About this view</h2>
 <ul class="shell-list">
-    <li><span class="rs-side-note">Someone shared this case file with you through Semptify. Everything here is read-only.</span></li>
+    <li><span class="rs-side-note">Someone shared these documents with you through Semptify. Everything here is read-only.</span></li>
     <li><span class="rs-side-note">Questions you send go to the person who shared the file. Your words stay your words.</span></li>
     <li><span class="rs-side-note">This link can expire or be turned off by the person who shared it.</span></li>
 </ul>

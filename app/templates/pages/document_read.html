@@ -371,12 +371,22 @@
     pollTimer = setTimeout(check, 2000);
   }
 
+  function applyConfirmedState(confirmed) {
+    // Hydration: the confirmation lives in the vault, not the page — a tenant
+    // who already tapped "Looks right" must never be asked again on reload.
+    if (confirmed) {
+      hide(els.confirmActions);
+      show(els.confirmed);
+    }
+  }
+
   function check() {
     fetch(api + "/read", { credentials: "same-origin" })
       .then(function (r) { return r.json(); })
       .then(function (data) {
         if (data.status === "ready" && data.read) {
           renderRead(data.read);
+          applyConfirmedState(data.confirmed);
         } else if (data.status === "pending") {
           show(els.pending);
           poll();
