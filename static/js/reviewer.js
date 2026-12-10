@@ -250,6 +250,10 @@
         if (!state.writesEnabled) {
             var threadsSection = document.getElementById("rsThreads");
             if (threadsSection) threadsSection.hidden = true;
+            // No way to send questions means the sidebar must not describe
+            // the feature — hidden with the same flag as the ask form.
+            var sidebarQ = document.getElementById("rsSidebarQuestions");
+            if (sidebarQ) sidebarQ.hidden = true;
         }
 
         document.getElementById("rsCaseTitle").textContent =
