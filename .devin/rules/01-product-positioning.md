@@ -21,6 +21,15 @@ can you help me?" The product's job is documentation, organization,
 timeline, and sharing — communicating what actually happened through the
 tenant's own records.
 
+**CARDINAL RULE: no sign-up, no sign-in (Brad, 2026-12-10).** A tenant
+never creates a Semptify account — no registration form, no username, no
+password, no email capture, no accounts database. The user's own cloud
+storage connection IS their identity: connect Google/Dropbox/OneDrive and
+they are in. Semptify never holds credentials and never has an accounts
+table worth breaching. Never add a signup/login surface for users. (Steward
+and admin passcode gates are operator controls, not user accounts — they
+are fine; user-facing login is not.)
+
 **The simple path is the product.** Most users want: upload documents →
 understand what they have → hand it off to someone who can help. Advanced
 tools exist for power users, but they stay behind progressive disclosure —
