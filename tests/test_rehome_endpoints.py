@@ -243,6 +243,7 @@ def test_rotated_capability_invalidates_old_html(rig):
 
 
 def test_no_session_rejected_before_capability_matters(rig, monkeypatch):
+    # stub-detector: ignore
     async def no_session(db, user_id):
         return None
 
@@ -286,6 +287,7 @@ def test_session_restore_never_sets_cookie_even_with_live_session(rig, monkeypat
 
 
 def test_session_restore_no_session_also_clean(rig, monkeypatch):
+    # stub-detector: ignore
     async def no_session(db, user_id, auto_refresh=True):
         return None
 
