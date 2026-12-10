@@ -281,6 +281,29 @@ class TestDataExtractor:
         labels = [a.label for a in amounts]
         assert any("deposit" in l.lower() or "rent" in l.lower() for l in labels)
 
+    def test_extract_amounts_labels_follow_nearest_keyword(self):
+        """A deposit on the line after the rent line is a deposit, not rent.
+
+        Regression: the context window is wide on purpose, so labeling must
+        be proximity-aware — otherwise 'rent' bleeding in from a neighboring
+        line mislabels every amount on the page.
+        """
+        text = (
+            "Monthly rent: $950.00 due on the first of each month.\n"
+            "Security deposit: $950.00.\n"
+        )
+        amounts = DataExtractor.extract_amounts(text)
+
+        assert len(amounts) == 2
+        # Both amounts are $950 — distinguish by position in the text.
+        first, second = amounts[0], amounts[1]
+        assert first.label == "rent"
+        assert first.period == "monthly"
+        assert second.label == "security_deposit"
+        # The deposit line never mentions a period — it must not inherit
+        # 'monthly' from the rent line above.
+        assert second.period is None
+
     def test_extract_parties_from_eviction(self):
         """Extracts parties from eviction document."""
         text = """

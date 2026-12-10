@@ -460,9 +460,20 @@
         expires_days: 30
       })
     }).then(function (r) {
+      if (r.status === 401) {
+        // The sitting-too-long timeout signed them out. Retrying can never
+        // fix that — say what actually happened and give the way back in.
+        els.shareMsg.innerHTML =
+          "Your connection timed out while you were away — that happens on purpose to keep your documents safe. " +
+          "<a href=\"/storage/providers\">Reconnect your storage</a>, then come back to this page and make the link. " +
+          "Nothing here is lost.";
+        els.shareCreate.disabled = false;
+        return null;
+      }
       if (!r.ok) throw new Error("share_failed_" + r.status);
       return r.json();
     }).then(function (data) {
+      if (!data) return;
       var share = data && data.share;
       var path = share && share.share_url;
       if (!path) throw new Error("share_no_url");

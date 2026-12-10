@@ -1033,13 +1033,29 @@ class DataExtractor:
                 try:
                     amount = float(amount_str)
 
-                    # Get context to determine label
+                    # Get context to determine label. The window is wide on
+                    # purpose (amounts are often labeled a line above), so the
+                    # label/period decisions must be proximity-aware — the
+                    # nearest keyword wins, or "rent" from a neighboring line
+                    # mislabels a security deposit.
                     start = max(0, match.start() - 100)
                     end = min(len(text), match.end() + 50)
                     context = text[start:end].lower()
+                    amount_offset = match.start() - start
 
-                    label = cls._determine_amount_label(context, amount)
-                    period = cls._determine_period(context)
+                    label = cls._determine_amount_label(context, amount, amount_offset)
+
+                    # Periods are grammatically tied to the amount's own
+                    # phrase ("$950 due on the first of each month"), so they
+                    # are read from the amount's own line only — never from a
+                    # neighboring line's rent schedule.
+                    line_start = text.rfind("\n", 0, match.start()) + 1
+                    line_end = text.find("\n", match.end())
+                    if line_end == -1:
+                        line_end = len(text)
+                    line_context = text[line_start:line_end].lower()
+                    line_offset = match.start() - line_start
+                    period = cls._determine_period(line_context, line_offset)
 
                     amounts.append(
                         ExtractedAmount(
@@ -1057,10 +1073,22 @@ class DataExtractor:
         return amounts
 
     @classmethod
-    def _determine_amount_label(cls, context: str, amount: float) -> str:
-        """Determine what an amount represents."""
+    def _nearest_keyword_distance(cls, context: str, keyword: str, offset: int) -> int | None:
+        """Distance from the closest occurrence of keyword to offset, or None."""
+        best: int | None = None
+        pos = context.find(keyword)
+        while pos != -1:
+            dist = abs(pos - offset)
+            if best is None or dist < best:
+                best = dist
+            pos = context.find(keyword, pos + 1)
+        return best
+
+    @classmethod
+    def _determine_amount_label(cls, context: str, amount: float, offset: int = 0) -> str:
+        """Determine what an amount represents — nearest keyword to the amount
+        wins, so a deposit on the line after the rent line is a deposit."""
         labels = {
-            "rent": ["rent", "monthly rent", "rent amount"],
             "security_deposit": ["security deposit", "deposit"],
             "late_fee": ["late fee", "late charge", "penalty"],
             "application_fee": ["application fee", "application"],
@@ -1069,11 +1097,19 @@ class DataExtractor:
             "damages": ["damage", "repair cost", "cleaning"],
             "court_costs": ["court cost", "filing fee"],
             "attorney_fees": ["attorney fee", "legal fee"],
+            "rent": ["monthly rent", "rent amount", "rent"],
         }
 
+        best_label: str | None = None
+        best_dist: int | None = None
         for label, keywords in labels.items():
-            if any(kw in context for kw in keywords):
-                return label
+            for kw in keywords:
+                dist = cls._nearest_keyword_distance(context, kw, offset)
+                if dist is not None and (best_dist is None or dist < best_dist):
+                    best_dist = dist
+                    best_label = label
+        if best_label is not None:
+            return best_label
 
         # Heuristic based on amount
         if 500 <= amount <= 3000:
@@ -1084,17 +1120,25 @@ class DataExtractor:
         return "amount_mentioned"
 
     @classmethod
-    def _determine_period(cls, context: str) -> str | None:
-        """Determine payment period from context."""
-        if "month" in context or "per month" in context:
-            return "monthly"
-        if "week" in context:
-            return "weekly"
-        if "year" in context or "annual" in context:
-            return "yearly"
-        if "one-time" in context or "one time" in context:
-            return "one_time"
-        return None
+    def _determine_period(cls, context: str, offset: int = 0) -> str | None:
+        """Determine payment period — nearest period keyword wins, and only
+        within a tight radius: a deposit line down never becomes 'monthly'
+        because the rent line above mentions the month."""
+        period_keywords = [
+            ("monthly", ["per month", "each month", "month"]),
+            ("weekly", ["per week", "each week", "week"]),
+            ("yearly", ["per year", "annual", "year"]),
+            ("one_time", ["one-time", "one time"]),
+        ]
+        best_period: str | None = None
+        best_dist: int | None = None
+        for period, keywords in period_keywords:
+            for kw in keywords:
+                dist = cls._nearest_keyword_distance(context, kw, offset)
+                if dist is not None and dist <= 40 and (best_dist is None or dist < best_dist):
+                    best_dist = dist
+                    best_period = period
+        return best_period
 
     @classmethod
     def extract_parties(cls, text: str, doc_type: DocumentType) -> list[ExtractedParty]:
