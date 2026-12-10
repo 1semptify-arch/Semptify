@@ -15,13 +15,13 @@
 
 {% block content %}
 <div class="rs-unavailable">
-    <p class="shell-eyebrow">Shared case file</p>
+    <p class="shell-eyebrow">Shared with you</p>
     {% if reason == "expired" %}
     <h1>This link has expired</h1>
     <p class="rs-lede">Shared links only work for a set time. Ask the person who shared this file with you to send a new link.</p>
     {% elif reason == "revoked" %}
     <h1>This share has been closed</h1>
-    <p class="rs-lede">The person who shared this case file ended access. If that doesn't sound right, check with them directly.</p>
+    <p class="rs-lede">The person who shared these documents ended access. If that doesn't sound right, check with them directly.</p>
     {% else %}
     <h1>This link doesn't open a shared file</h1>
     <p class="rs-lede">The link may be incomplete or mistyped. Check that the whole link came through, or ask the person who shared it to send it again.</p>

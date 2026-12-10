@@ -11,7 +11,7 @@
   "ask a question" → existing questions & answers. Mobile stacks in the
   same order.
 #}
-{% block title %}Shared case file — Semptify{% endblock %}
+{% block title %}Shared documents — Semptify{% endblock %}
 {% block body_class %}shell reviewer-share{% endblock %}
 {% block safety_exit %}{% include "components/safety_exit.html" %}{% endblock %}
 {% block main_class %}shell-main shell-main--top{% endblock %}
@@ -22,13 +22,13 @@
 {% endblock %}
 
 {% block content %}
-<div id="rsLoading" class="rs-loading" role="status">Opening the shared case file…</div>
+<div id="rsLoading" class="rs-loading" role="status">Opening the shared documents…</div>
 
 <div id="rsShell" class="rs-shell" hidden data-token="{{ token }}">
     <!-- 1. Case identity -->
     <header class="rs-head">
-        <p class="shell-eyebrow">Shared case file</p>
-        <h1 id="rsCaseTitle">Case file</h1>
+        <p class="shell-eyebrow">Shared with you</p>
+        <h1 id="rsCaseTitle">Shared documents</h1>
         <p class="rs-meta" id="rsMeta"></p>
         <p class="rs-message" id="rsMessage" hidden></p>
     </header>
@@ -54,6 +54,16 @@
             <a id="rsOpenFull" class="rs-btn" href="#" target="_blank" rel="noopener" hidden>Open in a new tab</a>
         </div>
         <iframe id="rsViewer" class="rs-frame" title="Document preview" hidden></iframe>
+        <!-- What Semptify read — shown only when the sharer confirmed it (MD1) -->
+        <div id="rsRead" class="rs-read" hidden>
+            <h3 class="rs-section-head">What Semptify read <span class="rs-hint">— checked by the person who shared this</span></h3>
+            <p class="rs-read-line"><strong>Type:</strong> <span id="rsReadType"></span></p>
+            <p class="rs-read-line" id="rsReadSummary"></p>
+            <ul id="rsReadDates" class="rs-note-list"></ul>
+            <ul id="rsReadAmounts" class="rs-note-list"></ul>
+            <ul id="rsReadParties" class="rs-note-list"></ul>
+            <p class="rs-hint">The document above is the original — this list is just a reading of it.</p>
+        </div>
         <div class="rs-empty" id="rsViewerEmpty">
             <p>Choose a document from the list to read it here.</p>
             <p class="rs-hint">Documents are read-only — what you see is exactly what was shared.</p>
@@ -81,8 +91,8 @@
 {% block sidebar %}
 <h2>About this view</h2>
 <ul class="shell-list">
-    <li><span class="rs-side-note">Someone shared this case file with you through Semptify. Everything here is read-only.</span></li>
-    <li><span class="rs-side-note">Questions you send go to the person who shared the file. Your words stay your words.</span></li>
+    <li><span class="rs-side-note">Someone shared these documents with you through Semptify. Everything here is read-only.</span></li>
+    <li id="rsSidebarQuestions"><span class="rs-side-note">Questions you send go to the person who shared the file. Your words stay your words.</span></li>
     <li><span class="rs-side-note">This link can expire or be turned off by the person who shared it.</span></li>
 </ul>
 <h2 style="margin-top:1.5rem">Semptify</h2>
@@ -93,5 +103,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/reviewer.js?v=20261114-01"></script>
+<script src="/static/js/reviewer.js?v=20261210-01"></script>
 {% endblock %}

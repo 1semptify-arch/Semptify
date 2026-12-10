@@ -822,7 +822,9 @@ _register(
     prefix="/api/legal-share",
     tags=("Legal Share", "Case Share"),
     tier=ProductTier.EXTENDED,
-    lifecycle="dev_only",
+    lifecycle="beta",  # tenant-visible since lane-one PR-D (2026-12-10):
+    # document-first shares are the one way to share; reviewer writes stay
+    # off behind LEGAL_SHARE_REVIEWER_WRITES (MD2)
     upl_risk_tier=UPLRiskTier.MEDIUM,
     dev_notes=(
         "Tenant creates an expiring, revocable /r/{token} link into a selected slice of a case "
@@ -838,7 +840,7 @@ _register(
     router_attr="pages_router",
     tags=("Legal Share Pages",),
     tier=ProductTier.EXTENDED,
-    lifecycle="dev_only",
+    lifecycle="beta",
     upl_risk_tier=UPLRiskTier.MEDIUM,
     dev_notes="Page routes: /legal-share (tenant management UI, cookie-gated) and /r/{token} (anonymous reviewer portal, token-gated).",
 )
@@ -1357,6 +1359,19 @@ _register(
     log_message="Document Center router connected at /api/dc (stable — tenant workhorse)",
 )
 _register(
+    "app.modules.document_center.router",
+    router_attr="pages_router",
+    tags=("Document Center Pages",),
+    tier=ProductTier.CORE,
+    lifecycle="stable",
+    requires_role=(),
+    dev_notes=(
+        "Page routes: /dc/read/{vault_id} — the lane-one focused quick-read page "
+        "(2026-12-10). Cookie-gated inside the handler. Same module_path as the "
+        "DC API entry, so it mounts wherever the API mounts, incl. render_mvp."
+    ),
+)
+_register(
     "app.modules.document_center.intake_router",
     prefix="/api/dc/intake",
     tags=("Document Center Intake",),
@@ -1547,6 +1562,11 @@ def get_mvp_allowed_modules() -> frozenset[str]:
             core_paths
             | {
                 "app.modules.intake.router",
+                # lane-one PR-D (2026-12-10): document-first anonymous share
+                # links are part of the MVP lane. One entry mounts both the
+                # API router (/api/legal-share) and the pages router
+                # (/r/{token}) — the allow-list matches on module_path.
+                "app.modules.legal_share.router",
                 "app.modules.executive_admin.router",
                 "app.modules.admin_auth.router",
                 "app.modules.admin_api.router",

@@ -66,6 +66,13 @@ pages_router = APIRouter(tags=["Legal Share Pages"])
 
 EXPIRY_CHOICES_DAYS = (7, 30, 90)
 
+# MD2 (Brad, 2026-12-10): reviewer questions/threads stay OFF for the lane-one
+# slice — no anonymous writes into a tenant's vault until rate limits and spam
+# handling exist. Flip with LEGAL_SHARE_REVIEWER_WRITES=1 when that lands.
+import os as _os
+
+REVIEWER_WRITES_ENABLED = _os.environ.get("LEGAL_SHARE_REVIEWER_WRITES", "0") == "1"
+
 
 # =============================================================================
 # Request models
@@ -73,7 +80,8 @@ EXPIRY_CHOICES_DAYS = (7, 30, 90)
 
 
 class ShareCreateRequest(BaseModel):
-    case_id: int
+    case_id: int | None = None  # optional since lane-one (D1): a share is a
+    # documents list always; a case only adds optional sections when present
     reviewer_label: str = Field(min_length=1, max_length=120)
     reviewer_contact: str | None = Field(default=None, max_length=200)
     tenant_message: str | None = Field(default=None, max_length=2000)
@@ -252,9 +260,11 @@ async def ls_create_share(
     flag via the Case Review share-marker + capability grant (single source)."""
     if body.expires_days not in EXPIRY_CHOICES_DAYS:
         raise HTTPException(status_code=400, detail={"error": "invalid_expiry", "allowed": list(EXPIRY_CHOICES_DAYS)})
-    incident = await case_review_service.resolve_case(user, body.case_id)
-    if incident is None:
-        raise HTTPException(status_code=404, detail="Case not found")
+    incident = None
+    if body.case_id is not None:
+        incident = await case_review_service.resolve_case(user, body.case_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Case not found")
 
     doc_ids = [str(d).strip() for d in body.document_ids if str(d).strip()]
     if not doc_ids:
@@ -301,45 +311,60 @@ async def ls_create_share(
         except Exception as exc:
             logger.warning("Legal-share deadline lookup failed for %s: %s", user.user_id[:8], exc)
 
+    has_case = incident is not None
     share = await service.create_share(
         user,
-        case_id=body.case_id,
-        case_title=incident.title,
+        case_id=body.case_id if has_case else None,
+        case_title=incident.title if has_case else None,
         reviewer_label=body.reviewer_label,
         reviewer_contact=body.reviewer_contact,
         tenant_message=body.tenant_message,
         documents=docs,
-        include_notes=body.include_notes,
+        include_notes=body.include_notes if has_case else False,
         deadlines=deadlines,
-        include_summary=body.include_summary,
+        include_summary=body.include_summary if has_case else False,
         expires_at=utc_now() + timedelta(days=body.expires_days),
     )
     if share is None:
         raise HTTPException(status_code=502, detail="Could not save the share to vault storage")
 
-    # Set the capability flag through the existing Case Review path — the
-    # share_marker overlay + capability grant stay single-sourced there.
-    try:
-        await case_review_service.mark_share_initialized(user, body.case_id)
-        await grant_capability(
-            user.get_effective_user_id(),
-            CASE_REVIEW_MODULE_PATH,
-            db,
-            source=case_review_service.LEGAL_SHARE_INITIALIZED,
-        )
-    except Exception as exc:
-        logger.warning("legal_share_initialized flag failed for %s: %s", user.user_id[:8], exc)
+    if has_case:
+        # Set the capability flag through the existing Case Review path — the
+        # share_marker overlay + capability grant stay single-sourced there.
+        try:
+            await case_review_service.mark_share_initialized(user, body.case_id)
+            await grant_capability(
+                user.get_effective_user_id(),
+                CASE_REVIEW_MODULE_PATH,
+                db,
+                source=case_review_service.LEGAL_SHARE_INITIALIZED,
+            )
+        except Exception as exc:
+            logger.warning("legal_share_initialized flag failed for %s: %s", user.user_id[:8], exc)
 
     logger.info("Legal share: created share_id=%s owner=%s case=%s", share.id, user.user_id, body.case_id)
-    event_bus.publish_sync(
-        EventType.SHARE_LINK_SENT,
-        {
-            "user_id": user.user_id,
-            "case_id": body.case_id,
-            "reviewer_label": share.reviewer_label,
-            "narrator": {"module": "app.modules.legal_share", "slot": 0},
-        },
-    )
+    if has_case:
+        # Legacy case-based path (dev_only) — unchanged, frozen.
+        event_bus.publish_sync(
+            EventType.SHARE_LINK_SENT,
+            {
+                "user_id": user.user_id,
+                "case_id": body.case_id,
+                "reviewer_label": share.reviewer_label,
+                "narrator": {"module": "app.modules.legal_share", "slot": 0},
+            },
+        )
+    else:
+        # Lane-one document-first path: events are receipts with IDs only —
+        # no reviewer label, no names, nothing a log reader could learn from.
+        event_bus.publish_sync(
+            EventType.SHARE_LINK_SENT,
+            {
+                "user_id": user.user_id,
+                "share_id": share.id,
+                "narrator": {"module": "app.modules.legal_share", "slot": 0},
+            },
+        )
     return {"ok": True, "share": _share_json(share)}
 
 
@@ -426,7 +451,7 @@ async def rs_bundle(token: str, request: Request):
 
     documents = share.documents
     notes: list[dict] = []
-    if share.include_notes:
+    if share.include_notes and share.case_id is not None:
         try:
             allowed = service.shared_document_ids(share)
             notes = [
@@ -438,7 +463,7 @@ async def rs_bundle(token: str, request: Request):
             logger.warning("Reviewer notes list failed for share %s: %s", share.id, exc)
 
     summary = None
-    if share.include_summary:
+    if share.include_summary and share.case_id is not None:
         try:
             incident = await case_review_service.resolve_case(owner, share.case_id)
             if incident is not None:
@@ -451,6 +476,29 @@ async def rs_bundle(token: str, request: Request):
             logger.warning("Reviewer summary lookup failed for share %s: %s", share.id, exc)
 
     threads = await service.list_threads_for_share(owner, share)
+
+    # Confirmed reads (MD1): the helper sees Semptify's read ONLY for documents
+    # the tenant confirmed with "Looks right". The cross-module call goes
+    # through the declared document_center contract, never its internals.
+    reads: dict[str, dict] = {}
+    try:
+        from app.modules.document_center.public import read_summary
+
+        for d in documents:
+            vid = d.get("id")
+            if not vid:
+                continue
+            try:
+                rs = await read_summary(owner.user_id, vid)
+            except Exception:
+                rs = None
+            if rs and rs.get("confirmed"):
+                read = dict(rs.get("read") or {})
+                read.pop("text", None)  # the original is already shared — keep the bundle lean
+                reads[vid] = read
+    except Exception as exc:
+        logger.debug("confirmed-read inclusion skipped for share %s: %s", share.id, exc)
+
     await service.record_share_access(token)
     return {
         "status": share.status,
@@ -461,6 +509,8 @@ async def rs_bundle(token: str, request: Request):
         "documents": documents,
         "notes": notes,
         "deadlines": share.deadlines,
+        "reads": reads,
+        "writes_enabled": REVIEWER_WRITES_ENABLED,
         "threads": [_thread_public(t) for t in threads],
     }
 
@@ -515,6 +565,8 @@ async def rs_document_content(token: str, vault_id: str, request: Request):
 async def rs_post_question(token: str, body: QuestionRequest, request: Request):
     """Reviewer asks a question tied to a shared document. Stored verbatim —
     the reviewer's own words — as a tenant-owned overlay."""
+    if not REVIEWER_WRITES_ENABLED:
+        raise HTTPException(status_code=404, detail={"error": "not_available"})
     share, owner = await _gate(request)
     thread = await service.post_question(
         owner, share, document_id=body.document_id, body=body.body, subject=body.subject
@@ -536,6 +588,8 @@ async def rs_post_question(token: str, body: QuestionRequest, request: Request):
 @router.post("/r/{token}/threads/{thread_id}/messages", status_code=201)
 async def rs_followup(token: str, thread_id: str, body: MessageRequest, request: Request):
     """Reviewer follow-up on an existing thread (their side only)."""
+    if not REVIEWER_WRITES_ENABLED:
+        raise HTTPException(status_code=404, detail={"error": "not_available"})
     share, owner = await _gate(request)
     threads = {t["thread_id"]: t for t in await service.list_threads_for_share(owner, share)}
     existing = threads.get(thread_id)

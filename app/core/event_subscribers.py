@@ -45,7 +45,9 @@ async def _on_document_added(event: Any) -> None:
             document_id=vault_id or None,
         )
 
-        logger.info("Timeline event created for document upload: %s (user=%s)", filename, user_id)
+        # PR-F1 (lane-one freeze, 2026-12-10): filenames never go to server
+        # logs — the vault id is enough to trace the event.
+        logger.info("Timeline event created for document upload: vault_id=%s", vault_id)
 
     except Exception as e:
         logger.error("_on_document_added subscriber failed: %s", e)

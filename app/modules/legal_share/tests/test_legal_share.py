@@ -148,10 +148,16 @@ async def test_access_metrics(storages, owner_ctx):
     assert share.access_count == 0
 
     await service.record_share_access(share.share_token)
+    resolved = await service.resolve_share(share.share_token)
+    assert resolved.access_count == 1
+    assert resolved.accessed_at is not None
+
+    # Lane-one PR-C throttle: repeats inside the window write nothing — the
+    # reviewer hammering refresh must not rewrite the owner's vault overlay
+    # every time. The counting assertion lives in test_lane_one_share.py.
     await service.record_share_access(share.share_token)
     resolved = await service.resolve_share(share.share_token)
-    assert resolved.access_count == 2
-    assert resolved.accessed_at is not None
+    assert resolved.access_count == 1
 
 
 @pytest.mark.anyio

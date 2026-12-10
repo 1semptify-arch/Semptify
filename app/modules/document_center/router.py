@@ -50,7 +50,7 @@ from app.core.context_envelope import (
     Who,
 )
 from app.modules.context_engine.retrieval import retrieve_explanations, select_tapered_variant
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from app.core.auto_refresh import ensure_valid_token
 from app.core.cookie_auth import verify_user_id
@@ -1533,3 +1533,121 @@ async def dc_shared_document_content(share_token: str, request: Request):
     except Exception as e:
         logger.error("DC shared content error token=%s: %s", share_token, e, exc_info=True)
         return JSONResponse(status_code=500, content={"error": "shared_content_failed", "detail": str(e)})
+
+
+# ===========================================================================
+# Lane-one first read (2026-12-10) — descriptive quick read from vault overlays
+#
+# The slice: storage onboarding -> first document -> quick read/review ->
+# anonymous share link. The read is descriptive-only (enforced by the
+# allow-list in public.py), lives in the user's vault as a DOCUMENT_EXTRACTION
+# overlay, and never touches data/intake/documents.json, DocumentPipelineIndex,
+# or Neon content. See app/modules/document_center/public.py for the contract.
+# ===========================================================================
+
+pages_router = APIRouter(tags=["Document Center Pages"])
+
+
+@router.post("/document/{vault_id}/first-read")
+async def dc_first_read(vault_id: str, request: Request) -> JSONResponse:
+    """Idempotent step: make the descriptive read exist for this document.
+
+    Returns {"status": "ready", "read": {...}} when the overlay already
+    exists, {"status": "pending"} while extraction runs (page polls /read),
+    or an error state. Never blocks on the extraction itself.
+    """
+    user_id = _auth(request)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "not_authenticated"})
+
+    from app.modules.document_center.public import ensure_first_read
+
+    try:
+        result = await ensure_first_read(user_id, vault_id)
+    except Exception as e:
+        logger.error("first-read ensure error vault_id=%s user=%s: %s", vault_id, user_id, e, exc_info=True)
+        return JSONResponse(status_code=500, content={"error": "first_read_failed"})
+
+    if result.get("status") == "error":
+        code = 404 if result.get("error") == "document_not_found" else 403
+        return JSONResponse(status_code=code, content=result)
+    return JSONResponse(result)
+
+
+@router.get("/document/{vault_id}/read")
+async def dc_read(vault_id: str, request: Request) -> JSONResponse:
+    """The stored descriptive read plus review state, or an honest status.
+
+    Statuses: "ready" (overlay exists), "pending" (extraction in flight),
+    "not_started" (no overlay, nothing running — the page should offer or
+    trigger first-read). The document itself is always safe in the vault;
+    a missing read is never a dead end.
+    """
+    user_id = _auth(request)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "not_authenticated"})
+
+    from app.modules.document_center.public import _IN_FLIGHT, read_summary
+
+    try:
+        summary = await read_summary(user_id, vault_id)
+    except Exception as e:
+        logger.error("first-read read error vault_id=%s user=%s: %s", vault_id, user_id, e, exc_info=True)
+        return JSONResponse(status_code=500, content={"error": "read_failed"})
+
+    if summary is not None:
+        return JSONResponse({"status": "ready", **summary})
+
+    # Distinguish pending from not_started for honest narration.
+    from app.services.vault_upload_service import get_vault_service
+
+    vault_service = get_vault_service()
+    doc = await vault_service.get_document(vault_id)
+    if not doc:
+        return JSONResponse(status_code=404, content={"error": "document_not_found"})
+    if doc.user_id != user_id:
+        return JSONResponse(status_code=403, content={"error": "access_denied"})
+
+    task = _IN_FLIGHT.get(vault_id)
+    if task is not None and not task.done():
+        return JSONResponse({"status": "pending", "vault_id": vault_id})
+    return JSONResponse({"status": "not_started", "vault_id": vault_id})
+
+
+@pages_router.get("/dc/read/{vault_id}", response_class=HTMLResponse)
+async def dc_read_page(vault_id: str, request: Request):
+    """Focused quick-read page — the lane-one 'Check what Semptify read' surface.
+
+    Single column, chronological top-to-bottom: the original document first,
+    then Semptify's plain read, then the confirm/fix control. Calm, plain
+    language, no urgency copy. Works at 375px.
+    """
+    user_id = _auth(request)
+    if not user_id:
+        from app.core.navigation import navigation
+        from app.core.ssot_guard import ssot_redirect
+
+        stage = navigation.get_stage("preamble")
+        return ssot_redirect(stage.path if stage else "/preamble", context="dc_read_page unauthenticated")
+
+    from app.services.vault_upload_service import get_vault_service
+
+    vault_service = get_vault_service()
+    doc = await vault_service.get_document(vault_id)
+    if not doc or doc.user_id != user_id:
+        from app.core.navigation import navigation
+        from app.core.ssot_guard import ssot_redirect
+
+        stage = navigation.get_stage("document_center")
+        return ssot_redirect(stage.path if stage else "/dc", context="dc_read_page document missing or not owned")
+
+    from app.main import templates
+
+    return templates.TemplateResponse(
+        request,
+        "pages/document_read.html",
+        {
+            "vault_id": vault_id,
+            "filename": doc.filename or doc.safe_filename or "document",
+        },
+    )
