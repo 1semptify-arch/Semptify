@@ -32,20 +32,19 @@ system files, Rehome pair, document index, and overlay registry; local vault
 disk confirmed no `Vault/timeline/events.json` seed; upload extraction and
 overlay checks passed.
 
-**Known blocker / caveat:** the final onboarding verdict could not go active
-because of a pre-existing unrelated bug outside the approved scope:
-`app/modules/onboarding/vault_check.py` and `app/modules/onboarding/router.py`
-call `OAuthToken.from_dict()`, but `app.core.oauth_token_manager.OAuthToken` has
-no `from_dict` method. Runtime failure: `token_usable` / `Provider call failed:
-type object 'OAuthToken' has no attribute 'from_dict'`. This PR deliberately
-does not change OAuth or gate behavior. Full-repo Ruff also remains noisy on
-pre-existing baseline issues; the touched resolver-focused files pass targeted
-Ruff.
+**Follow-up fix included after Brad approval:** the final onboarding
+verification blocker was fixed in the same PR. `OAuthToken.from_dict()` now
+deserializes the persisted session shape used by onboarding/system checks, and
+`VaultClient.list_files()` accepts canonical absolute vault paths instead of
+doubling them under `VAULT_ROOT`. Focused token/client tests pass. Most
+importantly, the full local onboarding finale now reaches `vault_status:
+active` with all five checks passing: token usable, folder tree, test file
+present, extraction ran, and overlay created. Full-repo Ruff remains noisy on
+pre-existing baseline issues; targeted checks pass.
 
-**Pending:** Brad review/merge of PR #371. After merge, sync local main, bump
-the master-repo gitlink, trigger/check Render deploy, and verify folder birth
-behavior in production. Decide separately whether to approve the small
-`OAuthToken.from_dict` compatibility fix needed for the final onboarding gate.
+**Pending:** PR #371 CI/merge/deploy. After merge, sync local main, bump the
+master-repo gitlink, trigger/check Render deploy, and verify folder birth plus
+onboarding verification behavior in production.
 
 ## Session — 2026-12-09 — account-takeover security fixes opened for PR ship (devin, task ship-account-takeover-fixes-2026-12-09)
 
