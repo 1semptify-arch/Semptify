@@ -30,6 +30,21 @@ table worth breaching. Never add a signup/login surface for users. (Steward
 and admin passcode gates are operator controls, not user accounts — they
 are fine; user-facing login is not.)
 
+**The privacy boundary behind the rule (Brad, 2026-12-10):** we do not WANT
+user information — no names, no emails, no contact details, no behavioral
+tracking, no records of who anybody is. Identity overhead belongs to the
+storage provider: the user's cloud sign-in is the key to their storage, and
+their storage is their security. Everything they own lives in THEIR cloud,
+not on our servers. The reasons are structural, not just ethical: less
+server overhead and congestion, and — critically — no records means nothing
+for a curious party to ever find. There is no name to search because the
+name was never collected. Implementation precision for agents: the
+pseudonymous role-prefixed user id (`GU…`/`DU…`/`OU…`) exists only as a
+technical key for gates and vault ownership — it is not an account and must
+never be joined to a name, email, or any identifying detail. Operational
+telemetry must never carry user content, names, or identifying data; log
+paths and non-identifying error detail only.
+
 **The simple path is the product.** Most users want: upload documents →
 understand what they have → hand it off to someone who can help. Advanced
 tools exist for power users, but they stay behind progressive disclosure —
