@@ -1,0 +1,401 @@
+{% extends "shell_base.html" %}
+{#
+  Quick read — the lane-one "Check what Semptify read" surface.
+
+  Chronological, single column (standing GUI rule):
+    1. the original document (always first — it is the truth)
+    2. Semptify's plain read (descriptive only — type, summary, dates, amounts, names)
+    3. confirm "Looks right" or fix the type
+
+  No urgency copy, no legal advice, no dead ends. If the read can't run,
+  the original is still here and the page says so calmly.
+#}
+{% block title %}Check what Semptify read — Semptify{% endblock %}
+{% block body_class %}shell document-read{% endblock %}
+{% block main_class %}shell-main shell-main--top{% endblock %}
+
+{% block content %}
+<div class="dr-wrap" id="dr-wrap" data-vault-id="{{ vault_id }}">
+
+  <header class="dr-header">
+    <p class="shell-eyebrow">Check what Semptify read</p>
+    <h1>{{ filename }}</h1>
+    <p class="dr-lede">Compare the original with what Semptify picked out. You decide if it's right.</p>
+  </header>
+
+  <!-- 1. The original document — always first -->
+  <section class="dr-zone" aria-label="Your original document">
+    <h2 class="dr-zone-title">Your original document</h2>
+    <p class="dr-note">This is the truth. Anything below is just Semptify's reading of it.</p>
+    <div class="dr-viewer">
+      <iframe
+        src="/api/dc/document/{{ vault_id }}/view"
+        title="Your original document"
+        class="dr-iframe"
+      ></iframe>
+    </div>
+    <p class="dr-note">
+      <a href="/api/dc/document/{{ vault_id }}/view?download=1">Download a copy</a>
+    </p>
+  </section>
+
+  <!-- 2. Semptify's plain read -->
+  <section class="dr-zone" aria-label="What Semptify read">
+    <h2 class="dr-zone-title">What Semptify read</h2>
+
+    <div id="dr-status-pending" class="dr-status" hidden>
+      <p>Reading your document now. This can take a moment — the original is right above while you wait.</p>
+    </div>
+
+    <div id="dr-status-missing" class="dr-status" hidden>
+      <p>Semptify couldn't pull the words out of this file. That happens with some scans and photos.
+         Your document is still safe above — you can read it yourself, and everything else in your vault still works.</p>
+      <button type="button" id="dr-retry" class="dr-btn dr-btn--secondary">Try reading it again</button>
+    </div>
+
+    <div id="dr-read" hidden>
+      <div class="dr-field">
+        <h3 class="dr-field-label">Document type</h3>
+        <p class="dr-field-value" id="dr-type">—</p>
+      </div>
+
+      <div class="dr-field">
+        <h3 class="dr-field-label">In plain words</h3>
+        <p class="dr-field-value" id="dr-summary">—</p>
+      </div>
+
+      <div class="dr-field" id="dr-dates-field" hidden>
+        <h3 class="dr-field-label">Dates it mentions</h3>
+        <ul class="dr-list" id="dr-dates"></ul>
+      </div>
+
+      <div class="dr-field" id="dr-amounts-field" hidden>
+        <h3 class="dr-field-label">Amounts it mentions</h3>
+        <ul class="dr-list" id="dr-amounts"></ul>
+      </div>
+
+      <div class="dr-field" id="dr-parties-field" hidden>
+        <h3 class="dr-field-label">People and organizations named</h3>
+        <ul class="dr-list" id="dr-parties"></ul>
+      </div>
+
+      <p class="dr-note">Semptify reads your document through your own storage connection to pull out these details.
+         The reading is a starting point — check it against the original.</p>
+    </div>
+  </section>
+
+  <!-- 3. Confirm or fix -->
+  <section class="dr-zone" id="dr-confirm-zone" aria-label="Is this right?" hidden>
+    <h2 class="dr-zone-title">Is this right?</h2>
+
+    <div id="dr-confirm-actions">
+      <button type="button" id="dr-looks-right" class="dr-btn dr-btn--primary">Looks right</button>
+      <details class="dr-fix">
+        <summary>The type is wrong</summary>
+        <div class="dr-fix-body">
+          <label for="dr-type-select">What kind of document is it?</label>
+          <select id="dr-type-select">
+            <option value="lease">Lease or rental agreement</option>
+            <option value="notice_to_vacate">Notice to vacate or eviction notice</option>
+            <option value="repair_request">Repair request</option>
+            <option value="rent_receipt">Rent receipt</option>
+            <option value="move_in_inspection">Move-in or move-out inspection</option>
+            <option value="court_summons">Court summons</option>
+            <option value="correspondence">Letter or correspondence</option>
+            <option value="other">Something else</option>
+          </select>
+          <button type="button" id="dr-save-type" class="dr-btn dr-btn--secondary">Save type</button>
+        </div>
+      </details>
+    </div>
+
+    <div id="dr-confirmed" class="dr-status dr-status--done" hidden>
+      <p>Confirmed. This document is organized in your vault.
+         <a href="{{ navigation.get_stage('document_center').path }}">Open Document Center</a>
+         or <a href="{{ navigation.get_stage('tenant_home_page').path if navigation.get_stage('tenant_home_page') else '/tenant/start' }}">go home</a>.</p>
+    </div>
+  </section>
+
+</div>
+{% endblock %}
+
+{% block styles %}
+{{ super() }}
+<style>
+  .dr-wrap {
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: clamp(0.75rem, 2vw, 1.5rem);
+    display: grid;
+    gap: clamp(1rem, 2.5vh, 1.75rem);
+  }
+  .dr-header h1 {
+    font-size: clamp(1.15rem, 2.5vw, 1.5rem);
+    margin: 0.15rem 0 0.35rem;
+    word-break: break-word;
+  }
+  .dr-lede {
+    color: var(--tone-700, #4b5563);
+    margin: 0;
+  }
+  .dr-zone {
+    background: var(--tone-100, #f3f4f1);
+    padding: clamp(0.75rem, 2vw, 1.25rem);
+    border-radius: 8px;
+    display: grid;
+    gap: 0.65rem;
+    align-content: start;
+  }
+  .dr-zone-title {
+    font-size: 1.05rem;
+    margin: 0;
+  }
+  .dr-note {
+    font-size: 0.9rem;
+    color: var(--tone-700, #4b5563);
+    margin: 0;
+  }
+  .dr-viewer {
+    background: var(--tone-50, #fafaf8);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .dr-iframe {
+    width: 100%;
+    height: min(60vh, 32rem);
+    border: 0;
+    display: block;
+  }
+  .dr-field-label {
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--tone-600, #6b7280);
+    margin: 0 0 0.15rem;
+  }
+  .dr-field-value { margin: 0; }
+  .dr-field { margin-bottom: 0.85rem; }
+  .dr-list {
+    margin: 0;
+    padding-left: 1.1rem;
+    display: grid;
+    gap: 0.25rem;
+  }
+  .dr-status { color: var(--tone-800, #374151); }
+  .dr-btn {
+    font: inherit;
+    padding: 0.65rem 1.4rem;
+    border-radius: 6px;
+    border: 0;
+    cursor: pointer;
+    min-height: 44px;
+  }
+  .dr-btn--primary {
+    background: #6B8E6B;
+    color: #fff;
+    font-weight: 600;
+  }
+  .dr-btn--secondary {
+    background: var(--tone-200, #e5e7eb);
+    color: var(--tone-900, #111827);
+  }
+  .dr-fix { margin-top: 0.5rem; }
+  .dr-fix summary { cursor: pointer; color: var(--tone-700, #4b5563); padding: 0.4rem 0; }
+  .dr-fix-body {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.5rem 0;
+    max-width: 22rem;
+  }
+  .dr-fix-body select {
+    font: inherit;
+    padding: 0.5rem;
+    min-height: 44px;
+  }
+  .dr-status--done { color: #2f5d3a; }
+</style>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script>
+(function () {
+  "use strict";
+  var wrap = document.getElementById("dr-wrap");
+  var vaultId = wrap.getAttribute("data-vault-id");
+  var api = "/api/dc/document/" + encodeURIComponent(vaultId);
+
+  var els = {
+    pending: document.getElementById("dr-status-pending"),
+    missing: document.getElementById("dr-status-missing"),
+    read: document.getElementById("dr-read"),
+    type: document.getElementById("dr-type"),
+    summary: document.getElementById("dr-summary"),
+    datesField: document.getElementById("dr-dates-field"),
+    dates: document.getElementById("dr-dates"),
+    amountsField: document.getElementById("dr-amounts-field"),
+    amounts: document.getElementById("dr-amounts"),
+    partiesField: document.getElementById("dr-parties-field"),
+    parties: document.getElementById("dr-parties"),
+    confirmZone: document.getElementById("dr-confirm-zone"),
+    confirmActions: document.getElementById("dr-confirm-actions"),
+    confirmed: document.getElementById("dr-confirmed"),
+    looksRight: document.getElementById("dr-looks-right"),
+    saveType: document.getElementById("dr-save-type"),
+    typeSelect: document.getElementById("dr-type-select"),
+    retry: document.getElementById("dr-retry")
+  };
+
+  var pollTimer = null;
+  var polls = 0;
+  var MAX_POLLS = 40; // ~80s at 2s intervals — then show the calm failure state
+
+  function show(el) { if (el) el.hidden = false; }
+  function hide(el) { if (el) el.hidden = true; }
+
+  function fmtDate(iso) {
+    try {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      // Dates are calendar dates stored at UTC midnight, not moments in time.
+      // Render in UTC so the day never shifts with the viewer's timezone
+      // (a lease dated January 15 must never display as January 14).
+      return d.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+    } catch (e) { return iso; }
+  }
+
+  function fmtAmount(a) {
+    var label = (a.label || "amount").replace(/_/g, " ");
+    var val = typeof a.amount === "number" ? "$" + a.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : String(a.amount);
+    return label + ": " + val + (a.period ? " (" + a.period + ")" : "");
+  }
+
+  function renderRead(read) {
+    els.type.textContent = (read.document_type || "document").replace(/_/g, " ");
+    els.summary.textContent = read.summary || "Semptify read the document but has no short summary.";
+
+    var dates = read.dates || [];
+    if (dates.length) {
+      els.dates.innerHTML = "";
+      dates.slice(0, 12).forEach(function (d) {
+        var li = document.createElement("li");
+        li.textContent = fmtDate(d.date) + " — " + (d.label || "date").replace(/_/g, " ");
+        els.dates.appendChild(li);
+      });
+      show(els.datesField);
+    }
+
+    var amounts = read.amounts || [];
+    if (amounts.length) {
+      els.amounts.innerHTML = "";
+      amounts.slice(0, 12).forEach(function (a) {
+        var li = document.createElement("li");
+        li.textContent = fmtAmount(a);
+        els.amounts.appendChild(li);
+      });
+      show(els.amountsField);
+    }
+
+    var parties = read.parties || [];
+    if (parties.length) {
+      els.parties.innerHTML = "";
+      parties.slice(0, 12).forEach(function (p) {
+        var li = document.createElement("li");
+        li.textContent = p.name + (p.role ? " (" + p.role.replace(/_/g, " ") + ")" : "");
+        els.parties.appendChild(li);
+      });
+      show(els.partiesField);
+    }
+
+    hide(els.pending); hide(els.missing);
+    show(els.read);
+    show(els.confirmZone);
+    stopPolling();
+  }
+
+  function renderMissing() {
+    hide(els.pending); hide(els.read);
+    show(els.missing);
+    stopPolling();
+  }
+
+  function stopPolling() {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  }
+
+  function poll() {
+    if (polls >= MAX_POLLS) { renderMissing(); return; }
+    polls += 1;
+    pollTimer = setTimeout(check, 2000);
+  }
+
+  function check() {
+    fetch(api + "/read", { credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data.status === "ready" && data.read) {
+          renderRead(data.read);
+        } else if (data.status === "pending") {
+          show(els.pending);
+          poll();
+        } else {
+          // not_started — kick off the read once, then keep polling
+          startExtraction();
+          show(els.pending);
+          poll();
+        }
+      })
+      .catch(function () { poll(); });
+  }
+
+  function startExtraction() {
+    fetch(api + "/first-read", { method: "POST", credentials: "same-origin" }).catch(function () {});
+  }
+
+  els.looksRight.addEventListener("click", function () {
+    els.looksRight.disabled = true;
+    fetch(api + "/review-state", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ manual_status: "verified" })
+    }).then(function () {
+      hide(els.confirmActions);
+      show(els.confirmed);
+    }).catch(function () {
+      els.looksRight.disabled = false;
+    });
+  });
+
+  els.saveType.addEventListener("click", function () {
+    els.saveType.disabled = true;
+    fetch(api + "/type", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ document_type: els.typeSelect.value })
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      if (data && data.document_type) {
+        els.type.textContent = String(data.document_type).replace(/_/g, " ");
+      }
+      els.saveType.disabled = false;
+    }).catch(function () {
+      els.saveType.disabled = false;
+    });
+  });
+
+  els.retry.addEventListener("click", function () {
+    hide(els.missing);
+    show(els.pending);
+    polls = 0;
+    startExtraction();
+    poll();
+  });
+
+  // Boot: ask for the read; the endpoint decides ready/pending/not_started.
+  show(els.pending);
+  startExtraction();
+  check();
+})();
+</script>
+{% endblock %}

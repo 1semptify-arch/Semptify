@@ -127,3 +127,33 @@ register_function_group(
         deterministic=False,
     )
 )
+
+register_function_group(
+    FunctionGroupContract(
+        module="document_center",
+        group_name="first_read",
+        title="First Read — Descriptive Quick Read (SSOT)",
+        description=(
+            "CANONICAL lane-one quick read. ensure_first_read(user_id, vault_id) is an "
+            "idempotent step: if a DOCUMENT_EXTRACTION overlay exists in the user's vault "
+            "it returns it; otherwise it starts extraction from the vault bytes in the "
+            "background and returns pending (the caller polls). read_summary(user_id, vault_id) "
+            "returns the stored read plus the tenant's confirmation state, or None when no "
+            "read exists. The read is DESCRIPTIVE ONLY — document type, plain summary, dates, "
+            "amounts, party names as written, counts, extracted text — enforced by "
+            "DESCRIPTIVE_ALLOWLIST in app/modules/document_center/public.py. Never issues, "
+            "recommendations, legal references, or urgency scores. Nothing is written to "
+            "data/intake/documents.json, no DocumentPipelineIndex row is created, and no "
+            "extracted content touches Postgres. `confirmed` is the MD1 gate: a share bundle "
+            "may include the read ONLY when the tenant has tapped 'Looks right'."
+        ),
+        inputs=("user_id", "vault_id"),
+        outputs=("status", "read", "confirmed"),
+        dependencies=(
+            "app.modules.document_center.public",
+            "app.services.vault_upload_service",
+            "app.services.document_intake",
+        ),
+        deterministic=False,
+    )
+)

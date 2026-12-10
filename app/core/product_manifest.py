@@ -1357,6 +1357,19 @@ _register(
     log_message="Document Center router connected at /api/dc (stable — tenant workhorse)",
 )
 _register(
+    "app.modules.document_center.router",
+    router_attr="pages_router",
+    tags=("Document Center Pages",),
+    tier=ProductTier.CORE,
+    lifecycle="stable",
+    requires_role=(),
+    dev_notes=(
+        "Page routes: /dc/read/{vault_id} — the lane-one focused quick-read page "
+        "(2026-12-10). Cookie-gated inside the handler. Same module_path as the "
+        "DC API entry, so it mounts wherever the API mounts, incl. render_mvp."
+    ),
+)
+_register(
     "app.modules.document_center.intake_router",
     prefix="/api/dc/intake",
     tags=("Document Center Intake",),

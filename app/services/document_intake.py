@@ -1711,97 +1711,15 @@ class DocumentIntakeEngine:
 
     async def _extract_text(self, content: bytes, mime_type: str, filename: str) -> str:
         """Extract full text from document content."""
-        pages = await self._extract_pages(content, mime_type, filename)
-        return "\n\n".join(p for p in pages if p)
+        return await extract_text_from_bytes(content, mime_type, filename)
 
     async def _extract_pages(self, content: bytes, mime_type: str, filename: str) -> list[str]:
         """Extract text page-by-page so Pass 1 can detect bundle boundaries."""
-        if mime_type == "application/pdf" or filename.lower().endswith(".pdf"):
-            try:
-                from app.services.pdf_extractor import get_pdf_extractor
-
-                extractor = get_pdf_extractor()
-                pages = extractor.extract_pages(content)
-                if pages and any(p.strip() for p in pages):
-                    return pages
-            except Exception as e:
-                logger.warning(f"Per-page PDF extraction failed: {e}")
-
-            # Fall back to the robust full-document extraction, returned as one page.
-            return [await self._extract_text_fallback(content, mime_type, filename)]
-
-        if mime_type.startswith("text/") or filename.endswith(".txt"):
-            try:
-                text = content.decode("utf-8")
-            except UnicodeDecodeError:
-                text = content.decode("latin-1")
-            return [text]
-
-        # Fallback: one synthetic page with robust extraction.
-        return [await self._extract_text_fallback(content, mime_type, filename)]
+        return await extract_pages_from_bytes(content, mime_type, filename)
 
     async def _extract_text_fallback(self, content: bytes, mime_type: str, filename: str) -> str:
         """Robust full-document text extraction used as a fallback for per-page extraction."""
-        if mime_type.startswith("text/") or filename.endswith(".txt"):
-            try:
-                return content.decode("utf-8")
-            except UnicodeDecodeError:
-                return content.decode("latin-1")
-
-        if mime_type == "application/pdf" or filename.lower().endswith(".pdf"):
-            try:
-                from app.core.config import get_settings
-                from app.services.pdf_extractor import get_pdf_extractor
-
-                extractor = get_pdf_extractor()
-                settings = get_settings()
-
-                result = extractor.extract_with_ocr(
-                    content,
-                    azure_endpoint=settings.azure_ai_endpoint if settings.azure_ai_key1 else None,
-                    azure_key=settings.azure_ai_key1 if settings.azure_ai_key1 else None,
-                )
-
-                if result.text.strip():
-                    return result.text
-                else:
-                    return f"[PDF: {filename} - {result.page_count} pages, extraction method: {result.method_used}]"
-
-            except Exception as e:
-                try:
-                    import io
-
-                    import PyPDF2
-
-                    reader = PyPDF2.PdfReader(io.BytesIO(content))
-                    texts = [page.extract_text() or "" for page in reader.pages]
-                    return "\n\n".join(texts)
-                except Exception:
-                    pass
-                return f"[PDF document: {filename} - extraction failed: {e}]"
-
-        if mime_type.startswith("image/"):
-            try:
-                from app.core.config import get_settings
-
-                settings = get_settings()
-
-                if settings.azure_ai_key1:
-                    from app.services.azure_ai import get_azure_ai
-
-                    azure = get_azure_ai()
-                    result = await azure._extract_with_doc_intelligence(content, mime_type)
-                    text = azure._get_text_from_result(result)
-                    if text.strip():
-                        return text
-            except Exception:
-                pass
-            return f"[Image: {filename} - OCR not available or failed]"
-
-        try:
-            return content.decode("utf-8")
-        except UnicodeDecodeError:
-            return f"[Binary document: {filename}]"
+        return await extract_text_fallback(content, mime_type, filename)
 
     def _detect_language(self, text: str) -> LanguageCode:
         """Simple language detection based on common words."""
@@ -1847,6 +1765,118 @@ class DocumentIntakeEngine:
             "status_message": doc.status_message,
             "progress_percent": doc.progress_percent,
         }
+
+
+# =============================================================================
+# PURE BYTE-TO-TEXT EXTRACTION — no engine state, no disk I/O
+#
+# These are the same extraction primitives Pass 1 uses, lifted to module
+# level so a caller can extract text from raw bytes WITHOUT instantiating
+# DocumentIntakeEngine (which loads data/intake/documents.json — frozen) and
+# without writing any intake record. Lane-one first-read is the first
+# consumer; the engine methods above delegate here, so behavior is unchanged.
+# =============================================================================
+
+
+async def extract_pages_from_bytes(content: bytes, mime_type: str, filename: str) -> list[str]:
+    """Extract text page-by-page so callers can detect bundle boundaries.
+
+    Pure function of (content, mime_type, filename): no engine state, no
+    intake records, no disk I/O beyond the parser libraries themselves.
+    """
+    if mime_type == "application/pdf" or filename.lower().endswith(".pdf"):
+        try:
+            from app.services.pdf_extractor import get_pdf_extractor
+
+            extractor = get_pdf_extractor()
+            pages = extractor.extract_pages(content)
+            if pages and any(p.strip() for p in pages):
+                return pages
+        except Exception as e:
+            logger.warning(f"Per-page PDF extraction failed: {e}")
+
+        # Fall back to the robust full-document extraction, returned as one page.
+        return [await extract_text_fallback(content, mime_type, filename)]
+
+    if mime_type.startswith("text/") or filename.endswith(".txt"):
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            text = content.decode("latin-1")
+        return [text]
+
+    # Fallback: one synthetic page with robust extraction.
+    return [await extract_text_fallback(content, mime_type, filename)]
+
+
+async def extract_text_from_bytes(content: bytes, mime_type: str, filename: str) -> str:
+    """Extract full text from document content. Pure — see module note above."""
+    pages = await extract_pages_from_bytes(content, mime_type, filename)
+    return "\n\n".join(p for p in pages if p)
+
+
+async def extract_text_fallback(content: bytes, mime_type: str, filename: str) -> str:
+    """Robust full-document text extraction used as a fallback for per-page extraction."""
+    if mime_type.startswith("text/") or filename.endswith(".txt"):
+        try:
+            return content.decode("utf-8")
+        except UnicodeDecodeError:
+            return content.decode("latin-1")
+
+    if mime_type == "application/pdf" or filename.lower().endswith(".pdf"):
+        try:
+            from app.core.config import get_settings
+            from app.services.pdf_extractor import get_pdf_extractor
+
+            extractor = get_pdf_extractor()
+            settings = get_settings()
+
+            result = extractor.extract_with_ocr(
+                content,
+                azure_endpoint=settings.azure_ai_endpoint if settings.azure_ai_key1 else None,
+                azure_key=settings.azure_ai_key1 if settings.azure_ai_key1 else None,
+            )
+
+            if result.text.strip():
+                return result.text
+            else:
+                return f"[PDF: {filename} - {result.page_count} pages, extraction method: {result.method_used}]"
+
+        except Exception as e:
+            try:
+                import io
+
+                import PyPDF2
+
+                reader = PyPDF2.PdfReader(io.BytesIO(content))
+                texts = [page.extract_text() or "" for page in reader.pages]
+                return "\n\n".join(texts)
+            except Exception:
+                pass
+            return f"[PDF document: {filename} - extraction failed: {e}]"
+
+    if mime_type.startswith("image/"):
+        try:
+            from app.core.config import get_settings
+
+            settings = get_settings()
+
+            if settings.azure_ai_key1:
+                from app.services.azure_ai import get_azure_ai
+
+                azure = get_azure_ai()
+                result = await azure._extract_with_doc_intelligence(content, mime_type)
+                text = azure._get_text_from_result(result)
+                if text.strip():
+                    return text
+        except Exception:
+            pass
+        return f"[Image: {filename} - OCR not available or failed]"
+
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"[Binary document: {filename}]"
 
 
 # =============================================================================
