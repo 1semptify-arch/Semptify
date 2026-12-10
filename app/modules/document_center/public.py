@@ -63,10 +63,14 @@ DESCRIPTIVE_ALLOWLIST: frozenset[str] = frozenset(
     }
 )
 
-# In-flight extraction tasks, keyed by vault_id. Process-local by design:
-# Render MVP is a single instance, and the worst case after a restart is one
-# re-extraction — the overlay existence check keeps the step idempotent.
+# In-flight extraction tasks and attempt counts, keyed by vault_id.
+# Process-local by design: Render MVP is a single instance, and the worst case
+# after a restart is one re-extraction — the overlay existence check keeps the
+# step idempotent. The count caps automatic retries so a failed extraction can
+# become a terminal state instead of a silent download/extract loop.
+MAX_EXTRACTION_ATTEMPTS = 3
 _IN_FLIGHT: dict[str, asyncio.Task] = {}
+_EXTRACTION_ATTEMPTS: dict[str, int] = {}
 
 
 def _classifier_type_label(raw_type: str) -> str:
@@ -237,6 +241,7 @@ async def ensure_first_read(user_id: str, vault_id: str) -> dict[str, Any]:
     Returns one of:
       {"status": "ready", "read": {...}}        — overlay already exists
       {"status": "pending"}                     — extraction started or running
+      {"status": "failed"}                      — attempt cap reached, terminal for polling
       {"status": "error", "error": str}         — ownership/lookup failure
     """
     from app.services.vault_upload_service import get_vault_service
@@ -254,9 +259,21 @@ async def ensure_first_read(user_id: str, vault_id: str) -> dict[str, Any]:
         return {"status": "ready", "read": existing}
 
     task = _IN_FLIGHT.get(vault_id)
-    if task is None or task.done():
-        _IN_FLIGHT[vault_id] = asyncio.create_task(_run_extraction(user_id, vault_id))
-    return {"status": "pending"}
+    if task is not None and not task.done():
+        return {"status": "pending"}
+
+    attempts = _EXTRACTION_ATTEMPTS.get(vault_id, 0)
+    if attempts >= MAX_EXTRACTION_ATTEMPTS:
+        return {
+            "status": "failed",
+            "attempts": attempts,
+            "max_attempts": MAX_EXTRACTION_ATTEMPTS,
+        }
+
+    attempts += 1
+    _EXTRACTION_ATTEMPTS[vault_id] = attempts
+    _IN_FLIGHT[vault_id] = asyncio.create_task(_run_extraction(user_id, vault_id))
+    return {"status": "pending", "attempts": attempts, "max_attempts": MAX_EXTRACTION_ATTEMPTS}
 
 
 def _review_confirmed(doc) -> bool:

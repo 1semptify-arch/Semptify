@@ -13,6 +13,7 @@ Supports:
 - Multiple languages (English primary, with Spanish/Somali/Arabic detection)
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -1859,6 +1860,49 @@ async def extract_text_from_bytes(content: bytes, mime_type: str, filename: str)
     return "\n\n".join(p for p in pages if p)
 
 
+async def _extract_image_text_local(content: bytes) -> str:
+    """OCR image bytes with the local Tesseract binary, without touching disk."""
+    try:
+        import io
+
+        import pytesseract
+        from PIL import Image
+
+        def work() -> str:
+            with Image.open(io.BytesIO(content)) as image:
+                if image.mode != "RGB":
+                    image = image.convert("RGB")
+                return pytesseract.image_to_string(image).strip()
+
+        return await asyncio.to_thread(work)
+    except Exception as e:
+        logger.info("local image OCR unavailable or failed: %s", e)
+        return ""
+
+
+async def _extract_docx_text_local(content: bytes) -> str:
+    """Extract visible paragraph and table text from .docx bytes."""
+    try:
+        import io
+
+        from docx import Document
+
+        def work() -> str:
+            document = Document(io.BytesIO(content))
+            parts = [p.text.strip() for p in document.paragraphs if p.text.strip()]
+            for table in document.tables:
+                for row in table.rows:
+                    row_text = " ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+                    if row_text:
+                        parts.append(row_text)
+            return "\n".join(parts).strip()
+
+        return await asyncio.to_thread(work)
+    except Exception as e:
+        logger.info("docx text extraction failed: %s", e)
+        return ""
+
+
 async def extract_text_fallback(content: bytes, mime_type: str, filename: str) -> str:
     """Robust full-document text extraction used as a fallback for per-page extraction."""
     if mime_type.startswith("text/") or filename.endswith(".txt"):
@@ -1899,6 +1943,13 @@ async def extract_text_fallback(content: bytes, mime_type: str, filename: str) -
                 pass
             return f"[PDF document: {filename} - extraction failed: {e}]"
 
+    docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if mime_type == docx_mime or filename.lower().endswith(".docx"):
+        text = await _extract_docx_text_local(content)
+        if text.strip():
+            return text
+        return f"[Word document: {filename} - text extraction failed]"
+
     if mime_type.startswith("image/"):
         try:
             from app.core.config import get_settings
@@ -1915,6 +1966,10 @@ async def extract_text_fallback(content: bytes, mime_type: str, filename: str) -
                     return text
         except Exception:
             pass
+
+        text = await _extract_image_text_local(content)
+        if text.strip():
+            return text
         return f"[Image: {filename} - OCR not available or failed]"
 
     try:
