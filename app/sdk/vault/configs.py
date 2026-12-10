@@ -53,7 +53,10 @@ async def ensure_configs_remote(storage, role: str | None) -> dict:
     Raises ``VaultError``-adjacent provider exceptions to the caller — the
     provisioning step wraps them in its timeout/error envelope.
     """
-    await storage.create_folder(CONFIGS_FOLDER)  # idempotent
+    from app.sdk.vault.folders import ensure_vault_folders
+
+    if not await ensure_vault_folders(storage, [CONFIGS_FOLDER]):
+        raise RuntimeError(f"Failed to create vault configs folder {CONFIGS_FOLDER}")
     states: dict[str, str] = {}
     for path, payload in configs_for_role(role).items():
         wanted = payload["version"]

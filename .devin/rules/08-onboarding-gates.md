@@ -4,6 +4,42 @@ description: Onboarding gate system and module status
 
 # Onboarding Gates
 
+## HOW THIS IS BUILT — NON-NEGOTIABLE FACTS (Brad, 2026-12-10)
+
+Read this before touching anything here. These are not design preferences.
+They are what the system IS. They do not change, for anyone, ever. If you
+don't like it, sorry — this is not your project to redesign.
+
+1. **There is no sign-up and no sign-in. There never will be.** No
+   registration, no login page, no password, no email verification, no
+   account recovery, no accounts table. Do not add one. Do not "fix" the
+   absence of one. The absence is the product.
+2. **The user's cloud storage connection IS the account.** Connecting
+   Google/Dropbox/OneDrive is the entire identity system. That one act is
+   their key, their security, and their proof of ownership. It is not a
+   step before the account — it IS the account.
+3. **We do not want user information. Any of it.** No names, no emails,
+   no contacts, no tracking, no records of who anybody is. You cannot
+   search for what was never collected — that is intentional, permanent,
+   and the entire point.
+4. **Everything the user owns lives in the user's own cloud.** Not on our
+   servers. We are not the custodian of their data and never will be.
+5. **This is not a business model.** No capture, no retention mechanics,
+   no monetization of users, no growth hacking. Nothing that exists to
+   benefit the operator at the user's expense may be built here.
+6. **It is not legal advice and never becomes legal advice.** It is a
+   documentation and organization tool. The documents speak for themselves.
+7. **The gates are readiness proofs, not account steps.** They exist so a
+   tenant never depends on a broken vault — nothing more. They are not a
+   funnel, not a signup flow, not engagement machinery.
+
+If any of this looks "wrong" to you, you are carrying assumptions from
+products built to exploit their users. Those assumptions are wrong here.
+The design is deliberate, it was chosen for reasons that are documented in
+`.devin/rules/01-product-positioning.md`, and it is final. Work within it
+or do not work on this module.
+
+
 Canonical implementation lives in `app/modules/onboarding/`.
 
 ## ONBOARDING SOLO (Brad, 2026-09-23)

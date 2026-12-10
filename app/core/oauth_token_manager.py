@@ -8,7 +8,7 @@ Handles OAuth token refresh, expiration, and secure storage.
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.config import get_settings
@@ -27,6 +27,24 @@ class OAuthToken:
     token_type: str = "Bearer"
     scope: str | None = None
     provider: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "OAuthToken":
+        """Deserialize the session dict returned by storage router helpers."""
+        expires_at = data.get("expires_at")
+        if isinstance(expires_at, str) and expires_at:
+            expires_at = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+        if isinstance(expires_at, datetime) and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+
+        return cls(
+            access_token=data.get("access_token", ""),
+            refresh_token=data.get("refresh_token"),
+            expires_at=expires_at,
+            token_type=data.get("token_type", "Bearer"),
+            scope=data.get("scope"),
+            provider=data.get("provider"),
+        )
 
     def is_expired(self, buffer_minutes: int = 5) -> bool:
         """Check if token is expired or will expire soon."""

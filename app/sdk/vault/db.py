@@ -213,7 +213,10 @@ async def ensure_remote(storage) -> dict:
         conn = open_local(local)
         version = schema_version(conn)
         checkpoint_and_close(conn)
-        await storage.create_folder(SYSTEM_FOLDER)  # idempotent
+        from app.sdk.vault.folders import ensure_vault_folders
+
+        if not await ensure_vault_folders(storage, [SYSTEM_FOLDER]):
+            raise VaultDbError(f"Failed to create vault system folder {SYSTEM_FOLDER}")
         await _upload(storage, local)
         return {
             "success": True,

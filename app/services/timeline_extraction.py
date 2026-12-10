@@ -374,9 +374,11 @@ class TimelineStore:
     async def _save_events(self, events: list[dict[str, Any]]):
         """Save events to storage."""
         try:
-            # Ensure timeline folder exists
+            # Ensure timeline folder exists through the canonical parent-before-child resolver.
             try:
-                await self.storage.create_folder(self.TIMELINE_FOLDER)
+                from app.sdk.vault.folders import ensure_vault_folders
+
+                await ensure_vault_folders(self.storage, [self.TIMELINE_FOLDER])
             except Exception:
                 pass  # Folder may already exist
 

@@ -335,12 +335,12 @@ class VaultManager:
         # Create canonical folder structure
         folders = [normalize_cloud_path(folder) for folder in CANONICAL_VAULT_FOLDERS]
 
+        from app.services.module_vault import ensure_vault_folder_paths
+
+        if not await ensure_vault_folder_paths(self.storage, folders):
+            raise RuntimeError("Vault folder creation failed — see provider error logs")
         for folder in folders:
-            try:
-                await self.storage.create_folder(folder)
-                created.append({"type": "folder", "path": folder})
-            except Exception as exc:
-                logger.debug("Folder creation skipped for %s (may already exist): %s", folder, exc)
+            created.append({"type": "folder", "path": folder})
 
         try:
             # Mark structure as being created (inside try so failures are caught and logged).
