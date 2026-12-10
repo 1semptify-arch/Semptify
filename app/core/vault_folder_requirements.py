@@ -4,8 +4,8 @@ Each feature declares its anchor folders and whether they are:
 
   eager — created by post-FINALE provisioning (the folders step). These are
           the skeleton the system needs to exist before any feature writes:
-          roots, the documents store, timeline, the overlays tree, and the
-          hidden .semptify system folders.
+          roots, the documents store, the overlays tree, and the hidden
+          .semptify system folders.
 
   lazy  — created on first use by the feature's own write path. The
           mechanism already exists: filedored sort-dirs self-create via
@@ -40,7 +40,6 @@ FOLDER_REQUIREMENTS: dict[str, dict] = {
             vp.VAULT_ROOT,
             vp.VAULT_DOCUMENTS,
             vp.VAULT_CERTIFICATES,
-            vp.VAULT_TIMELINE,
         ],
     },
     "system_config": {
@@ -69,6 +68,12 @@ FOLDER_REQUIREMENTS: dict[str, dict] = {
     # it; a folder flips eager->lazy only when that hook is wired on the write
     # path. tools/folder_balance.py reports anchors still missing a hook.
     # -----------------------------------------------------------------------
+    "timeline": {
+        "eager": False,
+        "ensure_hook": "app.services.timeline_extraction.TimelineStore._save_events",
+        "why": "events.json is written only on a real cloud-timeline write; onboarding writes timeline rows to vault.db.",
+        "folders": [vp.VAULT_TIMELINE],
+    },
     "filedored": {
         "eager": False,
         "ensure_hook": "app.services.filedored_service.ensure_filedored_folder",

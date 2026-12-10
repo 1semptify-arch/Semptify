@@ -166,8 +166,10 @@ def is_allowed_extension(filename: str, settings: Settings) -> bool:
 
 async def ensure_vault_folders(storage, provider_name: str) -> None:
     """Ensure the full canonical vault folder structure exists in user's storage."""
-    for folder_path in CANONICAL_VAULT_FOLDERS:
-        await storage.create_folder(folder_path)
+    from app.sdk.vault.folders import ensure_vault_folders as ensure_shared_vault_folders
+
+    if not await ensure_shared_vault_folders(storage, list(CANONICAL_VAULT_FOLDERS)):
+        raise RuntimeError(f"vault folder creation failed for provider {provider_name}")
 
 
 # =============================================================================

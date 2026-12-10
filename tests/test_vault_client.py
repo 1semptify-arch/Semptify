@@ -2,7 +2,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.sdk.vault import TENANT_VAULT, VaultClient
+from app.core.vault_paths import SEMPTIFY_ROOT, VAULT_ROOT
+from app.sdk.vault import TENANT_VAULT, VaultClient, VaultFolderSpec
 
 
 class FakeStorageProvider:
@@ -62,3 +63,46 @@ async def test_vault_client_verify_folders_reports_missing_folder(monkeypatch):
     assert any(folder.path == missing_folder and folder.status == "error" for folder in result.folders)
     assert any(folder.path != missing_folder and folder.status == "ok" for folder in result.folders)
     storage.file_exists.assert_awaited()
+
+
+class StrictParentStorage:
+    """Dropbox-like fake: a leaf cannot be created unless its parent exists."""
+
+    def __init__(self):
+        self.folders = set()
+        self.calls = []
+
+    async def create_folder(self, path: str) -> bool:
+        self.calls.append(path)
+        parent = path.rsplit("/", 1)[0] if "/" in path else ""
+        if parent and parent not in self.folders:
+            return False
+        self.folders.add(path)
+        return True
+
+
+@pytest.mark.anyio
+async def test_vault_client_create_folders_uses_parent_before_child_resolver(monkeypatch):
+    storage = StrictParentStorage()
+    spec = VaultFolderSpec(product_folders=(f"{VAULT_ROOT}/deep/nested",))
+
+    def fake_get_provider(provider_name: str, access_token: str):
+        return storage
+
+    monkeypatch.setattr("app.services.storage.get_provider", fake_get_provider)
+    client = VaultClient(
+        provider="dropbox",
+        access_token="mock-access-token",
+        user_id="GUtest1234",
+        folder_spec=spec,
+        inter_call_delay=0,
+    )
+
+    result = await client.create_folders()
+
+    assert result.all_ok is True
+    leaf = f"{VAULT_ROOT}/deep/nested"
+    parent = f"{VAULT_ROOT}/deep"
+    assert leaf in storage.folders
+    assert storage.calls.index(SEMPTIFY_ROOT) < storage.calls.index(VAULT_ROOT)
+    assert storage.calls.index(parent) < storage.calls.index(leaf)

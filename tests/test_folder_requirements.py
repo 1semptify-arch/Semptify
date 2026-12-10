@@ -23,7 +23,7 @@ from app.core.vault_folder_requirements import (
     lazy_folders,
     lazy_without_hook,
 )
-from app.sdk.vault.folders import ensure_parent_for_file, ensure_vault_folders
+from app.sdk.vault.folders import ensure_parent_for_file, ensure_vault_folders, folder_creation_chain
 
 
 class FakeStorage:
@@ -85,19 +85,58 @@ def test_provisioning_spec_is_eager_set():
     assert not set(lazy_folders()) & set(spec.all_folders)
 
 
+def test_timeline_folder_is_lazy_after_db_only_audit():
+    assert vp.VAULT_TIMELINE not in eager_folders()
+    assert vp.VAULT_TIMELINE in lazy_folders()
+    assert FOLDER_REQUIREMENTS["timeline"]["ensure_hook"]
+
+
+def test_role_config_resolves_nested_folder_tree_leaf():
+    from app.modules.onboarding.role_config import _resolve_leaf
+
+    assert _resolve_leaf("documents/leases") == f"{vp.VAULT_DOCUMENTS}/leases"
+    assert _resolve_leaf("certificates") == vp.VAULT_CERTIFICATES
+
+
+def test_role_config_rejects_unknown_or_traversing_folder_tree_leaf():
+    from app.modules.onboarding.role_config import _resolve_leaf
+
+    with pytest.raises(ValueError):
+        _resolve_leaf("unknown/nested")
+    with pytest.raises(ValueError):
+        _resolve_leaf("documents/../certificates")
+
+
 @pytest.mark.asyncio
 async def test_ensure_creates_declared_folders():
     storage = FakeStorage()
     ok = await ensure_vault_folders(storage, [vp.VAULT_JOURNAL, vp.VAULT_LEDGER])
     assert ok
-    assert storage.calls == [vp.VAULT_JOURNAL, vp.VAULT_LEDGER]
+    assert storage.calls == [
+        vp.SEMPTIFY_ROOT,
+        vp.VAULT_ROOT,
+        vp.VAULT_JOURNAL,
+        vp.VAULT_LEDGER,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_creation_chain_is_parent_before_child():
+    chain = folder_creation_chain(f"{vp.VAULT_ROOT}/deep/nested/leaf")
+    assert chain == [
+        vp.SEMPTIFY_ROOT,
+        vp.VAULT_ROOT,
+        f"{vp.VAULT_ROOT}/deep",
+        f"{vp.VAULT_ROOT}/deep/nested",
+        f"{vp.VAULT_ROOT}/deep/nested/leaf",
+    ]
 
 
 @pytest.mark.asyncio
 async def test_ensure_tolerates_existing_folder():
     storage = FakeStorage(existing=[vp.VAULT_JOURNAL])
     ok = await ensure_vault_folders(storage, [vp.VAULT_JOURNAL])
-    assert ok  # idempotent — one call, no pre-check
+    assert ok  # idempotent — no provider pre-check
 
 
 @pytest.mark.asyncio
@@ -112,7 +151,7 @@ async def test_ensure_parent_for_file():
     storage = FakeStorage()
     ok = await ensure_parent_for_file(storage, vp.VAULT_JOURNAL_FILE)
     assert ok
-    assert storage.calls == [vp.VAULT_JOURNAL]
+    assert storage.calls == [vp.SEMPTIFY_ROOT, vp.VAULT_ROOT, vp.VAULT_JOURNAL]
 
 
 def test_roadmap_entries_are_eager_with_null_hook():

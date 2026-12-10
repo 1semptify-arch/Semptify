@@ -34,6 +34,7 @@ from pathlib import Path
 
 from app.core.utc import utc_now
 from app.core.vault_paths import VAULT_ROOT
+from app.sdk.vault.folders import ensure_folder_path, ensure_vault_folders as _ensure_vault_folders
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,14 @@ def resolve_module_path(module: str, rel: str) -> str:
     return f"{VAULT_ROOT}/{rel}"
 
 
+async def ensure_vault_folder_paths(provider, paths: list[str]) -> bool:
+    """General vault-birth entry point: create paths through the one canonical
+    parent-before-child resolver used by eager install, repair, lazy module
+    provisioning, and first-write folder materialization.
+    """
+    return await _ensure_vault_folders(provider, paths)
+
+
 async def ensure_module_folders(
     provider,
     module: str,
@@ -115,16 +124,15 @@ async def ensure_module_folders(
     registry = registry or ModuleFolderRegistry()
     result = ModuleVaultResult(module=module)
 
+    ensured: set[str] = set()
     for rel in registry.declaration(module):
-        full = resolve_module_path(module, rel)
-        cursor = VAULT_ROOT
-        for seg in rel.split("/"):
-            cursor = f"{cursor}/{seg}"
-            created = await provider.create_folder(cursor)
-            if not created:
-                result.errors.append(f"create_folder returned False: {cursor}")
-        result.folders.append(cursor)
-        await _stamp_manifest(provider, module, cursor, result)
+        leaf = resolve_module_path(module, rel)
+        created = await ensure_folder_path(provider, leaf, ensured)
+        if not created:
+            result.errors.append(f"create_folder returned False in chain for: {leaf}")
+            continue
+        result.folders.append(leaf)
+        await _stamp_manifest(provider, module, leaf, result)
 
     return result
 
