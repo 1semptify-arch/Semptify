@@ -283,10 +283,13 @@ def test_first_read_attempt_cap_is_terminal(monkeypatch):
             return b"image-bytes"
 
     async def fake_fetch(doc_arg, user_id):
-        return []
+        assert doc_arg is doc
+        assert user_id == "user1"
+        return [SimpleNamespace(overlay_type="vault_upload_manifest", payload={})]
 
     async def fake_token(user_id):
-        return None
+        assert user_id == "user1"
+        return "dev-token"
 
     async def fake_extract(content, mime_type, filename):
         extract_calls.append((len(content), mime_type, filename))
