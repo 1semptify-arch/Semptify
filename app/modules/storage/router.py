@@ -40,8 +40,8 @@ except ImportError:
 
 from app.core.config import get_settings
 from app.core.cookie_auth import set_auth_cookie
-from app.core.key_derivation import current_key_version, decrypt_value, encrypt_value
 from app.core.database import get_db
+from app.core.key_derivation import current_key_version, decrypt_value, encrypt_value
 from app.core.navigation import navigation
 from app.core.security import (
     invalidate_function_access_tokens,
@@ -106,9 +106,6 @@ OAUTH_STATE_TIMEOUT_MINUTES = 15  # OAuth state TTL in minutes
 # relationships need. 'admin' is deliberately NOT mintable through OAuth: it
 # is ops-level access, minted server-side only (never via a URL parameter).
 MINTABLE_ROLES = {"tenant", "user", "advocate", "legal"}
-
-# In-memory session cache for transitional compatibility (primary sessions are in DB)
-SESSIONS: dict = {}
 
 # ============================================================================
 # Session Status Endpoint - For Returning User Auto-Reconnect (SSOT)
@@ -188,13 +185,6 @@ async def get_session_status(
         return SessionStatusResponse(has_session=True, is_valid=False)
 
 
-# Legacy in-memory compatibility maps.
-# DB rows remain the source of truth; these are only a transitional bridge for
-# older tests/callers still importing module-level state.
-SESSIONS: dict[str, dict] = {}
-OAUTH_STATES: dict[str, dict] = {}
-
-
 async def _cleanup_expired_states(db: AsyncSession) -> None:
     """Remove expired OAuth states from the database."""
     from sqlalchemy import delete as sa_delete
@@ -202,28 +192,6 @@ async def _cleanup_expired_states(db: AsyncSession) -> None:
     result = await db.execute(sa_delete(OAuthState).where(OAuthState.expires_at < utc_now()))
     if result.rowcount:
         logger.info(f"○ Cleaned up {result.rowcount} expired OAuth states")
-
-    # Transitional cleanup for legacy in-memory state map.
-    now = utc_now()
-    stale_keys = []
-    for state_id, payload in OAUTH_STATES.items():
-        expires_at = payload.get("expires_at")
-        created_at = payload.get("created_at")
-
-        if not expires_at and created_at:
-            expires_at = created_at + timedelta(minutes=OAUTH_STATE_TIMEOUT_MINUTES)
-
-        if isinstance(expires_at, str):
-            expires_at = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
-
-        if expires_at and expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=UTC)
-
-        if expires_at and now > expires_at:
-            stale_keys.append(state_id)
-
-    for state_id in stale_keys:
-        OAUTH_STATES.pop(state_id, None)
 
     await db.commit()
 
@@ -488,36 +456,27 @@ async def get_session_from_db(db: AsyncSession, user_id: str) -> dict | None:
     result = await db.execute(select(SessionModel).where(SessionModel.user_id == user_id))
     session_row = result.scalar_one_or_none()
 
-    if session_row:
-        # Decrypt tokens and cache in memory
-        try:
-            session_data = {
-                "user_id": session_row.user_id,
-                "provider": session_row.provider,
-                "access_token": decrypt_value(
-                    session_row.access_token_encrypted, user_id, key_version=session_row.key_version
-                ),
-                "refresh_token": decrypt_value(
-                    session_row.refresh_token_encrypted, user_id, key_version=session_row.key_version
-                )
-                if session_row.refresh_token_encrypted
-                else None,
-                "authenticated_at": session_row.authenticated_at.isoformat() if session_row.authenticated_at else None,
-                "expires_at": session_row.expires_at.isoformat() if session_row.expires_at else None,
-            }
-            SESSIONS[user_id] = session_data
-            return session_data
-        except Exception:
-            # Decryption failed - session may be corrupted
-            SESSIONS.pop(user_id, None)
-            return None
+    if not session_row:
+        return None
 
-    # Transitional fallback for older tests/callers that still use in-memory sessions.
-    legacy_session = SESSIONS.get(user_id)
-    if legacy_session:
-        return legacy_session
-
-    return None
+    try:
+        return {
+            "user_id": session_row.user_id,
+            "provider": session_row.provider,
+            "access_token": decrypt_value(
+                session_row.access_token_encrypted, user_id, key_version=session_row.key_version
+            ),
+            "refresh_token": decrypt_value(
+                session_row.refresh_token_encrypted, user_id, key_version=session_row.key_version
+            )
+            if session_row.refresh_token_encrypted
+            else None,
+            "authenticated_at": session_row.authenticated_at.isoformat() if session_row.authenticated_at else None,
+            "expires_at": session_row.expires_at.isoformat() if session_row.expires_at else None,
+        }
+    except Exception:
+        # Decryption failed - session may be corrupted
+        return None
 
 
 async def save_session_to_db(
@@ -560,16 +519,6 @@ async def save_session_to_db(
         db.add(session_row)
 
     await db.commit()
-
-    # Keep compatibility map aligned for transitional callers/tests.
-    SESSIONS[user_id] = {
-        "user_id": user_id,
-        "provider": provider,
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "authenticated_at": now.isoformat(),
-        "expires_at": expires_at.isoformat() if expires_at else None,
-    }
 
 
 async def recover_session_from_storage(
@@ -1575,16 +1524,6 @@ async def initiate_oauth(
         db.add(oauth_state_row)
         await db.commit()
 
-        # Transitional mirror for legacy tests/callers.
-        OAUTH_STATES[state] = {
-            "provider": provider,
-            "role": role,
-            "existing_uid": existing_uid,
-            "return_to": return_to,
-            "created_at": utc_now(),
-            "expires_at": utc_now() + timedelta(minutes=OAUTH_STATE_TIMEOUT_MINUTES),
-        }
-
         # Build callback URL
         # Use PUBLIC_BASE_URL if set (for proxies/production), else request.base_url
         settings = _get_settings()
@@ -1660,14 +1599,14 @@ async def oauth_callback(
         # Clean up any old states first.
         await _cleanup_expired_states(db)
 
-        # Load and validate the CSRF state token from the database.
-        result = await db.execute(select(OAuthState).where(OAuthState.id == state))
+        # Consume the state (delete immediately to prevent replay).
+        from sqlalchemy import delete as sa_delete
+
+        result = await db.execute(sa_delete(OAuthState).where(OAuthState.id == state).returning(OAuthState))
         state_row = result.scalar_one_or_none()
+        await db.commit()
 
-        # Transitional fallback for legacy in-memory state injection (tests/tools).
-        legacy_state = None if state_row else OAUTH_STATES.pop(state, None)
-
-        if not state_row and not legacy_state:
+        if not state_row:
             providers_stage = navigation.get_stage("providers")
             providers_path = providers_stage.path if providers_stage else "/storage/providers"
             raise HTTPException(
@@ -1680,71 +1619,33 @@ async def oauth_callback(
                 },
             )
 
-        if state_row:
-            # Consume the state (delete immediately to prevent replay).
-            await db.delete(state_row)
-            await db.commit()
+        if state_row.provider != provider:
+            raise HTTPException(status_code=400, detail="Provider mismatch")
 
-            if state_row.provider != provider:
-                raise HTTPException(status_code=400, detail="Provider mismatch")
+        # SQLite returns naive datetimes even for timezone=True columns; normalise to UTC.
+        state_expires = state_row.expires_at
+        if state_expires.tzinfo is None:
+            state_expires = state_expires.replace(tzinfo=UTC)
 
-            # SQLite returns naive datetimes even for timezone=True columns; normalise to UTC.
-            state_expires = state_row.expires_at
-            if state_expires.tzinfo is None:
-                state_expires = state_expires.replace(tzinfo=UTC)
+        if utc_now() > state_expires:
+            providers_stage = navigation.get_stage("providers")
+            providers_path = providers_stage.path if providers_stage else "/storage/providers"
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "bad_request",
+                    "message": "Session expired. Please try connecting your storage again.",
+                    "action": "redirect",
+                    "redirect_url": providers_path,
+                },
+            )
 
-            if utc_now() > state_expires:
-                providers_stage = navigation.get_stage("providers")
-                providers_path = providers_stage.path if providers_stage else "/storage/providers"
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "error": "bad_request",
-                        "message": "Session expired. Please try connecting your storage again.",
-                        "action": "redirect",
-                        "redirect_url": providers_path,
-                    },
-                )
-
-            state_data = {
-                "provider": state_row.provider,
-                "role": state_row.role,
-                "existing_uid": state_row.existing_uid,
-                "return_to": state_row.return_to,
-            }
-        else:
-            if legacy_state.get("provider") != provider:
-                raise HTTPException(status_code=400, detail="Provider mismatch")
-
-            state_expires = legacy_state.get("expires_at")
-            if not state_expires and legacy_state.get("created_at"):
-                state_expires = legacy_state["created_at"] + timedelta(minutes=OAUTH_STATE_TIMEOUT_MINUTES)
-
-            if isinstance(state_expires, str):
-                state_expires = datetime.fromisoformat(state_expires.replace("Z", "+00:00"))
-
-            if state_expires and state_expires.tzinfo is None:
-                state_expires = state_expires.replace(tzinfo=UTC)
-
-            if state_expires and utc_now() > state_expires:
-                providers_stage = navigation.get_stage("providers")
-                providers_path = providers_stage.path if providers_stage else "/storage/providers"
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "error": "bad_request",
-                        "message": "Session expired. Please try connecting your storage again.",
-                        "action": "redirect",
-                        "redirect_url": providers_path,
-                    },
-                )
-
-            state_data = {
-                "provider": legacy_state.get("provider"),
-                "role": legacy_state.get("role"),
-                "existing_uid": legacy_state.get("existing_uid"),
-                "return_to": legacy_state.get("return_to"),
-            }
+        state_data = {
+            "provider": state_row.provider,
+            "role": state_row.role,
+            "existing_uid": state_row.existing_uid,
+            "return_to": state_row.return_to,
+        }
 
         # Build callback URL (use PUBLIC_BASE_URL if set)
         settings = _get_settings()
@@ -2877,7 +2778,6 @@ async def prepare_reconnect(
 
     session = await get_session_from_db(db, semptify_uid)
     if not session:
-        SESSIONS.pop(semptify_uid, None)
         return {
             "ready_for_reconnect": True,
             "state": "disconnected",
@@ -2915,7 +2815,6 @@ async def prepare_reconnect(
     if session_row:
         await db.delete(session_row)
         await db.commit()
-    SESSIONS.pop(semptify_uid, None)
 
     invalidate_function_access_tokens(semptify_uid)
 
@@ -3108,7 +3007,6 @@ async def logout(
     """Clear session and cookie."""
     if semptify_uid:
         invalidate_function_access_tokens(semptify_uid)
-        SESSIONS.pop(semptify_uid, None)
         # Remove from database
         result = await db.execute(select(SessionModel).where(SessionModel.user_id == semptify_uid))
         session_row = result.scalar_one_or_none()
