@@ -13,6 +13,7 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.core.id_gen import make_id
+from app.core.log_redaction import redact_legal_share_tokens
 
 logger = logging.getLogger("semptify.requests")
 
@@ -51,9 +52,11 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Skip logging for excluded paths
-        path = request.url.path
-        if path in self.EXCLUDE_PATHS or path.startswith(self.EXCLUDE_PREFIXES):
+        raw_path = request.url.path
+        if raw_path in self.EXCLUDE_PATHS or raw_path.startswith(self.EXCLUDE_PREFIXES):
             return await call_next(request)
+
+        path = redact_legal_share_tokens(raw_path)
 
         # Generate or extract request ID
         request_id = request.headers.get("X-Request-Id", make_id("req"))
@@ -196,17 +199,18 @@ class SlowRequestMiddleware(BaseHTTPMiddleware):
         duration_ms = (time.perf_counter() - start_time) * 1000
 
         if duration_ms > self.threshold_ms:
+            path = redact_legal_share_tokens(request.url.path)
             logger.warning(
                 "Slow request detected: %s %s took %.2fms (threshold: %.2fms)",
                 request.method,
-                request.url.path,
+                path,
                 duration_ms,
                 self.threshold_ms,
                 extra={
                     "slow_request": True,
                     "duration_ms": duration_ms,
                     "threshold_ms": self.threshold_ms,
-                    "path": request.url.path,
+                    "path": path,
                     "method": request.method,
                 },
             )

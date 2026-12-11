@@ -275,6 +275,8 @@ def setup_logging():
     buffering handler + R2/local flusher are wired in (Master Handoff Task 4).
     Falls back to the base logging_config if the buffering service is unavailable.
     """
+    from app.core.log_redaction import install_log_redaction
+
     logging_settings = get_settings()
     try:
         from app.core.logging_service import setup_application_logging
@@ -294,6 +296,8 @@ def setup_logging():
             json_format=logging_settings.log_json_format,
             log_file=Path("logs/semptify.log") if logging_settings.log_json_format else None,
         )
+
+    install_log_redaction()
 
 
 # =============================================================================
@@ -1912,6 +1916,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
 
     enable_perf_middleware = load_profile.performance_monitoring
     if enable_perf_middleware:
+        from app.core.log_redaction import redact_legal_share_tokens
 
         @fastapi_app.middleware("http")
         async def performance_monitoring_middleware(request: Request, call_next):
@@ -1932,7 +1937,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                     user_id = request.cookies.get("semptify_uid")
                     ip_address = request.client.host if request.client else None
                     get_performance_monitor().record_request(
-                        endpoint=request.url.path,
+                        endpoint=redact_legal_share_tokens(request.url.path),
                         method=request.method,
                         status_code=status_code,
                         duration_ms=duration_ms,
