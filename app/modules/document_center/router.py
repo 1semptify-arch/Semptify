@@ -1502,7 +1502,7 @@ async def dc_shared_document(share_token: str, request: Request) -> JSONResponse
             }
         )
     except Exception as e:
-        logger.error("DC shared document error token=%s: %s", share_token, e, exc_info=True)
+        logger.error("DC shared document error: %s", e, exc_info=True)
         return JSONResponse(status_code=500, content={"error": "shared_document_failed", "detail": str(e)})
 
 
@@ -1530,7 +1530,7 @@ async def dc_shared_document_content(share_token: str, request: Request):
         download = bool(request.query_params.get("download")) or share.scope == "download"
         return await stream_vault_document(share.vault_id, download=download)
     except Exception as e:
-        logger.error("DC shared content error token=%s: %s", share_token, e, exc_info=True)
+        logger.error("DC shared content error: %s", e, exc_info=True)
         return JSONResponse(status_code=500, content={"error": "shared_content_failed", "detail": str(e)})
 
 
