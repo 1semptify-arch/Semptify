@@ -1,3 +1,49 @@
+## Session — 2026-12-11 — resource pool `ai_assisted` provenance contract opened for PR ship (swe-2, task plan-20261210-resource-pool-amend-contract-to-ai-assis-9882)
+
+**Context:** Brad chose option B on 2026-12-10: Part 3 editorial resources may be
+AI-assisted only when real provenance is explicit and truthful, human fact-check and
+approval remain mandatory, and every surfaced item carries a visible provenance label.
+Onboarding was not touched.
+
+**Done:**
+- Opened PR #378: `swe2/resource-ai-assisted-20261211` → `main`.
+- `app/modules/resource_intake/schemas.py` replaces the Part 3 `ai_generated` field
+  with required strict boolean `ai_assisted`, derives/validates exact visible
+  `provenance_label` values (`AI-assisted content` / `Human-authored content`), rejects
+  legacy/extra provenance fields, and requires schema version `2` pool items to keep
+  label, boolean, and human approver consistent.
+- `app/modules/resource_intake/engine.py` now preserves real provenance through
+  ingest → approve → release instead of hard-rejecting AI involvement or forcing
+  `false`; `validate_pool()` is schema-driven and returns AI-assisted/human-authored
+  counts.
+- `app/data/composer_resources.json` migrated to version `2`; the existing Minnesota
+  Revisor item is explicitly `ai_assisted: false` and labeled human-authored.
+- `tools/checks/resource_intake_check.py` now enforces truthful provenance rather than
+  merely permitting AI items: missing provenance, legacy `ai_generated`, missing labels,
+  mismatches in either direction, or absent human approval fail the build.
+- Module contract metadata, function registration, and
+  `docs/admin/SEMPTIFY_BUILD_CONTRACT.md` record Brad's option-B amendment.
+- New `tests/test_resource_intake.py` covers schema validation, approval/release,
+  mixed provenance pools, legacy input, missing labels/approver, and both mislabeling
+  directions.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean;
+`pytest tests/test_resource_intake.py -q --no-cov` 16/16; full
+`CI=true python tools/guardrail_engine.py` all checks passed, including
+`resource_intake_check`: `1 resource(s) verified; provenance labeled (0 AI-assisted,
+1 human-authored); all are human-approved.`
+
+**Intentionally unchanged:** Part 3B structured citation facts still require
+`ai_generated: false` because they are references to real citations, never model-authored
+paraphrases. No pool-consuming UI surface exists yet and the Phase-4 feed remains unbuilt;
+the pool now serializes the exact visible label every future surface must render. The
+disabled master-repo Content Studio copy that still mentions waiting for this contract was
+logged as out-of-scope intake `intake-64ba7284` rather than edited in this module PR.
+
+**Pending:** Brad reviews/merges PR #378. Render deploys remain manual after merge. When
+the Phase-4 resource-pool feed is built, it must render each item's serialized
+`provenance_label` rather than deriving or hiding provenance.
+
 ## Session — 2026-12-10 — lane-one read-page dead-end fixes opened for PR ship (devin/swe-2, task plan-20261210-lane-one-read-page-fix-dead-end-for-phot-189e)
 
 **Context:** Child of the lane-one slice in PR #373. Brad approved four verified fixes:
