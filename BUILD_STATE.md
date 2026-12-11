@@ -44,6 +44,49 @@ logged as out-of-scope intake `intake-64ba7284` rather than edited in this modul
 the Phase-4 resource-pool feed is built, it must render each item's serialized
 `provenance_label` rather than deriving or hiding provenance.
 
+## Session — 2026-12-11 — storage sessions DB-backed for multi-instance routing (swe-2, task storage-sessions-inmemory-multiinstance)
+
+**Context:** CP-006 item 8 follow-up. The canonical storage router still carried
+legacy process-local `SESSIONS`/`OAUTH_STATES` compatibility bridges. In a
+multi-instance Render deployment, instance-local state could diverge or disappear
+across instances/restarts. Scope was strictly removal of storage-router request
+correctness dependence on process-local state; adjacent hardening observations
+found during the audit were logged internally as out-of-scope follow-ups.
+
+**Done:**
+- Opened PR #377: `swe2/storage-sessions-db-backed` → `main`; implementation commits `d64e2e8e` and `3c7b9563`.
+- `app/modules/storage/router.py`: removed both legacy memory maps and every
+  read/write/fallback/cleanup path. `get_session_from_db()` now returns only a
+  decrypted database session; `save_session_to_db()` writes only the database;
+  OAuth initiation persists only `oauth_states`; callback consumes database
+  state atomically before validation so concurrent instances cannot redeem the
+  same state; reconnect/logout no longer touch a process-local storage-session
+  mirror.
+- `tests/conftest.py`: the authenticated-client fixture now seeds only the
+  encrypted database-backed session row, while retaining the separate provider
+  token-cache seed it already needed for token resolution.
+- Added `tests/test_storage_session_persistence.py` covering absence of the
+  legacy module attributes, cross-connection database round-trip, memory-only
+  state being ignored/rejected, OAuth-initiation persistence, callback state
+  consumption/replay rejection, persisted-session reconstruction, and cookie issuance.
+
+**Verified:** `py_compile` clean on core/touched files; targeted Ruff clean;
+`pytest tests/test_storage_session_persistence.py -q --no-cov` 6/6;
+focused rehome/basic storage-session regression tests 3/3;
+`tests/module_health/test_storage.py::test_storage` 1/1. Guardrail grep shows
+zero `SESSIONS`/`OAUTH_STATES` references in the storage router and test fixture;
+remaining production mentions are only explanatory comments on the canonical DB
+models. Runtime verification used an isolated local SQLite database and uvicorn
+on registered ad-hoc port 8025: OAuth initiation returned a provider redirect
+and persisted the exact state row; seeded encrypted DB sessions were distinguished
+from missing users through `/storage/api/session/restore`; after a full server
+process restart the same DB-backed session branch remained available and the
+OAuth/session rows persisted. No production Neon data, live tenant data, or real
+provider OAuth handshake was touched.
+
+**Pending:** Brad reviews/merges PR #377. No auto-merge, no production deploy.
+Render deploys remain manual after merge.
+
 ## Session — 2026-12-10 — lane-one read-page dead-end fixes opened for PR ship (devin/swe-2, task plan-20261210-lane-one-read-page-fix-dead-end-for-phot-189e)
 
 **Context:** Child of the lane-one slice in PR #373. Brad approved four verified fixes:
