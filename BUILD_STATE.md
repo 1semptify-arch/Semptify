@@ -38,6 +38,46 @@ single-instance Render MVP but is not persistent crash-proof state.
 **Pending:** Brad reviews/merges PR #376. Render deploys remain manual after merge; then run
 the production lane-one pass with a real photo and Word file.
 
+## Session — 2026-12-10 — onboarding no longer copies first upload to server disk (swe-2, task plan-20261210-stop-onboarding-first-upload-from-copyin-73f7)
+
+**Context:** Lead review found onboarding setup ran `DocumentIntakeEngine.intake_document`
+on the first uploaded document, writing full original bytes to
+`data/intake/<user_id>/` on server disk — contradicting the "documents stay in
+YOUR cloud" claim and blocking the D5 truthful-narrative wording. Brad approved
+the exact corrected scope (NO-TOUCH onboarding).
+
+**Done:**
+- `onboarding/router.py`: removed `_ensure_pipeline` (intake → Pass-1 extraction
+  → DocumentFlowOrchestrator background kick) and its call in `vault_verify`.
+- `onboarding/vault_check.py`: removed `extraction_ran` from `CHECK_NAMES` and
+  deleted Check 4 — the gate is now token_usable, folder_tree,
+  test_file_present, overlay_created.
+- Copy: dropped "We never have access to your files." (providers trust box) and
+  trimmed the `_VAULT_FACTS` line to "Semptify stores all your documents in
+  YOUR cloud storage."
+- New `tests/test_vault_check_verdict.py` — 4 tests covering the 4-check
+  verdict (active, doc-from-index fallback, first-failure naming).
+
+**Accepted loss (Brad-approved):** the first document no longer auto-creates
+contacts / date timeline entries via DocumentFlowOrchestrator. Later uploads
+never ran this path anyway.
+
+**Verified:** py_compile clean; no onboarding module imports
+DocumentIntakeEngine/DocumentFlowOrchestrator; 4/4 verdict tests pass; local
+end-to-end onboarding (dev god-mode local-disk provider, ASGITransport through
+the real routes) reached `vault_status: active` with all 4 checks passing and
+`document_uploaded` marked — no write to `data/intake/`; IronBee 375px render
+of /onboarding/providers clean, no console errors.
+
+**Not touched (deliberately):** providers header line "we never store them on
+our servers" (needs its own approval); detect-first branch still downloads doc
+bytes it no longer needs (outside the approved line range); legacy
+`/api/intake` routes still feed the same server-disk copy — follow-up task
+plan-20261210-legacy-intake-routes-still-mounted-in-pr-6150 covers usage check
++ Phase-5 purge of existing `data/intake/` contents.
+
+**Pending:** PR CI/merge/deploy — Brad approves. Render deploys are MANUAL.
+
 ## Session — 2026-12-10 — lane-one slice merged and deployed to production (devin, task plan-20261210-lane-one-slice-first-upload-check-what-s-8b23)
 
 **Context:** Monday-deadline lane per `handoffs/module-architecture-attack-and-plan-2026-12-10.md`

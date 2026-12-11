@@ -42,7 +42,6 @@ CHECK_NAMES = (
     "token_usable",
     "folder_tree",
     "test_file_present",
-    "extraction_ran",
     "overlay_created",
 )
 
@@ -266,29 +265,7 @@ async def run_vault_verification(
         except Exception as exc:
             results["test_file_present"] = _fail(f"Could not list vault folder: {exc}")
 
-    # ── Check 4: extraction/OCR pipeline ran (Pass-1 minimum) ────────────────
-    try:
-        from app.services.document_intake import DocumentIntakeEngine, IntakeStatus
-
-        engine = DocumentIntakeEngine()
-        intake = None
-        if doc is not None:
-            intake = next(
-                (d for d in engine.get_user_documents(user_id) if d.vault_id == doc.vault_id),
-                None,
-            )
-        if intake is None:
-            results["extraction_ran"] = _pending("Extraction record not found yet — pipeline may still be starting")
-        elif intake.status == IntakeStatus.FAILED:
-            results["extraction_ran"] = _fail(f"Extraction failed: {intake.status_message or 'unknown error'}")
-        elif intake.status in (IntakeStatus.RECEIVED, IntakeStatus.VALIDATING, IntakeStatus.EXTRACTING):
-            results["extraction_ran"] = _pending(f"Extraction in progress ({intake.status.value})")
-        else:
-            results["extraction_ran"] = _ok(f"Extraction completed (status: {intake.status.value})")
-    except Exception as exc:
-        results["extraction_ran"] = _fail(f"Extraction check error: {exc}")
-
-    # ── Check 5: an overlay actually exists — the exact prior silent gap ─────
+    # ── Check 4: an overlay actually exists — the exact prior silent gap ─────
     if doc is None:
         results["overlay_created"] = _fail("No document to check overlays for")
     else:
