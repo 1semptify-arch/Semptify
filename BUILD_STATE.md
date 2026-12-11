@@ -18341,3 +18341,30 @@ sessions); embedded images are dropped from edited exports (noted to user).
   (pre-existing, unrelated to change).
 - **Pending:** PR + merge to main (PR-only); semptify-site re-export will
   pick up corrected data on next `tools/export_phase2.py` run.
+
+## 2026-12-11 - Public /portal registry restoration (task-91cb01f9, crew-backend)
+
+- **Root cause fixed:** merge `397582c8` had taken the P9-side
+  `app/modules/portal/registry.py` and dropped the registry's pillar metadata,
+  per-service `pillar`/`audiences`, dormant role-portal visibility state, and
+  `get_pillars_with_services()`. Restored those data structures selectively
+  while preserving the newer truthful toolbox CTAs, de-claimed copy, direct
+  `/legal-research` CTA, and no-pictograph rows.
+- **Regression coverage:** new `tests/test_public_portal_route.py` proves
+  anonymous `GET /portal` returns the rendered page, all six pillar sections
+  plus the partner group are present, and the dormant role-portal entries stay
+  hidden. Existing `tests/test_step_map.py` now validates cleanly.
+- **Verified:** `py_compile` clean for `app/main.py`,
+  `app/modules/portal/registry.py`, and the new test; focused pytest run
+  `18 passed in 780.77s`; ruff clean on the touched Python files; live local
+  `GET /portal` on `:8025` returned 200 with all expected pillar sections and
+  no template fallback warning.
+- **Noticed but not fixed:** the pre-existing `portal.html` structure renders
+  six repeated mid-page CTA sections after restoration; logged as
+  `intake-76ef39c6` rather than expanding this registry-scoped task. The
+  current branch also still carries the pre-existing "never sees your data"
+  sentence; the truthful replacement already exists on
+  `swe2/truthful-custody-copy` (`4a0c440b`) and was left out of this task's
+  registry/route scope. The restored hidden role-portal state also predates
+  the 2026-11-19 professional-roles revival; logged as `intake-f2fbf5d9` for
+  an explicit visibility decision.
