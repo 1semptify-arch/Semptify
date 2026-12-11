@@ -36,7 +36,11 @@ cryptographic proof — OAuth callback or valid capability ticket.
 Server-side state is never proof. Flag any endpoint that can mint an auth
 cookie from a bare `user_id`, session row, server-held token, vault
 record, or prior login as a critical security vulnerability; rejection
-paths must emit no auth cookie.
+paths must emit no auth cookie. The single declared exception is
+`/debug/seed-test-user`, valid only when `SECURITY_MODE=open`,
+`SEMPTIFY_ENV=development`, and no `DEPLOY_TARGET` is set — verify its
+gate fails closed and keeps regression coverage rather than flagging its
+existence.
 
 Make sure to:
 

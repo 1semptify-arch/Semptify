@@ -11,7 +11,10 @@ register_function_group(
             "Dev-only maintenance endpoints gated by SECURITY_MODE=open. "
             "Force-migrate alembic, add legal columns, stamp alembic head, "
             "and seed a local test user. All routes return 404 when security "
-            "mode is not open."
+            "mode is not open. /debug/seed-test-user additionally requires "
+            "SEMPTIFY_ENV=development and no DEPLOY_TARGET — it mints an auth "
+            "cookie without requester proof and must be structurally "
+            "impossible in any deployment (AGENTS.md cookie-proof exception)."
         ),
         inputs=("request",),
         outputs=("result",),

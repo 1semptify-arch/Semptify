@@ -1,3 +1,33 @@
+## Session — 2026-12-11 — Debug seed endpoint gated to explicit local dev; SDK cookie helper consolidated (crew-backend, task task-4cd71a0f)
+
+**Context:** The cookie-proof standing rule (PR #380) made `/debug/seed-test-user`
+minting `semptify_uid` from `SECURITY_MODE=open` alone a critical defect, and exposed
+`app/sdk/auth/cookie.py` as a parallel issuer whose attributes diverged from core
+(30-day vs 1-year lifetime, httponly=True vs the deliberate JS-readable False, no
+atomic idle marker). Dispatch constraint: preserve Brad's one-click local login but
+close production ambiguity.
+
+**Done:**
+- `/debug/seed-test-user` now refuses unless ALL of `SECURITY_MODE=open`,
+  `SEMPTIFY_ENV=development` (explicit — unset defaults to production), and no
+  `DEPLOY_TARGET` hold at request time. Canonical deploys pin `DEPLOY_TARGET=render_mvp`,
+  so the fixture is structurally impossible in production. The gate runs before any
+  state change; refusal writes nothing and emits no `Set-Cookie`.
+- `app/sdk/auth/cookie.py::set_auth_cookie` is now a compatibility adapter delegating
+  to `app.core.cookie_auth.set_auth_cookie` — the single issuing authority. Divergent
+  module-private constants removed; the atomic idle marker now rides along.
+- AGENTS.md standing rule amended with the single declared dev exception (the rule
+  itself requires amendment in the same reviewed change); review skill + prompt
+  mirrors updated; debug module contract + derived JSON updated.
+- Seeded user id extracted to `DEV_SEED_USER_ID`; redirect now uses
+  `navigation.get_stage("record_journal_create")` instead of a hardcoded path.
+- New `tests/test_debug_seed_cookie_proof.py` (7 tests): every production-like
+  combination fails closed with no cookie and no database write; full dev mode issues
+  exactly the core cookie contract; SDK adapter proven to delegate.
+
+**Verified:** see handoffs/task-4cd71a0f-report.md — py_compile, focused pytest 7/7,
+targeted guardrail checks, and full-app smoke through the real middleware chain.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
