@@ -1,3 +1,34 @@
+## Session — 2026-12-11 — Vault deletion gated behind RED live storage confirmation (crew-backend, task task-65e4c25a)
+
+### Guardrail Engine Run — 2026-12-11T21:26:39+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** The vault document DELETE endpoint still accepted `yellow_access` even though the traffic-light model classifies destructive file deletion as RED. The dependency chain for ownership containment and service-backed deletion is resolved but not yet merged to `origin/main`, so this task was layered on `crew-backend/task-a718aa3d-data-deletion` as required by the queue dependency. While implementing the endpoint gate, the shared `red_access` dependency itself was found to fail open when provider-validation setup raised unexpectedly: it logged the error and returned the user. That made the new gate insufficient without a root-cause fix.
+
+**Done:**
+- `DELETE /api/vault/{document_id}` now depends on `red_access` instead of `yellow_access`. A session that is valid for ordinary yellow-level use but whose token is not live-confirmed with the storage provider cannot delete.
+- `red_access` now fails closed when live confirmation cannot be completed: provider rejection still returns 401 `token_expired`, while unexpected validation-setup/provider-construction errors return 503 `storage_validation_unavailable` instead of allowing the sensitive action.
+- Preserved local development god-mode by exempting `dev-godmode-token` only when `SECURITY_MODE=open`; enforced mode still requires live provider validation for that token.
+- Updated the traffic-light comment, the `vault_delete_document` FunctionGroupContract, the vault service deletion contract text, and the committed derived vault `module_contract.json` so they all state RED validation, confirmed storage deletion, owner scoping, and certificate retention consistently.
+- Added focused dependency-unit coverage for RED success, RED provider rejection, fail-closed validation setup errors, and the open-only dev bypass. Extended the vault router security regression file so a yellow-valid/red-invalid session cannot delete or mutate the index, validation setup failure returns 503 without a provider delete or index mutation, and a subsequent live-confirmed session can delete.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff lint clean on all touched Python files; `tests/test_red_access.py --no-cov` passed 4/4 in 0.59s; `tests/test_vault_router_security.py --no-cov` passed 11/11 in 659.39s. A contract-loader assertion confirmed both runtime FunctionGroupContract descriptions contain the RED-access deletion requirement, and the edited derived module contract parsed and validated against `ModuleContract`. Runtime verification used the registered ad-hoc port 8025, an isolated pre-warmed SQLite database, and controlled provider/validation doubles — never a real tenant cloud account: GET `/api/health` returned 200; DELETE with a live-confirmed synthetic token returned 204, invoked controlled `delete_file` for `doc-runtime-red-ok`, and removed only that vault row; DELETE with a provider-rejected synthetic token returned 401 `token_expired`/`level=red`, did not invoke `delete_file`, and left `doc-runtime-red-denied` in `vault_index`. Independent Python `sqlite3` readback and `provider_calls.jsonl` matched those outcomes; evidence is in `E:/Semptify-logs/task-65e4c25a-runtime/runtime-evidence.json`. Guardrail engine passed all 10 checks in 19.35s.
+
+**Caveat:** this was not a full-suite run and did not call a real cloud provider. Focused pytest used `--no-cov` because the repository-level 30% coverage gate makes small targeted subsets exit nonzero even when every selected test passes. The runtime provider double was necessary because live provider behavior and real tenant credentials are outside scope. The branch intentionally carries the two resolved but unmerged dependency commits (`task-98a5567c`, `task-a718aa3d`) beneath this task's commit. Adjacent out-of-scope findings were intake-logged as `intake-2507f566` (derived module contracts do not refresh existing process descriptions) and `intake-2566422f` (legal/advocate deletion language lacks a corresponding role check).
+
+
 ## Session — 2026-12-11 — Tenant/GDPR document deletion made real (crew-backend, task task-a718aa3d)
 
 ### Guardrail Engine Run — 2026-12-11T18:26:36+00:00

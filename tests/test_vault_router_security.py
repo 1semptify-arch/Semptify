@@ -9,6 +9,8 @@ import fitz
 import pytest
 from sqlalchemy import select
 
+import app.services.storage as storage_services
+from app.core.stateless_oauth import StatelessOAuthManager
 from app.core.vault_paths import VAULT_DOCUMENTS
 from app.models.models import User, VaultIndexDB
 
@@ -62,6 +64,14 @@ def _patch_storage(monkeypatch, *, content: bytes = b"document-bytes", delete_re
     monkeypatch.setattr(vault_router, "get_provider", lambda *args, **kwargs: provider)
     monkeypatch.setattr(vault_service_module, "get_provider", lambda *args, **kwargs: provider)
     return provider
+
+
+@pytest.fixture(autouse=True)
+def red_provider_validation(monkeypatch):
+    """Use controlled RED-access provider confirmation instead of live OAuth network calls."""
+    validation = AsyncMock(return_value=True)
+    monkeypatch.setattr(StatelessOAuthManager, "validate_token_with_provider", validation)
+    return validation
 
 
 def _blank_pdf_bytes() -> bytes:
@@ -173,6 +183,64 @@ async def test_foreign_vault_document_cannot_delete_index_row(authenticated_clie
     response = await authenticated_client.delete(f"/api/vault/{row.vault_id}")
 
     assert response.status_code == 404
+    provider.delete_file.assert_not_called()
+    result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
+    assert result.scalar_one_or_none() is not None
+
+
+@pytest.mark.anyio
+async def test_delete_requires_red_provider_confirmation(
+    authenticated_client, db_session, monkeypatch, red_provider_validation
+):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-owner-delete-red",
+        user_id=OWNER_USER_ID,
+        filename="owner-delete-red.pdf",
+    )
+    provider = _patch_storage(monkeypatch, delete_result=True)
+    red_provider_validation.return_value = False
+
+    response = await authenticated_client.delete(f"/api/vault/{row.vault_id}")
+
+    assert response.status_code == 401
+    assert response.json()["level"] == "red"
+    provider.delete_file.assert_not_called()
+    result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
+    assert result.scalar_one_or_none() is not None
+
+    red_provider_validation.return_value = True
+
+    response = await authenticated_client.delete(f"/api/vault/{row.vault_id}")
+
+    assert response.status_code == 204
+    provider.delete_file.assert_awaited_once_with(row.storage_path)
+    result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
+    assert result.scalar_one_or_none() is None
+
+
+@pytest.mark.anyio
+async def test_delete_fails_closed_when_red_validation_unavailable(
+    authenticated_client, db_session, monkeypatch, red_provider_validation
+):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-owner-delete-validation-error",
+        user_id=OWNER_USER_ID,
+        filename="owner-delete-validation-error.pdf",
+    )
+    provider = _patch_storage(monkeypatch, delete_result=True)
+
+    def _broken_storage_factory(*args, **kwargs):
+        raise RuntimeError("storage factory unavailable")
+
+    monkeypatch.setattr(storage_services, "get_provider", _broken_storage_factory)
+
+    response = await authenticated_client.delete(f"/api/vault/{row.vault_id}")
+
+    assert response.status_code == 503
+    assert response.json()["error"] == "storage_validation_unavailable"
+    red_provider_validation.assert_not_called()
     provider.delete_file.assert_not_called()
     result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
     assert result.scalar_one_or_none() is not None

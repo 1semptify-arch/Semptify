@@ -1337,9 +1337,10 @@ try:
             description=(
                 "CANONICAL service deletion for one vault document. Signature: "
                 "await VaultUploadService.delete_document(vault_id, user_id, access_token=None, db=None) "
-                "-> VaultDocumentDeletionResult. The vault_id must belong to user_id. Cloud/local storage "
-                "deletion must be confirmed before vault index rows are removed; false or exceptional "
-                "provider results leave the index intact and return a precise error_code."
+                "-> VaultDocumentDeletionResult. The vault_id must belong to user_id. HTTP callers must "
+                "gate this destructive operation behind RED access. Cloud/local storage deletion must be "
+                "confirmed before vault index rows are removed; false or exceptional provider results "
+                "leave the index intact and return a precise error_code."
             ),
             inputs=("vault_id", "user_id", "access_token?", "db?"),
             outputs=("deleted", "storage_deleted", "index_deleted", "filename", "error_code", "error"),

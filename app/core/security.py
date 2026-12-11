@@ -1306,6 +1306,7 @@ async def require_user(
 # RED    — cookie valid, fresh ice cube (< 30min). High-risk writes.
 #          Deleting files, court filings, export, privileged docs.
 #          Token checked: always ask provider to confirm, no cache accepted.
+#          If live confirmation cannot be completed, the action is refused.
 #
 # Usage:
 #   user = Depends(green_access)   ← library, read pages
@@ -1451,26 +1452,40 @@ async def red_access(
     try:
         from app.core.stateless_oauth import StatelessOAuthManager
         from app.services.storage import get_provider as _get_provider
+        from app.services.storage.local_disk import DEV_TOKEN
+
+        # Dev god-mode uses local disk instead of OAuth storage. It exists only
+        # in open security mode, so there is no provider door to knock on.
+        if user.access_token == DEV_TOKEN and get_settings().security_mode == "open":
+            return user
 
         storage = _get_provider(user.provider.value, access_token=user.access_token)
-        if storage:
-            mgr = StatelessOAuthManager(storage)
-            valid = await mgr.validate_token_with_provider(user.provider.value, user.access_token)
-            if not valid:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail={
-                        "error": "token_expired",
-                        "level": "red",
-                        "message": "We're reconnecting you to your storage. Your documents are safe.",
-                        "action": "redirect",
-                        "redirect_url": "/storage/reconnect",
-                    },
-                )
+        mgr = StatelessOAuthManager(storage)
+        valid = await mgr.validate_token_with_provider(user.provider.value, user.access_token)
+        if not valid:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "error": "token_expired",
+                    "level": "red",
+                    "message": "We're reconnecting you to your storage. Your documents are safe.",
+                    "action": "redirect",
+                    "redirect_url": "/storage/reconnect",
+                },
+            )
     except HTTPException:
         raise
     except Exception as _e:
         logger.warning("RED access provider check failed for user %s***: %s", user.user_id[:6], _e)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error": "storage_validation_unavailable",
+                "level": "red",
+                "message": "We couldn't confirm your storage connection right now. Your documents are safe.",
+                "action": "retry",
+            },
+        ) from _e
     return user
 
 

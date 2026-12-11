@@ -120,6 +120,7 @@ register_function_group(
         title="Vault Delete Document (SSOT)",
         description=(
             "CANONICAL deletion of a document from the user's vault. Tenant-only and owner-scoped. "
+            "Requires RED access: the storage token is confirmed live with the provider before deletion. "
             "Cloud/local storage deletion must be confirmed before vault index rows are removed. "
             "Certificates are retained for chain-of-custody audit. "
             "Legal/advocate roles cannot delete (read-only vault access)."

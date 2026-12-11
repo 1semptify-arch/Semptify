@@ -50,6 +50,7 @@ from app.core.security import (
     StorageUser,
     issue_function_access_token,
     rate_limit_dependency,
+    red_access,
     yellow_access,
 )
 from app.core.utc import utc_now
@@ -854,12 +855,13 @@ async def get_certificate(
 async def delete_document(
     document_id: str,
     access_token: str = None,
-    user: StorageUser = Depends(yellow_access),
+    user: StorageUser = Depends(red_access),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
     """
     Delete a document from the user's cloud storage vault.
+    Requires RED access because deletion is destructive.
     Note: Certificates are kept for audit trail.
     """
     if not HAS_VAULT_SERVICE:
