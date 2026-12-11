@@ -913,11 +913,8 @@ class DocumentRegistry:
         return IntegrityStatus.VERIFIED
 
     def get_document(self, doc_id: str) -> RegisteredDocument | None:
-        """Get a document by ID."""
-        doc = self._documents.get(doc_id)
-        if doc:
-            doc.last_accessed_at = utc_now()
-        return doc
+        """Get a document by ID without recording access."""
+        return self._documents.get(doc_id)
 
     def enrich_document(
         self,

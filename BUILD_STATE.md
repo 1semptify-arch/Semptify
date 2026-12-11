@@ -1,3 +1,30 @@
+## Session — 2026-12-11 — Document registry metadata authorization gates (crew-backend, task task-e372d43c)
+
+### Guardrail Engine Run — 2026-12-11T23:05:39+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Changed:** Closed the registry metadata API authorization surface on top of the memory-only containment branch. Registration now uses the authenticated session as the authoritative owner, rejects a mismatched legacy `user_id` form value with 403, and requires yellow access. POST verify and flag require yellow access plus ownership; GET verify/hash require green access plus ownership. `/api/registry/flagged`, `/api/registry/quarantined`, and `/api/registry/stats` are cross-tenant GOVERN/ops surfaces behind `require_admin`. Registry ownership checks now share one helper, quarantined review no longer scans private registry state directly, and `DocumentRegistry.get_document()` no longer mutates `last_accessed_at` as a hidden read side effect; explicit `record_access()` remains the access-recording path.
+
+**Lock impact:** Breaking-but-intentional API authorization change: anonymous callers can no longer register, verify, hash, or flag registry documents; legacy form-supplied `user_id` is compatibility-only and cannot select a different tenant; tenant users can no longer read cross-tenant flagged/quarantined/stats metadata and must use owner-scoped `/api/registry/documents?status=...` for their own records. Ops callers need the admin credential for the three global surfaces. No route paths were removed or renamed. `DocumentRegistry.get_document()` still returns the same object type, but callers must not rely on it as an implicit access timestamp writer. Checked the live queue for affected open/in-progress registry work; no dependent task needed a note. Related systemic upstream finding logged as intake-2dd25cac: in enforced mode the storage middleware still blocks bearer-only admin ops calls outside `/admin/api/` before `require_admin` can run.
+
+**Verified:** `py_compile` PASS on all scoped Python files; Ruff PASS on the same files; focused pytest `tests/test_document_registry.py tests/test_document_registry_privacy.py -q --no-cov` -> 87 passed. Runtime probe on enforced-mode uvicorn at registered ad-hoc port 8025: owner register/verify/hash/flag returned 200, cross-tenant verify/hash/flag returned 403 without hashes, mismatched registration `user_id` returned 403, tenant flagged/quarantined/stats returned 401 admin-auth-required, and admin-credential flagged/quarantined/stats returned 200. Guardrail result is recorded above by the guardrail engine.
+
+**Pending:** Registry records remain process-memory-only. Admin bearer-only reachability through enforced-mode storage middleware is intentionally not fixed here because it is a systemic admin-surface design issue now tracked as intake-2dd25cac. Static enum endpoints remain public because they expose no tenant metadata.
+
+---
+
 ## Session — 2026-12-11 — Document registry privacy containment ledger closeout (crew-backend, task task-07a98d10)
 
 ### Guardrail Engine Run — 2026-12-11T19:50:27+00:00
