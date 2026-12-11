@@ -6,6 +6,7 @@ Handles GDPR compliance requirements including data export, consent management,
 and privacy controls.
 """
 
+import asyncio
 import io
 import json
 import logging
@@ -176,7 +177,7 @@ class GDPRComplianceManager:
 
         return request_id
 
-    def process_data_request(self, request_id: str) -> bool:
+    async def process_data_request(self, request_id: str) -> bool:
         """Process a data subject request."""
         request = self.data_requests.get(request_id)
         if not request:
@@ -187,13 +188,13 @@ class GDPRComplianceManager:
 
         try:
             if request.request_type == "access":
-                success = self._process_access_request(request)
+                success = await asyncio.to_thread(self._process_access_request, request)
             elif request.request_type == "portability":
-                success = self._process_portability_request(request)
+                success = await asyncio.to_thread(self._process_portability_request, request)
             elif request.request_type == "deletion":
-                success = self._process_deletion_request(request)
+                success = await self._process_deletion_request(request)
             elif request.request_type == "rectification":
-                success = self._process_rectification_request(request)
+                success = await asyncio.to_thread(self._process_rectification_request, request)
             else:
                 raise ValueError(f"Unknown request type: {request.request_type}")
 
@@ -286,7 +287,7 @@ class GDPRComplianceManager:
             logger.error(f"Error processing portability request: {e}")
             return False
 
-    def _process_deletion_request(self, request: DataSubjectRequest) -> bool:
+    async def _process_deletion_request(self, request: DataSubjectRequest) -> bool:
         """Process data deletion request."""
         try:
             from app.core.data_deletion import execute_deletion_request, request_account_deletion
@@ -295,7 +296,7 @@ class GDPRComplianceManager:
             deletion_request_id = request_account_deletion(user_id=request.user_id, reason="GDPR deletion request")
 
             # Execute deletion
-            success = execute_deletion_request(deletion_request_id)
+            success = await execute_deletion_request(deletion_request_id)
 
             if success:
                 # Remove consent records
@@ -307,6 +308,7 @@ class GDPRComplianceManager:
             return success
 
         except Exception as e:
+            request.error_message = f"{type(e).__name__}: {e}"
             logger.error(f"Error processing deletion request: {e}")
             return False
 

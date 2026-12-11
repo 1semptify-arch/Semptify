@@ -244,9 +244,9 @@ def test_data_deletion_manager_lifecycle():
     request = manager.get_deletion_request(request_id)
     assert request.status == DeletionStatus.PENDING
     assert manager.get_user_deletion_requests("user") == [request]
-    assert manager.execute_deletion(request_id) is True
+    assert asyncio_run(manager.execute_deletion(request_id)) is True
     assert request.status == DeletionStatus.COMPLETED
-    assert manager.execute_deletion(request_id) is False
+    assert asyncio_run(manager.execute_deletion(request_id)) is False
     cancelled_id = manager.create_deletion_request("user", DeletionScope.ALL_DOCUMENTS)
     assert manager.cancel_deletion_request(cancelled_id) is True
     assert manager.cancel_deletion_request("missing") is False
@@ -254,7 +254,7 @@ def test_data_deletion_manager_lifecycle():
     assert summary["total_requests"] == 2
     assert summary["completed"] == 1
     assert summary["pending"] == 0
-    assert manager.execute_deletion("missing") is False
+    assert asyncio_run(manager.execute_deletion("missing")) is False
 
 
 def test_route_guard_contract_and_request_paths(monkeypatch):

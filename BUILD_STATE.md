@@ -1,3 +1,35 @@
+## Session — 2026-12-11 — Tenant/GDPR document deletion made real (crew-backend, task task-a718aa3d)
+
+### Guardrail Engine Run — 2026-12-11T18:26:36+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** GDPR/tenant deletion requests were privacy-compliance theater: `data_deletion.py` awaited nothing, called a nonexistent `VaultUploadService.delete_document()`, and converted broad exceptions into apparent completion. The dependency vault-router task had already established the required owner-safe deletion shape; this task moved that shape into the canonical vault service so both HTTP deletion and erasure requests use it. The larger vault-index migration remained explicitly out of scope.
+
+**Done:**
+- `DataDeletionManager.execute_deletion()` and the module-level executor are now async end-to-end. Document listing is awaited, listing errors fail the request instead of masquerading as an empty vault, storage tokens resolve through the existing `ensure_valid_token()` path, and per-document outcomes retain exact machine-readable failure codes/messages.
+- Added `VaultUploadService.delete_document(vault_id, user_id, access_token=None, db=None)` plus `VaultDocumentDeletionResult`. It performs owner-scoped lookup before any provider access, treats false provider deletion as unconfirmed, preserves the index on provider/token failures, deletes local-provider files only inside the configured local vault root, and removes DB index rows only after confirmed storage deletion.
+- Vault index deletion is now real metadata deletion rather than cache-only removal: it clears `vault_index`, `vault_user_index`, `document_shares`, and either deletes or repoints `vault_hash_index` to a surviving same-hash document. The vault HTTP DELETE endpoint now delegates to the same service path while preserving owner/foreign indistinguishability and certificate retention.
+- Fixed the legacy JSON backup failure exposed by the first regression run: backup writes merge rather than replacing unseen entries, and deletion removes only the target entry instead of rewriting the entire backup from a possibly empty memory cache.
+- `process_data_request()` is async for GDPR deletion and dispatches the still-synchronous access/portability/rectification processors through `asyncio.to_thread()`.
+- Added focused deletion regression coverage for success, foreign IDs, missing tokens, unconfirmed/failed provider deletion, partial all-document erasure, shared-hash repointing, local-provider deletion, listing failure, GDPR chaining, and legacy-backup preservation.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff lint and format checks clean. Focused pytest passed `tests/test_data_deletion.py` 11/11 in 670.49s, vault-router deletion subset 4/4 in 212.03s (5 unrelated router tests deselected), and `tests/test_coverage_core_services.py::test_data_deletion_manager_lifecycle` 1/1 in 82.77s. Runtime verification used an isolated SQLite database and controlled fake provider, never a real tenant cloud account: two owner documents were attempted, the confirmed file/index/share/hash rows were removed, the unconfirmed file preserved exactly the `doc-runtime-fail` row in `vault_index`, `vault_user_index`, and `vault_hash_index`, provider calls matched both intended paths, and an independent sqlite3 readback confirmed the same final rows. Guardrail engine passed all 10 checks in 30.66s.
+
+**Caveat:** no real tenant cloud account or production data was used; provider behavior was verified with controlled fakes and an isolated SQLite runtime. IronBee's SQLite backend inspection could not be used because its optional `better-sqlite3` peer dependency is not installed, so the independent DB readback used Python `sqlite3` instead. This is not a full-suite pass. Adjacent out-of-scope findings were intake-logged as `intake-6fccc69c` (complete-account server-side user deletion is still fake), `intake-77c72235` (GDPR export helpers remain independently broken), and `intake-f7c2b5bc` (certificate retention needs an erasure/legal-hold design decision). During the first failing regression run, the pre-fix legacy-backup bug overwrote the ignored local `data/vault_index/vault_index.json` with an empty document map. The file is gitignored, so git could not restore it. I restored it from the 2026-09-05 backup copy containing the same `doc_F4EeAuPZhXlQZ2fL` record still present in the local DB; the restored file is semantically consistent with that DB row but is 1149 bytes versus the approximately 1161-byte pre-test file, so byte-perfect restoration is not claimed.
+
+
 ## Session — 2026-12-11 — Vault router ownership containment and failure-safe deletion (crew-backend, task task-98a5567c)
 
 ### Guardrail Engine Run — 2026-12-11T16:00:01+00:00

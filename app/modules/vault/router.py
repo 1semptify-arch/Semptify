@@ -862,25 +862,30 @@ async def delete_document(
     Delete a document from the user's cloud storage vault.
     Note: Certificates are kept for audit trail.
     """
-    db_doc = await _get_owned_vault_document(document_id, user, db)
-    if not db_doc.storage_path:
-        raise HTTPException(status_code=404, detail="Document not found")
+    if not HAS_VAULT_SERVICE:
+        raise HTTPException(status_code=404, detail="Vault service not available")
 
     real_token = access_token or user.access_token
     if not real_token:
         raise HTTPException(status_code=400, detail="access_token required")
 
-    provider_name = user.provider.value if hasattr(user.provider, "value") else str(user.provider)
-    try:
-        storage = get_provider(provider_name, access_token=real_token)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    vault_service = get_vault_service()
+    result = await vault_service.delete_document(
+        document_id,
+        user.user_id,
+        access_token=real_token,
+        db=db,
+    )
 
-    try:
-        deleted = await storage.delete_file(db_doc.storage_path)
-    except Exception as e:
-        raise_for_storage_error(e, default_detail="Document delete failed")
-    if not deleted:
+    if result.deleted:
+        await db.commit()
+        return
+
+    if result.error_code in {"not_found_or_forbidden", "missing_storage_path"}:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if result.error_code == "missing_access_token":
+        raise HTTPException(status_code=400, detail="access_token required")
+    if result.error_code == "storage_delete_unconfirmed":
         raise HTTPException(
             status_code=502,
             detail=(
@@ -888,9 +893,15 @@ async def delete_document(
                 "so your vault record was kept"
             ),
         )
+    if result.error_code == "storage_delete_error":
+        if result.error and result.error.startswith("ValueError:"):
+            raise HTTPException(status_code=400, detail=result.error.removeprefix("ValueError: "))
+        raise_for_storage_error(
+            RuntimeError(result.error or "unknown storage delete error"),
+            default_detail="Document delete failed",
+        )
 
-    await db.delete(db_doc)
-    await db.commit()
+    raise HTTPException(status_code=500, detail="Document delete failed")
 
 
 # =============================================================================

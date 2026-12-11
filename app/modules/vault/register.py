@@ -119,13 +119,14 @@ register_function_group(
         group_name="vault_delete_document",
         title="Vault Delete Document (SSOT)",
         description=(
-            "CANONICAL deletion of a document from the user's vault. Tenant-only. "
-            "Removes the file and its certificate from cloud storage. "
+            "CANONICAL deletion of a document from the user's vault. Tenant-only and owner-scoped. "
+            "Cloud/local storage deletion must be confirmed before vault index rows are removed. "
+            "Certificates are retained for chain-of-custody audit. "
             "Legal/advocate roles cannot delete (read-only vault access)."
         ),
         inputs=("document_id", "user_id"),
         outputs=("status",),
-        dependencies=("app.modules.vault.router",),
+        dependencies=("app.modules.vault.router", "app.services.vault_upload_service"),
         deterministic=False,
     )
 )

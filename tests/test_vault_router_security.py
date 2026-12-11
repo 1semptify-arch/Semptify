@@ -13,6 +13,7 @@ from app.core.vault_paths import VAULT_DOCUMENTS
 from app.models.models import User, VaultIndexDB
 
 vault_router = importlib.import_module("app.modules.vault.router")
+vault_service_module = importlib.import_module("app.services.vault_upload_service")
 
 OWNER_USER_ID = "GUowner123"
 VICTIM_USER_ID = "GUvictim12"
@@ -59,6 +60,7 @@ def _patch_storage(monkeypatch, *, content: bytes = b"document-bytes", delete_re
         delete_file=AsyncMock(return_value=delete_result),
     )
     monkeypatch.setattr(vault_router, "get_provider", lambda *args, **kwargs: provider)
+    monkeypatch.setattr(vault_service_module, "get_provider", lambda *args, **kwargs: provider)
     return provider
 
 

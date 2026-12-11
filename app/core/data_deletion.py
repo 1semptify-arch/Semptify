@@ -5,6 +5,7 @@ Data Deletion Manager - Secure Data Removal and GDPR Compliance
 Handles secure deletion of user data, documents, and compliance requirements.
 """
 
+import asyncio
 import logging
 import os
 import shutil
@@ -58,6 +59,17 @@ class DeletionRequest:
             self.audit_log = []
 
 
+def _exception_detail(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"[:300]
+
+
+def _remove_tree_if_exists(path: str) -> bool:
+    if not os.path.exists(path):
+        return False
+    shutil.rmtree(path)
+    return True
+
+
 class DataDeletionManager:
     """Manages secure data deletion operations."""
 
@@ -94,7 +106,7 @@ class DataDeletionManager:
         """Get all deletion requests for a user."""
         return [req for req in self.requests.values() if req.user_id == user_id]
 
-    def execute_deletion(self, request_id: str) -> bool:
+    async def execute_deletion(self, request_id: str) -> bool:
         """Execute a deletion request."""
         request = self.requests.get(request_id)
         if not request:
@@ -110,13 +122,13 @@ class DataDeletionManager:
 
         try:
             if request.scope == DeletionScope.SINGLE_DOCUMENT:
-                success = self._delete_single_document(request)
+                success = await self._delete_single_document(request)
             elif request.scope == DeletionScope.ALL_DOCUMENTS:
-                success = self._delete_all_documents(request)
+                success = await self._delete_all_documents(request)
             elif request.scope == DeletionScope.USER_DATA:
-                success = self._delete_user_data(request)
+                success = await self._delete_user_data(request)
             elif request.scope == DeletionScope.COMPLETE_ACCOUNT:
-                success = self._delete_complete_account(request)
+                success = await self._delete_complete_account(request)
             else:
                 raise ValueError(f"Unknown deletion scope: {request.scope}")
 
@@ -127,106 +139,147 @@ class DataDeletionManager:
                 logger.info(f"Successfully completed deletion request {request_id}")
             else:
                 request.status = DeletionStatus.FAILED
-                request.error_message = "Deletion operation failed"
+                if not request.error_message:
+                    request.error_message = "Deletion operation failed"
                 request.audit_log.append("Deletion failed")
                 logger.error(f"Failed deletion request {request_id}")
 
             return success
 
         except Exception as e:
+            detail = _exception_detail(e)
             request.status = DeletionStatus.FAILED
-            request.error_message = str(e)
-            request.audit_log.append(f"Deletion failed with error: {str(e)}")
-            logger.error(f"Error executing deletion request {request_id}: {e}")
+            if not request.error_message:
+                request.error_message = detail
+            request.audit_log.append(f"Deletion failed with error: {detail}")
+            logger.error(f"Error executing deletion request {request_id}: {detail}")
             return False
 
-    def _delete_single_document(self, request: DeletionRequest) -> bool:
+    async def _resolve_storage_access_token(self, user_id: str) -> tuple[str | None, str | None]:
+        try:
+            from app.core.auto_refresh import ensure_valid_token
+
+            is_valid, token, status = await ensure_valid_token(user_id)
+            if is_valid and token and token.access_token:
+                return token.access_token, None
+            return None, f"storage token unavailable ({status})"
+        except Exception as exc:
+            detail = _exception_detail(exc)
+            logger.error("Storage token resolution failed for deletion user %s: %s", user_id[:6], detail)
+            return None, f"storage token resolution failed ({detail})"
+
+    def _audit_document_deleted(self, request: DeletionRequest, document_id: str, filename: str) -> None:
+        try:
+            from app.core.audit_logger import get_audit_logger
+
+            audit_logger = get_audit_logger()
+            audit_logger.document_deleted(
+                user_id=request.user_id,
+                document_id=document_id,
+                filename=filename,
+                ip_address="system",
+                user_agent="data_deletion_manager",
+                success=True,
+            )
+        except Exception as exc:
+            request.audit_log.append(f"Audit logging failed for document {document_id}: {_exception_detail(exc)}")
+
+    async def _delete_single_document(self, request: DeletionRequest) -> bool:
         """Delete a single document."""
         if not request.target_id:
             raise ValueError("Document ID required for single document deletion")
 
         try:
-            # Get vault service
             from app.services.vault_upload_service import get_vault_service
 
             vault_service = get_vault_service()
+            access_token, token_error = await self._resolve_storage_access_token(request.user_id)
+            if token_error:
+                request.audit_log.append(f"Storage access token lookup: {token_error}")
 
-            # Delete from vault
-            success = vault_service.delete_document(request.target_id, request.user_id)
+            result = await vault_service.delete_document(
+                request.target_id,
+                request.user_id,
+                access_token=access_token,
+            )
 
-            if success:
+            if result.deleted:
+                filename = result.filename or f"document_{request.target_id}"
                 request.audit_log.append(f"Deleted document {request.target_id} from vault")
+                self._audit_document_deleted(request, request.target_id, filename)
+                return True
 
-                # Log deletion
-                from app.core.audit_logger import get_audit_logger
-
-                audit_logger = get_audit_logger()
-                audit_logger.document_deleted(
-                    user_id=request.user_id,
-                    document_id=request.target_id,
-                    filename=f"document_{request.target_id}",
-                    ip_address="system",
-                    user_agent="data_deletion_manager",
-                    success=True,
-                )
-            else:
-                request.audit_log.append(f"Failed to delete document {request.target_id} from vault")
-
-            return success
+            failure = f"{result.error_code}: {result.error}"
+            request.audit_log.append(f"Failed to delete document {request.target_id} from vault: {failure}")
+            request.error_message = f"Document {request.target_id} deletion failed: {failure}"
+            return False
 
         except Exception as e:
-            request.audit_log.append(f"Error deleting document {request.target_id}: {str(e)}")
+            detail = _exception_detail(e)
+            request.audit_log.append(f"Error deleting document {request.target_id}: {detail}")
+            request.error_message = f"Document {request.target_id} deletion failed: {detail}"
             raise
 
-    def _delete_all_documents(self, request: DeletionRequest) -> bool:
+    async def _delete_all_documents(self, request: DeletionRequest) -> bool:
         """Delete all documents for a user."""
         try:
-            # Get vault service
             from app.services.vault_upload_service import get_vault_service
 
             vault_service = get_vault_service()
 
-            # Get all user documents
-            documents = vault_service.get_user_documents(request.user_id)
+            try:
+                documents = await vault_service.get_user_documents(request.user_id)
+            except Exception as exc:
+                detail = _exception_detail(exc)
+                message = f"Failed to list vault documents for deletion: {detail}"
+                request.audit_log.append(message)
+                request.error_message = message
+                raise RuntimeError(message) from exc
+
+            access_token, token_error = await self._resolve_storage_access_token(request.user_id)
+            if token_error:
+                request.audit_log.append(f"Storage access token lookup: {token_error}")
 
             deleted_count = 0
-            failed_count = 0
+            failures: list[str] = []
 
             for doc in documents:
                 try:
-                    success = vault_service.delete_document(doc.vault_id, request.user_id)
-                    if success:
+                    result = await vault_service.delete_document(
+                        doc.vault_id,
+                        request.user_id,
+                        access_token=access_token,
+                    )
+                    if result.deleted:
                         deleted_count += 1
                         request.audit_log.append(f"Deleted document {doc.vault_id} ({doc.filename})")
-
-                        # Log deletion
-                        from app.core.audit_logger import get_audit_logger
-
-                        audit_logger = get_audit_logger()
-                        audit_logger.document_deleted(
-                            user_id=request.user_id,
-                            document_id=doc.vault_id,
-                            filename=doc.filename,
-                            ip_address="system",
-                            user_agent="data_deletion_manager",
-                            success=True,
-                        )
+                        self._audit_document_deleted(request, doc.vault_id, doc.filename)
                     else:
-                        failed_count += 1
-                        request.audit_log.append(f"Failed to delete document {doc.vault_id} ({doc.filename})")
+                        failure = f"{doc.vault_id}: {result.error_code} ({result.error})"
+                        failures.append(failure)
+                        request.audit_log.append(
+                            f"Failed to delete document {doc.vault_id} ({doc.filename}): {failure}"
+                        )
                 except Exception as e:
-                    failed_count += 1
-                    request.audit_log.append(f"Error deleting document {doc.vault_id}: {str(e)}")
+                    detail = _exception_detail(e)
+                    failure = f"{doc.vault_id}: deletion_exception ({detail})"
+                    failures.append(failure)
+                    request.audit_log.append(f"Error deleting document {doc.vault_id}: {detail}")
 
-            request.audit_log.append(f"Deleted {deleted_count} documents, {failed_count} failed")
+            request.audit_log.append(f"Deleted {deleted_count} documents, {len(failures)} failed")
+            if failures:
+                request.error_message = "Document deletion failures: " + "; ".join(failures)
 
-            return failed_count == 0
+            return not failures
 
         except Exception as e:
-            request.audit_log.append(f"Error deleting all documents: {str(e)}")
+            detail = _exception_detail(e)
+            if not request.error_message:
+                request.error_message = f"Error deleting all documents: {detail}"
+            request.audit_log.append(f"Error deleting all documents: {detail}")
             raise
 
-    def _delete_user_data(self, request: DeletionRequest) -> bool:
+    async def _delete_user_data(self, request: DeletionRequest) -> bool:
         """Delete user data (excluding documents)."""
         try:
             # Delete user preferences, settings, and other metadata
@@ -244,8 +297,7 @@ class DataDeletionManager:
             # Delete user cache files
             try:
                 cache_dir = f"cache/user_{request.user_id}"
-                if os.path.exists(cache_dir):
-                    shutil.rmtree(cache_dir)
+                if await asyncio.to_thread(_remove_tree_if_exists, cache_dir):
                     deleted_items.append("user_cache")
                     request.audit_log.append("Deleted user cache directory")
             except Exception as e:
@@ -254,8 +306,7 @@ class DataDeletionManager:
             # Delete user temporary files
             try:
                 temp_dir = f"temp/user_{request.user_id}"
-                if os.path.exists(temp_dir):
-                    shutil.rmtree(temp_dir)
+                if await asyncio.to_thread(_remove_tree_if_exists, temp_dir):
                     deleted_items.append("user_temp_files")
                     request.audit_log.append("Deleted user temporary files")
             except Exception as e:
@@ -269,15 +320,15 @@ class DataDeletionManager:
             request.audit_log.append(f"Error deleting user data: {str(e)}")
             raise
 
-    def _delete_complete_account(self, request: DeletionRequest) -> bool:
+    async def _delete_complete_account(self, request: DeletionRequest) -> bool:
         """Delete complete user account including all data."""
         try:
             # Delete all documents first
-            docs_success = self._delete_all_documents(request)
+            docs_success = await self._delete_all_documents(request)
             request.audit_log.append("Document deletion completed for account deletion")
 
             # Delete user data
-            data_success = self._delete_user_data(request)
+            data_success = await self._delete_user_data(request)
             request.audit_log.append("User data deletion completed for account deletion")
 
             # Additional cleanup
@@ -290,8 +341,7 @@ class DataDeletionManager:
                 ]
 
                 for user_dir in user_dirs:
-                    if os.path.exists(user_dir):
-                        shutil.rmtree(user_dir)
+                    if await asyncio.to_thread(_remove_tree_if_exists, user_dir):
                         request.audit_log.append(f"Deleted directory: {user_dir}")
 
             except Exception as e:
@@ -405,6 +455,6 @@ def request_account_deletion(user_id: str, reason: str = "") -> str:
     )
 
 
-def execute_deletion_request(request_id: str) -> bool:
+async def execute_deletion_request(request_id: str) -> bool:
     """Execute a deletion request."""
-    return deletion_manager.execute_deletion(request_id)
+    return await deletion_manager.execute_deletion(request_id)
