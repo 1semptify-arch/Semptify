@@ -10,6 +10,7 @@ and the failure modes are loud rather than silent.
 
 import json
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -23,7 +24,15 @@ from vault_config import (  # noqa: E402
     VaultConfigError,
     VaultConfigSystem,
 )
-from vault_keys import ROOT, SEALED_BLOB_FORMAT_VERSION, VaultKeySystem, VaultLockedError  # noqa: E402
+from vault_keys import (  # noqa: E402
+    ROOT,
+    SEALED_BLOB_FORMAT_VERSION,
+    ThreadingBirthLockBackend,
+    VaultBirthLockError,
+    VaultKeySystem,
+    VaultLockedError,
+    VaultStateError,
+)
 
 results = []
 
@@ -258,6 +267,102 @@ check(
     and report15["config"] == "preserved"
     and p15.raw_bytes(ROOT, HEADER_FILE) == h15
     and p15.raw_bytes(CONFIG_FOLDER, CONFIG_FILE) == c15,
+)
+
+# --- 16. Missing lock backend fails config-aware birth before any writes -------
+p16, keys16, cfg16 = fresh()
+keys16.birth_lock_backend = None
+missing_backend_refused = False
+try:
+    cfg16.birth()
+except VaultStateError as exc:
+    missing_backend_refused = "birth lock backend unavailable" in str(exc)
+check(
+    "config birth without lock backend fails closed before any writes",
+    missing_backend_refused and p16.list_folders() == [],
+)
+
+# --- 17. One birth lock covers header + keys + config as one ceremony ---------
+pc17 = MockProvider()
+backend17 = ThreadingBirthLockBackend()
+keys17a = VaultKeySystem(
+    pc17,
+    "user-test-01",
+    b"server-secret-v1",
+    b"salt-0123456789abcdef01234567",
+    birth_lock_backend=backend17,
+)
+keys17b = VaultKeySystem(
+    pc17,
+    "user-test-01",
+    b"server-secret-v1",
+    b"salt-0123456789abcdef01234567",
+    birth_lock_backend=backend17,
+)
+cfg17a = VaultConfigSystem(keys17a)
+cfg17b = VaultConfigSystem(keys17b)
+first_config_entered = threading.Event()
+allow_first_config = threading.Event()
+orig_pc17_upload = pc17.upload_file
+
+
+def paused_first_config_upload(folder_path, name, content):
+    if (
+        folder_path == CONFIG_FOLDER
+        and name == CONFIG_FILE
+        and threading.current_thread().name == "config-birth-first"
+    ):
+        first_config_entered.set()
+        if not allow_first_config.wait(5):
+            raise RuntimeError("timed out waiting to release config write")
+    return orig_pc17_upload(folder_path, name, content)
+
+
+pc17.upload_file = paused_first_config_upload
+config_first_errors = []
+
+
+def run_first_config_birth():
+    try:
+        cfg17a.birth()
+    except Exception as exc:
+        config_first_errors.append(exc)
+
+
+config_first_thread = threading.Thread(target=run_first_config_birth, name="config-birth-first")
+config_first_thread.start()
+config_first_entered_ok = first_config_entered.wait(5)
+config_overlap_refused = False
+if config_first_entered_ok:
+    try:
+        cfg17b.birth()
+    except VaultBirthLockError:
+        config_overlap_refused = True
+allow_first_config.set()
+config_first_thread.join(8)
+config_retry_ok = False
+config_retry_error = None
+try:
+    retry_report = cfg17b.birth()
+    _session17, config17 = cfg17b.unlock()
+    config_retry_ok = (
+        retry_report["config"] == "preserved"
+        and config17["vault_version"] == CURRENT_CONFIG_VERSION
+    )
+except Exception as exc:
+    config_retry_error = repr(exc)
+config_uploads = sum(
+    1 for op, path in pc17.calls if op == "upload_file" and path == f"{CONFIG_FOLDER}/{CONFIG_FILE}"
+)
+check(
+    "config-aware births serialize across header keys and config then retry cleanly",
+    config_first_entered_ok
+    and config_overlap_refused
+    and not config_first_errors
+    and not config_first_thread.is_alive()
+    and config_retry_ok
+    and config_uploads == 1,
+    f"config_uploads={config_uploads}" + (f" retry_error={config_retry_error}" if config_retry_error else ""),
 )
 
 failed = [r for r in results if not r[1]]

@@ -26,15 +26,26 @@ Birth ceremony is RESUMABLE: it inspects artifact presence and completes
 whatever is missing, never regenerating piece3 (regenerating it would orphan
 the sealed key4 forever). Birth writes NO user content — content begins only
 after the ceremony completes, so an interrupted birth never strands data.
+
+Birth is also SERIALIZED per user. Idempotency is sufficient only after
+serialization: without a mutex, two overlapping births can write different
+piece3 values and then interleave sealed-key writes so the final piece3 no
+longer unseals the final key4. The minimum correct protection is therefore a
+server-side per-user birth lock. No lock artifact is written to the vault;
+production must inject a backend that is atomic across server instances and
+crash-releasing (for example a database advisory lock or transactional row
+lock). The sandbox default models that service for threads in this process.
+If no lock backend is available, birth fails closed.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac as hmac_mod
-import json
 import os
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from cryptography.hazmat.primitives import hashes
@@ -73,6 +84,53 @@ class VaultStateError(VaultError):
 
 class VaultBlobFormatError(VaultError):
     """Sealed blob uses an unsupported format version."""
+
+
+class VaultBirthLockError(VaultStateError):
+    """Birth is already locked, or lock ownership cannot be proven."""
+
+
+class ThreadingBirthLockBackend:
+    """Thread-safe sandbox reference for the required server-side birth mutex.
+
+    The production contract behind this interface must be atomic across every
+    server instance and must release automatically if the holder dies (for
+    example a Postgres advisory lock or transactional row lock held for the
+    ceremony). This in-memory implementation models those semantics only for
+    cooperating threads inside this sandbox process; it is not a distributed
+    lock and is not itself the production design.
+    """
+
+    def __init__(self):
+        self._mutex = threading.Lock()
+        self._held: dict[str, str] = {}
+
+    def acquire(self, user_id: str) -> str:
+        """Take the per-user birth lock or fail immediately, never wait silently."""
+        token = os.urandom(16).hex()
+        with self._mutex:
+            if user_id in self._held:
+                raise VaultBirthLockError(
+                    f"vault birth already in progress for user {user_id} — retry after the active ceremony finishes"
+                )
+            self._held[user_id] = token
+        return token
+
+    def release(self, user_id: str, token: str):
+        """Release only the exact owned lock token; mismatches are loud."""
+        with self._mutex:
+            held = self._held.get(user_id)
+            if held != token:
+                raise VaultBirthLockError(
+                    "birth lock ownership mismatch — refusing to release a lock owned by another ceremony"
+                )
+            del self._held[user_id]
+
+
+# The sandbox has no database server, so this process-wide object models the
+# singleton server-side lock service. Production must inject a real backend
+# rather than treating this in-memory object as sufficient across processes.
+SANDBOX_BIRTH_LOCK_BACKEND = ThreadingBirthLockBackend()
 
 
 # ---------------------------------------------------------------------------
@@ -164,24 +222,59 @@ def verify_session(token: SessionToken, user_id: str, server_secret: bytes,
 
 class VaultKeySystem:
     def __init__(self, provider, user_id: str, server_secret: bytes, user_salt: bytes | None = None,
-                 server_secret_history: list[bytes] | None = None):
+                 server_secret_history: list[bytes] | None = None,
+                 birth_lock_backend=SANDBOX_BIRTH_LOCK_BACKEND):
         self.provider = provider
         self.user_id = user_id
         self.server_secret = server_secret
         # piece2 — per-user salt, server-side. Generated once per user at birth.
         self.user_salt = user_salt
         self.server_secret_history = server_secret_history or []
+        # Server-side birth mutex. The sandbox default models the singleton
+        # lock service; production must inject a cross-instance backend. None
+        # is not "unlocked" — it makes birth fail closed.
+        self.birth_lock_backend = birth_lock_backend
         # key4 lives here ONLY during an unlocked moment — never persisted.
         self._key4: bytes | None = None
 
     # -- birth ceremony ----------------------------------------------------
 
-    def birth(self) -> dict:
-        """Create the vault key structure. Resumable — safe to re-run after
-        interruption; REFUSES nothing but never regenerates existing pieces.
+    @contextmanager
+    def _birth_lock(self):
+        """Hold the mandatory per-user birth mutex for one complete ceremony."""
+        backend = self.birth_lock_backend
+        if backend is None:
+            raise VaultStateError(
+                "birth lock backend unavailable — refusing vault birth rather than racing key artifacts"
+            )
+        token = backend.acquire(self.user_id)
+        try:
+            yield
+        finally:
+            backend.release(self.user_id, token)
 
-        Order is load-bearing: structure -> piece3 -> key4 sealed -> token backup.
-        No user content is ever written during birth.
+    def birth(self) -> dict:
+        """Create the vault key structure under the per-user server-side lock.
+
+        The lock is mandatory rather than optional defense-in-depth: idempotent
+        artifact inspection fixes retry-after-completion, but it cannot stop two
+        active ceremonies from generating different piece3 values and then
+        interleaving sealed-key writes into a permanently mismatched pair. A
+        missing backend is therefore a loud state failure, and an already-held
+        lock is a loud in-progress failure. Either caller can retry after the
+        active ceremony finishes; the artifact-level ceremony itself remains
+        resumable and idempotent.
+        """
+        with self._birth_lock():
+            return self._birth_locked()
+
+    def _birth_locked(self) -> dict:
+        """Artifact-level birth steps. Caller must hold the user birth lock.
+
+        Resumable — safe to re-run after interruption; REFUSES nothing but
+        never regenerates existing pieces. Order is load-bearing:
+        structure -> piece3 -> key4 sealed -> token backup. No user content is
+        ever written during birth.
         """
         report = {"resumed_from": None, "steps_completed": []}
 

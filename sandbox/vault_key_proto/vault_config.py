@@ -13,16 +13,15 @@ The important proofs are ordering and authority:
   * lazy module activation is a registry write, not folder archaeology
   * versioned migration happens deterministically during unlock
   * corrupted config fails loudly; it is never silently reset
+  * header + keys + config are one serialized birth ceremony per user
 """
 
 from __future__ import annotations
 
 import json
-import time
 from datetime import UTC, datetime
 
 from vault_keys import (
-    AUTH,
     ROOT,
     SYSTEM,
     SessionToken,
@@ -126,10 +125,21 @@ class VaultConfigSystem:
     # -- birth --------------------------------------------------------------
 
     def birth(self, config_version: int = CURRENT_CONFIG_VERSION) -> dict:
-        """Write header first, run key birth, then write encrypted config.
+        """Write the complete config-aware vault birth under one user lock.
 
-        Re-runnable: existing valid artifacts are preserved. Missing config is
-        created; corrupt config is never silently reset.
+        The lock covers header + key material + config as one ceremony. Holding
+        it only around key generation would still allow two config-aware births
+        to interleave nondeterministic header writes and verification reads.
+        """
+        with self.keys._birth_lock():
+            return self._birth_locked(config_version)
+
+    def _birth_locked(self, config_version: int = CURRENT_CONFIG_VERSION) -> dict:
+        """Write header first, run locked key birth steps, then write config.
+
+        Caller must hold the user's birth lock. Re-runnable: existing valid
+        artifacts are preserved. Missing config is created; corrupt config is
+        never silently reset.
         """
         report = {"header": None, "key_birth": None, "config": None}
 
@@ -143,7 +153,7 @@ class VaultConfigSystem:
             header = self.read_header()
             report["header"] = "preserved"
 
-        report["key_birth"] = self.keys.birth()
+        report["key_birth"] = self.keys._birth_locked()
 
         if not self.provider.folder_exists(CONFIG_FOLDER):
             self.provider.create_folder(CONFIG_FOLDER)

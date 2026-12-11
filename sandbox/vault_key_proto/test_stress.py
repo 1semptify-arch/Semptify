@@ -8,10 +8,12 @@ Each check prints PASS/FAIL. Failure modes covered:
   bit-flip tampering on sealed key4 and on content, interrupted birth
   at every step, re-birth idempotency, session expiry/forgery/wrong-user,
   rotation grace, attacker-with-provider-access-only, attacker-with-server-only,
-  provider offline mid-operation, silent truncation.
+  provider offline mid-operation, silent truncation, and simultaneous-birth
+  concurrency with and without the required server-side lock.
 """
 
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -27,7 +29,9 @@ from vault_keys import (  # noqa: E402
     TOKEN_BACKUP_FILE,
     VAULT,
     SessionToken,
+    ThreadingBirthLockBackend,
     VaultBlobFormatError,
+    VaultBirthLockError,
     VaultKeySystem,
     VaultLockedError,
     VaultStateError,
@@ -457,6 +461,207 @@ except Exception:
 untouched = p17.raw_bytes(AUTH, SEALED_KEY4_FILE) == sealed_before
 check("corrupt key + existing content: loud error, sealed file never silently replaced",
       raised and untouched)
+
+# ===========================================================================
+# ROUND 3 — birth concurrency. The control case proves why the lock exists;
+# the locked case proves the minimum protection and the retry path.
+# ===========================================================================
+
+def _wait_event(event, label):
+    if not event.wait(5):
+        raise RuntimeError(f"timed out waiting for {label}")
+
+
+# --- 26. Missing lock backend fails closed before any provider write --------
+p18 = MockProvider()
+v18 = VaultKeySystem(p18, USER, SECRET, SALT, birth_lock_backend=None)
+missing_backend_refused = False
+try:
+    v18.birth()
+except VaultStateError as exc:
+    missing_backend_refused = "birth lock backend unavailable" in str(exc)
+check(
+    "missing birth lock backend fails closed before any writes",
+    missing_backend_refused and p18.list_folders() == [],
+)
+
+# --- 27. Control: without a lock, overlapping births can brick the vault ----
+# This is deterministic choreography of the dangerous interleaving:
+# both observe piece3 absent; A writes piece3-A, B overwrites piece3-B;
+# B writes sealed-key(B), then A overwrites sealed-key(A). Final storage has
+# piece3-B plus sealed-key(A), which can never unseal.
+class InsecureNoBirthLockBackend:
+    """Test-only control backend: satisfies the shape but provides no mutex."""
+
+    def acquire(self, user_id):
+        return "insecure-control-token"
+
+    def release(self, user_id, token):
+        return None
+
+
+pc = MockProvider()
+no_lock_backend = InsecureNoBirthLockBackend()
+va = VaultKeySystem(pc, USER, SECRET, SALT, birth_lock_backend=no_lock_backend)
+vb = VaultKeySystem(pc, USER, SECRET, SALT, birth_lock_backend=no_lock_backend)
+piece3_upload_barrier = threading.Barrier(2)
+a_piece3_written = threading.Event()
+b_piece3_written = threading.Event()
+b_sealed_written = threading.Event()
+orig_pc_upload = pc.upload_file
+
+
+def coordinated_upload(folder_path, name, content):
+    thread_name = threading.current_thread().name
+    if folder_path == AUTH and name == PIECE3_FILE:
+        # Reaching this upload means each thread independently decided piece3
+        # was absent. The barrier holds both before either write lands, so the
+        # overlap is deterministic rather than scheduler-dependent.
+        piece3_upload_barrier.wait(5)
+        if thread_name == "birth-a":
+            ok = orig_pc_upload(folder_path, name, content)
+            a_piece3_written.set()
+            return ok
+        if thread_name == "birth-b":
+            _wait_event(a_piece3_written, "piece3 write A")
+            ok = orig_pc_upload(folder_path, name, content)
+            b_piece3_written.set()
+            return ok
+    if folder_path == AUTH and name == SEALED_KEY4_FILE:
+        if thread_name == "birth-b":
+            _wait_event(b_piece3_written, "piece3 write B")
+            ok = orig_pc_upload(folder_path, name, content)
+            b_sealed_written.set()
+            return ok
+        if thread_name == "birth-a":
+            _wait_event(b_piece3_written, "piece3 write B")
+            _wait_event(b_sealed_written, "sealed key write B")
+            return orig_pc_upload(folder_path, name, content)
+    return orig_pc_upload(folder_path, name, content)
+
+
+pc.upload_file = coordinated_upload
+control_errors = []
+
+
+def run_control_birth(system):
+    try:
+        system.birth()
+    except Exception as exc:
+        control_errors.append(exc)
+
+
+control_threads = [
+    threading.Thread(target=run_control_birth, args=(va,), name="birth-a"),
+    threading.Thread(target=run_control_birth, args=(vb,), name="birth-b"),
+]
+for thread in control_threads:
+    thread.start()
+for thread in control_threads:
+    thread.join(8)
+control_threads_finished = not any(thread.is_alive() for thread in control_threads)
+control_verifier = VaultKeySystem(pc, USER, SECRET, SALT)
+try:
+    control_verifier.unlock()
+    control_bricked = False
+except VaultLockedError:
+    control_bricked = True
+check(
+    "control without birth lock interleaves piece3/key4 into an unsealable vault",
+    control_threads_finished and control_bricked,
+    f"birth_errors={len(control_errors)}",
+)
+
+# --- 28. Locked overlap refuses the second birth, then retry succeeds --------
+pl = MockProvider()
+birth_lock_backend = ThreadingBirthLockBackend()
+first = VaultKeySystem(pl, USER, SECRET, SALT, birth_lock_backend=birth_lock_backend)
+second = VaultKeySystem(pl, USER, SECRET, SALT, birth_lock_backend=birth_lock_backend)
+first_piece3_entered = threading.Event()
+allow_first_piece3 = threading.Event()
+orig_pl_upload = pl.upload_file
+
+
+def paused_first_piece3_upload(folder_path, name, content):
+    if (
+        folder_path == AUTH
+        and name == PIECE3_FILE
+        and threading.current_thread().name == "birth-first"
+    ):
+        first_piece3_entered.set()
+        _wait_event(allow_first_piece3, "release of first piece3 write")
+    return orig_pl_upload(folder_path, name, content)
+
+
+pl.upload_file = paused_first_piece3_upload
+first_errors = []
+
+
+def run_first_birth():
+    try:
+        first.birth()
+    except Exception as exc:
+        first_errors.append(exc)
+
+
+first_thread = threading.Thread(target=run_first_birth, name="birth-first")
+first_thread.start()
+first_entered = first_piece3_entered.wait(5)
+overlap_refused = False
+if first_entered:
+    try:
+        second.birth()
+    except VaultBirthLockError:
+        overlap_refused = True
+allow_first_piece3.set()
+first_thread.join(8)
+retry_unlocked = False
+retry_error = None
+try:
+    second.birth()
+    retry_session = second.unlock()
+    retry_unlocked = retry_session.user_id == USER
+except Exception as exc:
+    retry_error = repr(exc)
+piece3_uploads = sum(
+    1 for op, path in pl.calls if op == "upload_file" and path == f"{AUTH}/{PIECE3_FILE}"
+)
+check(
+    "server-side birth lock refuses overlap and retry preserves consistent pieces",
+    first_entered
+    and overlap_refused
+    and not first_errors
+    and not first_thread.is_alive()
+    and retry_unlocked
+    and piece3_uploads == 1,
+    f"piece3_uploads={piece3_uploads}" + (f" retry_error={retry_error}" if retry_error else ""),
+)
+
+# --- 29. Lock ownership is verified on release --------------------------------
+ownership_backend = ThreadingBirthLockBackend()
+owned_token = ownership_backend.acquire("ownership-user")
+wrong_release_refused = False
+try:
+    ownership_backend.release("ownership-user", "not-the-owner")
+except VaultBirthLockError:
+    wrong_release_refused = True
+still_locked = False
+try:
+    ownership_backend.acquire("ownership-user")
+except VaultBirthLockError:
+    still_locked = True
+ownership_backend.release("ownership-user", owned_token)
+reacquired = False
+try:
+    next_token = ownership_backend.acquire("ownership-user")
+    ownership_backend.release("ownership-user", next_token)
+    reacquired = True
+except VaultBirthLockError:
+    reacquired = False
+check(
+    "birth lock release requires ownership and releases cleanly",
+    wrong_release_refused and still_locked and reacquired,
+)
 
 # -----------------------------------------------------------------------------
 print()
