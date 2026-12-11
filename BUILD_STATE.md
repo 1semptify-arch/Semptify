@@ -1,3 +1,18 @@
+## Session — 2026-12-12 — Complete-account deletion cascade audit + repair spec (crew-backend, task task-8be1e3eb)
+
+**Context:** intake-6fccc69c — `_delete_user_data` pretends to delete the server-side user record. This run was the mandated no-production-write audit: map the data model, write the exact cascade/anonymization spec for Brad's privacy sign-off.
+
+**Done:**
+- Wrote `docs/audits/2026-12-12-complete-account-deletion-cascade-spec.md` — full data-model audit, exact 5-phase cascade spec, per-table delete/anonymize verdict matrix, test fixtures, rollback risks, and 8 numbered privacy decisions (D1-D8) requiring Brad's sign-off before implementation.
+- Verified prod schema read-only via Neon `information_schema` (no tenant rows read): **33 FK constraints to `users.id`, ALL `NO ACTION`** — deleting a user row in prod is impossible until dependents are removed. No DB-level cascade exists anywhere despite older alembic migrations declaring `ondelete='CASCADE'` (vault/mndes/incident tables — prod reality diverges from migration text because the tables were actually built by `create_all`).
+- Runtime drill proved the test-fidelity trap: SQLite default (the test harness) does NOT enforce foreign keys — orphan inserts succeed — while `PRAGMA foreign_keys=ON` reproduces prod's blocking behavior. Any cascade test without the pragma is vacuous.
+- Confirmed complete-account deletion is **unreachable dead code**: the only caller of the deletion helpers is `gdpr_compliance._process_deletion_request` and no router wires the GDPR manager at all.
+
+**Lock impact:** implementers must build on top of unmerged branch `crew-backend/task-a718aa3d-data-deletion` (async `execute_deletion`, real `VaultUploadService.delete_document`); merging in the other order breaks the sync caller in `gdpr_compliance`. `document_registry`/`certification_events` exist in prod but have no ORM models in the main import tree — cascade code for them needs reflected tables or new models. The spec's tombstone design (`__deleted_user__` sentinel) is a privacy decision (D4/D5), not yet approved — do not implement the cascade until Brad signs off D1-D8.
+
+**Caveat:** audit/spec only — zero code changed, zero prod writes. Out-of-scope findings intake-logged: intake-b0d73912 (`playing_with_neon` tutorial table live in prod), intake-94241175 (DocumentRegistry JSON-file SSOT duplication — high), intake-adf76f2d (`document_pipeline_index.user_id` varchar(24) width breakage).
+
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
