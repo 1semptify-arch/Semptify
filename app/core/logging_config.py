@@ -8,6 +8,7 @@ and human-readable logs for development.
 import json
 import logging
 import sys
+from pathlib import Path
 from typing import Any
 
 from app.core.utc import utc_now
@@ -156,7 +157,9 @@ def setup_logging(
 
     # File handler (if specified)
     if log_file:
-        file_handler = logging.FileHandler(log_file)
+        log_path = Path(log_file)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(log_path)
         file_handler.setLevel(getattr(logging, level.upper()))
         # Always use JSON for file logs
         file_handler.setFormatter(JSONFormatter())

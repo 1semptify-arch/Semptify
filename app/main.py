@@ -300,6 +300,19 @@ def setup_logging():
     install_log_redaction()
 
 
+DEFAULT_SETUP_TIMEOUT_SECONDS = 300
+SETUP_TIMEOUT_ENV_VAR = "SEMPTIFY_SETUP_TIMEOUT_SECONDS"
+
+
+def _setup_timeout_seconds() -> int:
+    """Return the startup budget, defaulting to twice the observed cold-SQLite cost."""
+    try:
+        value = int(os.getenv(SETUP_TIMEOUT_ENV_VAR, str(DEFAULT_SETUP_TIMEOUT_SECONDS)))
+    except (TypeError, ValueError):
+        return DEFAULT_SETUP_TIMEOUT_SECONDS
+    return value if value > 0 else DEFAULT_SETUP_TIMEOUT_SECONDS
+
+
 # =============================================================================
 # Lifespan (Startup/Shutdown)
 # =============================================================================
@@ -311,18 +324,16 @@ async def lifespan(_app: FastAPI):
     Application lifespan handler with staged setup.
     - Runs setup in stages with verification
     - Retries failed stages up to max attempts
-    - Total timeout: 20 seconds
-    - If all retries fail, wipes and starts fresh
+    - Total timeout is configurable and defaults to 300 seconds
+    - Setup failure leaves runtime data intact
     """
     lifespan_settings = get_settings()
     lifespan_logger = logging.getLogger(__name__)
 
     # Configuration
-    TOTAL_TIMEOUT = 120  # Total seconds allowed for setup (increased for slow migrations)
+    TOTAL_TIMEOUT = _setup_timeout_seconds()
     MAX_RETRIES = 3  # Max retries per stage
     STAGE_DELAY = 0.5  # Delay between retries
-
-    import shutil
 
     start_time = time.time()
 
@@ -374,29 +385,6 @@ async def lifespan(_app: FastAPI):
                 else:
                     raise RuntimeError(f"Stage {stage_num} '{name}' failed after {MAX_RETRIES} attempts: {e}") from e
         return False
-
-    async def wipe_and_reset():
-        """Wipe everything clean for fresh start."""
-        lifespan_logger.warning("=" * 50)
-        lifespan_logger.warning("âš ï¸  WIPING EVERYTHING FOR FRESH START...")
-        lifespan_logger.warning("=" * 50)
-
-        # Remove runtime directories
-        dirs_to_wipe = ["uploads", "logs", "data/semptify.db"]
-        for dir_path in dirs_to_wipe:
-            path = Path(dir_path)
-            if path.exists():
-                if path.is_file():
-                    path.unlink()
-                    lifespan_logger.info("  Removed file: %s", dir_path)
-                else:
-                    shutil.rmtree(path, ignore_errors=True)
-                    lifespan_logger.info("  Removed directory: %s", dir_path)
-
-        # Sessions and OAuth states are now DB-backed (no in-memory dicts to clear)
-        lifespan_logger.info("  Sessions/OAuth states are DB-backed - no cache to clear")
-
-        lifespan_logger.warning("ðŸ§¹ Wipe complete - ready for fresh start")
 
     # =========================================================================
     # STAGED SETUP PROCESS
@@ -849,12 +837,12 @@ async def lifespan(_app: FastAPI):
 
     except TimeoutError as e:
         lifespan_logger.error("âŒ SETUP TIMEOUT: %s", e)
-        await wipe_and_reset()
+        lifespan_logger.error("Setup failed; runtime data directories were left intact")
         raise SystemExit("Setup failed - timeout exceeded") from e
 
     except (RuntimeError, ValueError, ImportError, AssertionError, OSError) as e:
         lifespan_logger.error("âŒ SETUP FAILED: %s", e)
-        await wipe_and_reset()
+        lifespan_logger.error("Setup failed; runtime data directories were left intact")
         raise SystemExit(f"Setup failed after retries: {e}") from e
 
     # Register graceful shutdown handler
