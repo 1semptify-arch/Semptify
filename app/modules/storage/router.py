@@ -2816,7 +2816,7 @@ async def prepare_reconnect(
         await db.delete(session_row)
         await db.commit()
 
-    invalidate_function_access_tokens(user_id)
+    await invalidate_function_access_tokens(user_id, db=db)
 
     return {
         "ready_for_reconnect": True,
@@ -2862,7 +2862,7 @@ async def issue_function_token(
             },
         )
 
-    token_payload = issue_function_access_token(
+    token_payload = await issue_function_access_token(
         user_id,
         context={
             "provider": provider,
@@ -2870,6 +2870,7 @@ async def issue_function_token(
             "scopes": ["overlay:read", "overlay:write"],
             "document_ids": ["*"],
         },
+        db=db,
     )
     return {
         "success": True,
@@ -2901,7 +2902,7 @@ async def verify_function_token_endpoint(
     if not token_value:
         return {"valid": False, "reason": "token_missing", "needs_reauth": False}
 
-    result = verify_function_access_token(user_id, token_value, refresh=refresh)
+    result = await verify_function_access_token(user_id, token_value, refresh=refresh, db=db)
     result["needs_reauth"] = False
     return result
 
@@ -3011,7 +3012,7 @@ async def logout(
     """Clear session and cookie."""
     user_id = _verified_cookie_user_id(semptify_uid)
     if user_id:
-        invalidate_function_access_tokens(user_id)
+        await invalidate_function_access_tokens(user_id, db=db)
         # Remove from database
         result = await db.execute(select(SessionModel).where(SessionModel.user_id == user_id))
         session_row = result.scalar_one_or_none()

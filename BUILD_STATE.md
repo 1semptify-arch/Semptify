@@ -1,3 +1,90 @@
+## Session — 2026-12-11 — function access tokens made durable across instances (crew-backend, task-cb34af8a)
+
+### Guardrail Engine Run — 2026-12-11T12:14:13+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+### Guardrail Engine Run — 2026-12-11T12:05:57+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** Function access tokens were stored only in process-local
+`FUNCTION_ACCESS_TOKENS` / `FUNCTION_REVOKED_ACCESS_TOKENS` dictionaries, so issuance,
+verification, refresh, and revocation could diverge across multi-instance routing or
+restart. Production has no Redis/Key Value instance configured, while PR #377 had
+already established database-backed storage sessions as the multi-instance precedent.
+Scope was the short-lived function-token subsystem only; the separate legacy storage
+session bridge remained outside this task.
+
+**Done:**
+- Removed the process-local function-token dictionaries and moved issuance,
+  verification, refresh, lookup, and revocation into the async database layer in
+  `app/core/security.py`.
+- Added the `function_access_tokens` SQLAlchemy model and additive Alembic migration
+  `20261211_function_access_tokens`. Only SHA-256 bearer-token hashes are persisted;
+  raw tokens remain response-only secrets.
+- Token context is JSON-normalized before persistence so provider enums and document
+  pointer lists survive cross-process round trips without storing document content or
+  tenant narrative.
+- Token helpers accept the request `AsyncSession` in HTTP paths, matching PR #377's
+  session-helper pattern and avoiding a second SQLite connection inside an open request
+  transaction; direct/service callers can still use an independent session.
+- `/storage/function-token/issue`, `/storage/function-token/verify`, logout, and
+  reconnect-preparation now await the durable helpers and pass their request database
+  session while preserving the sibling task's HMAC cookie-verification semantics.
+- Vault upload/copy/sidebar issuance paths now await token issuance and pass their
+  request database session.
+- Added cross-process regression coverage proving issue in one process can be verified,
+  resolved, and revoked from independent processes, plus endpoint coverage proving the
+  durable row is hash-only and logout revokes it.
+
+**Verified:** Python 3.11.9 `py_compile` clean on every touched Python file;
+`tests/test_function_token_persistence.py --noconftest -o addopts=""` 2/2 passed in
+28.76s on the final code; `tests/test_storage_session_persistence.py -o addopts=""`
+19/19 passed in 19:32; the function-token endpoint round-trip test was rerun on the
+final code and passed in 52.09s; `tests/module_health/test_storage.py
+tests/module_health/test_vault.py -o addopts=""` 2/2 passed in 3:30; targeted Ruff
+clean on the changed security, storage, Alembic, and test files; `git diff --check`
+clean; full guardrail engine all checks passed in 26.96s on the final code;
+`alembic heads` reports the new single head; targeted offline PostgreSQL
+upgrade/downgrade SQL creates/drops only `function_access_tokens` and its two
+indexes. `app.main` imported successfully.
+Final runtime verification used isolated SQLite/local-disk vault state on registered
+ad-hoc port 8025 through IronBee HTTP: issue returned 200 with a token, verify
+returned `valid=true` for `GUruntime1` with the expected context, logout returned
+200, request logs showed all three routes completing without errors, and direct
+SQLite inspection found one hash-only row (raw token absent) whose `revoked_at` was
+set by logout while the storage session row was removed. IronBee's SQLite db driver
+was unavailable because `better-sqlite3` is not installed, so protocol evidence came
+from IronBee and DB inspection used local `sqlite3`.
+
+**Pending:** local branch only; no push or PR is performed under the headless no-push
+rule. The branch was deliberately fast-forwarded through sibling commit `5ca29033`
+before integration so task-94aa7006's HMAC storage cookie hardening is preserved
+rather than overwritten.
+
 ## Session — 2026-12-11 — storage cookie authentication contract hardened (crew-backend, task-94aa7006)
 
 **Context:** Follow-up to PR #377's DB-backed storage sessions. Intake found that

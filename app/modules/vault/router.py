@@ -265,7 +265,7 @@ async def upload_document(
     except Exception as e:
         raise_for_storage_error(e, default_detail="Upload failed")
 
-    function_token = issue_function_access_token(
+    function_token = await issue_function_access_token(
         user.user_id,
         context={
             "provider": user.provider,
@@ -273,6 +273,7 @@ async def upload_document(
             "scopes": ["overlay:read", "overlay:write"],
             "document_ids": [vault_doc.vault_id],
         },
+        db=db,
     )
 
     return DocumentResponse(
@@ -506,7 +507,7 @@ async def copy_from_sync_to_vault(
     except Exception as e:
         logger.warning(f"Overlay creation failed for {document_id} (copy-from-sync): {e}")
 
-    function_token = issue_function_access_token(
+    function_token = await issue_function_access_token(
         user.user_id,
         context={
             "provider": user.provider,
@@ -514,6 +515,7 @@ async def copy_from_sync_to_vault(
             "scopes": ["overlay:read", "overlay:write"],
             "document_ids": [document_id],
         },
+        db=db,
     )
 
     return DocumentResponse(
@@ -1331,7 +1333,7 @@ async def sidebar_upload(
                     logger.warning(f"Overlay creation failed for {document_id}: {e}")
 
                 # Issue function token
-                issue_function_access_token(
+                await issue_function_access_token(
                     user.user_id,
                     context={
                         "provider": user.provider,
@@ -1339,6 +1341,7 @@ async def sidebar_upload(
                         "scopes": ["overlay:read", "overlay:write"],
                         "document_ids": [document_id],
                     },
+                    db=db,
                 )
 
                 vault_id = document_id

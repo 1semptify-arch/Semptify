@@ -21,6 +21,7 @@ from app.models.models import (
     ContactInteraction,
     Document,
     FraudAnalysisResult,
+    FunctionAccessToken,
     JournalEntry,
     LinkedProvider,
     PressReleaseRecord,

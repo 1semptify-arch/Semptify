@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.core.cookie_auth import sign_user_id
 from app.core.database import get_session_factory
 from app.core.utc import utc_now
-from app.models.models import OAuthState, Session as SessionModel, StorageConfig
+from app.models.models import FunctionAccessToken, OAuthState, Session as SessionModel, StorageConfig
 
 storage_router = importlib.import_module("app.modules.storage.router")
 
@@ -357,3 +357,46 @@ async def test_function_token_issue_rejects_raw_victim_user_id(client, db_sessio
 
     assert response.status_code == 401
     assert "token" not in response.json()
+
+
+async def test_function_token_issue_verify_roundtrip_uses_durable_rows(client, db_session, monkeypatch):
+    user_id = "GUowner126"
+    await _seed_storage_session(db_session, user_id, access_token="owner-access-token")
+    monkeypatch.setattr(storage_router, "_vault_access_ready", AsyncMock(return_value=(True, "enabled")))
+
+    client.cookies.set("semptify_uid", sign_user_id(user_id))
+    issue_response = await client.post("/storage/function-token/issue")
+
+    assert issue_response.status_code == 200
+    issued = issue_response.json()
+    assert issued["success"] is True
+    assert issued["token"]
+
+    factory = get_session_factory()
+    async with factory() as second_connection:
+        result = await second_connection.execute(select(FunctionAccessToken))
+        token_row = result.scalar_one()
+    assert token_row.user_id == user_id
+    assert token_row.token_hash != issued["token"]
+    assert issued["token"] not in str(token_row.__dict__)
+    assert token_row.context["reason"] == "vault_functions"
+
+    verify_response = await client.get(
+        "/storage/function-token/verify",
+        headers={"X-Function-Token": issued["token"]},
+    )
+
+    assert verify_response.status_code == 200
+    verified = verify_response.json()
+    assert verified["valid"] is True
+    assert verified["user_id"] == user_id
+    assert verified["needs_reauth"] is False
+    assert verified["context"]["document_ids"] == ["*"]
+
+    logout_response = await client.post("/storage/logout")
+    assert logout_response.status_code == 200
+
+    async with factory() as third_connection:
+        result = await third_connection.execute(select(FunctionAccessToken))
+        revoked_row = result.scalar_one()
+    assert revoked_row.revoked_at is not None
