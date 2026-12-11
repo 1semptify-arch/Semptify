@@ -121,8 +121,8 @@ class EventType(str, Enum):
 NARRATION_MESSAGES: dict[EventType, str] = {
     EventType.DOCUMENT_UPLOAD_RECEIVED: "Got your document — starting the scan now.",
     EventType.OCR_PASS_STARTED: "Reading the text and finding key dates.",
-    EventType.OVERLAY_BUILD_STARTED: "Building your privacy overlay — this happens on your device. We never see the file itself.",
-    EventType.OVERLAY_BUILD_COMPLETED: "Done. Your document's organized and nothing left your device.",
+    EventType.OVERLAY_BUILD_STARTED: "Semptify reads your document through your storage connection and builds its overlay.",
+    EventType.OVERLAY_BUILD_COMPLETED: "Done — what Semptify learned is saved back to your vault.",
 }
 
 
