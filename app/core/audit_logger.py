@@ -5,9 +5,11 @@ Audit Logger - Document Access and Security Logging
 Tracks all document access, modifications, and security events.
 """
 
+import ipaddress
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -16,6 +18,131 @@ from typing import Any
 from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
+
+_SENSITIVE_DETAIL_KEYS = {
+    "ip",
+    "ipaddress",
+    "clienthost",
+    "remoteaddr",
+    "remoteaddress",
+    "xforwardedfor",
+    "forwardedfor",
+    "useragent",
+    "useragentstring",
+    "deviceinfo",
+    "devicefingerprint",
+    "filename",
+    "originalfilename",
+    "documentfilename",
+    "documentname",
+    "path",
+    "filepath",
+    "fullpath",
+    "storagepath",
+    "sourcepath",
+    "destinationpath",
+    "content",
+    "filecontent",
+    "documentcontent",
+    "extractedcontent",
+    "extracteddata",
+    "extractedtext",
+    "ocrtext",
+    "rawtext",
+    "documenttext",
+    "text",
+    "transcript",
+}
+_IP_CANDIDATE_RE = re.compile(r"(?<![0-9A-Fa-f:.])[0-9A-Fa-f:.]*(?:[.:][0-9A-Fa-f:.]*){2,}(?![0-9A-Fa-f:.])")
+_MAX_AUDIT_TEXT_LENGTH = 500
+
+
+def _normalized_detail_key(key: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+
+
+def _is_sensitive_detail_key(key: Any) -> bool:
+    return _normalized_detail_key(key) in _SENSITIVE_DETAIL_KEYS
+
+
+def _iter_strings(value: Any):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from _iter_strings(child)
+    elif isinstance(value, (list, tuple, set)):
+        for child in value:
+            yield from _iter_strings(child)
+
+
+def _collect_sensitive_strings(value: Any, sensitive_strings: set[str]):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if _is_sensitive_detail_key(key):
+                sensitive_strings.update(_iter_strings(child))
+            else:
+                _collect_sensitive_strings(child, sensitive_strings)
+    elif isinstance(value, (list, tuple, set)):
+        for child in value:
+            _collect_sensitive_strings(child, sensitive_strings)
+
+
+def _redact_ip_literals(text: str) -> str:
+    def replace_candidate(match: re.Match) -> str:
+        candidate = match.group(0)
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            return candidate
+        return "[withheld-ip]"
+
+    return _IP_CANDIDATE_RE.sub(replace_candidate, text)
+
+
+def _sanitize_audit_text(text: str | None, sensitive_strings: set[str] | None = None) -> str | None:
+    if text is None:
+        return None
+
+    sanitized = str(text)
+    terms = {
+        term
+        for term in (sensitive_strings or set())
+        if isinstance(term, str) and term and term.lower() not in {"unknown", "none", "null"}
+    }
+    for term in sorted(terms, key=len, reverse=True):
+        sanitized = sanitized.replace(term, "[withheld]")
+    sanitized = _redact_ip_literals(sanitized)
+    if len(sanitized) > _MAX_AUDIT_TEXT_LENGTH:
+        sanitized = f"{sanitized[:497]}..."
+    return sanitized
+
+
+def _sanitize_audit_value(value: Any, sensitive_strings: set[str]) -> Any:
+    if isinstance(value, dict):
+        sanitized = {}
+        for key, child in value.items():
+            if _is_sensitive_detail_key(key):
+                continue
+            sanitized[key] = _sanitize_audit_value(child, sensitive_strings)
+        return sanitized
+    if isinstance(value, (list, tuple, set)):
+        return [_sanitize_audit_value(child, sensitive_strings) for child in value]
+    if isinstance(value, str):
+        return _sanitize_audit_text(value, sensitive_strings)
+    return value
+
+
+def _sanitize_audit_details(
+    details: dict[str, Any] | None, sensitive_strings: set[str] | None = None
+) -> tuple[dict[str, Any], set[str]]:
+    if not isinstance(details, dict):
+        return {}, set()
+
+    collected_strings: set[str] = set(sensitive_strings or set())
+    _collect_sensitive_strings(details, collected_strings)
+    sanitized = _sanitize_audit_value(details, collected_strings)
+    return sanitized, collected_strings
 
 
 class AuditEventType(Enum):
@@ -62,6 +189,17 @@ class AuditEvent:
     success: bool
     error_message: str | None = None
 
+    def __post_init__(self):
+        """Remove never-collected data before the event can be stored or exported."""
+        sensitive_strings = {value for value in (self.ip_address, self.user_agent) if isinstance(value, str) and value}
+        sanitized_details, detail_sensitive_strings = _sanitize_audit_details(self.details, sensitive_strings)
+        sensitive_strings.update(detail_sensitive_strings)
+
+        self.ip_address = None
+        self.user_agent = None
+        self.details = sanitized_details
+        self.error_message = _sanitize_audit_text(self.error_message, sensitive_strings)
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for logging."""
         return {
@@ -69,8 +207,6 @@ class AuditEvent:
             "user_id": self.user_id,
             "timestamp": self.timestamp.isoformat(),
             "severity": self.severity.value,
-            "ip_address": self.ip_address,
-            "user_agent": self.user_agent,
             "resource_id": self.resource_id,
             "resource_type": self.resource_type,
             "action": self.action,
@@ -150,9 +286,9 @@ class AuditLogger:
             resource_id=document_id,
             resource_type="document",
             action="upload",
-            details={"filename": filename, "file_size": file_size, "file_type": file_type},
+            details={"file_size": file_size, "file_type": file_type},
             success=success,
-            error_message=error,
+            error_message=_sanitize_audit_text(error, {filename}),
         )
         self.log_event(event)
 
@@ -177,9 +313,9 @@ class AuditLogger:
             resource_id=document_id,
             resource_type="document",
             action="download",
-            details={"filename": filename},
+            details={},
             success=success,
-            error_message=error,
+            error_message=_sanitize_audit_text(error, {filename}),
         )
         self.log_event(event)
 
@@ -195,7 +331,7 @@ class AuditLogger:
             resource_id=document_id,
             resource_type="document",
             action="view",
-            details={"filename": filename},
+            details={},
             success=True,
         )
         self.log_event(event)
@@ -221,9 +357,9 @@ class AuditLogger:
             resource_id=document_id,
             resource_type="document",
             action="delete",
-            details={"filename": filename},
+            details={},
             success=success,
-            error_message=error,
+            error_message=_sanitize_audit_text(error, {filename}),
         )
         self.log_event(event)
 
@@ -231,6 +367,7 @@ class AuditLogger:
         self, user_id: str, filename: str, error_message: str, security_risk: str, ip_address: str, user_agent: str
     ):
         """Log file validation failure."""
+        sanitized_error = _sanitize_audit_text(error_message, {filename})
         event = AuditEvent(
             event_type=AuditEventType.FILE_VALIDATION_FAILURE,
             user_id=user_id,
@@ -241,9 +378,9 @@ class AuditLogger:
             resource_id=None,
             resource_type="file",
             action="validation_failed",
-            details={"filename": filename, "security_risk": security_risk, "validation_error": error_message},
+            details={"security_risk": security_risk, "validation_error": sanitized_error},
             success=False,
-            error_message=error_message,
+            error_message=sanitized_error,
         )
         self.log_event(event)
 
