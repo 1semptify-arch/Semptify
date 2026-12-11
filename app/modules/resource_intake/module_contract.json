@@ -25,7 +25,7 @@
     {
       "input_name": "candidate",
       "source": "typed",
-      "note": "Submitted by a human operator via the intake API or build tool; schema-validated."
+      "note": "Submitted by a human operator via the intake API or build tool; schema-validated with explicit ai_assisted provenance."
     },
     {
       "input_name": "approved_by",
@@ -38,12 +38,12 @@
       "note": "Defaults to data/composer_resources.json relative to the project root."
     }
   ],
-  "preview_state": "Operator/admin sees the staged candidate with fact-check status and approval state before releasing.",
-  "review_state": "Operator/admin sees the updated compiled pool with the new approved resource listed and a generated timestamp.",
+  "preview_state": "Operator/admin sees the staged candidate with fact-check status, approval state, and visible provenance label before releasing.",
+  "review_state": "Operator/admin sees the updated compiled pool with each approved resource's visible AI-assisted or human-authored label and a generated timestamp.",
   "output_type": "file",
   "output_how": "Pydantic validation followed by JSON dump to data/composer_resources.json.",
   "output_where": "data/composer_resources.json on disk; read by the Information Composer at runtime.",
-  "output_why": "Provides the Information Composer with a human-verified, non-AI-generated resource pool that satisfies the Part 3 sourcing contract.",
+  "output_why": "Provides the Information Composer with a human-verified resource pool whose AI-assisted and human-authored provenance is explicit and visibly labeled, satisfying the Part 3 sourcing contract.",
   "process_description": "Ingests a candidate resource, validates it against the sourcing contract, tracks fact-check and human-approval states, and writes approved resources to a compiled JSON pool.",
   "process_context": "Runs when an operator/admin submits a candidate resource for the Information Composer or when the build guardrail validates the compiled pool.",
   "narrative_events": [
@@ -60,7 +60,7 @@
     {
       "verb": "flagged",
       "object": "the candidate resource",
-      "context_clause": "because it was marked as AI-generated or failed fact-check"
+      "context_clause": "because its provenance was missing or inconsistent, or it failed fact-check"
     }
   ]
 }

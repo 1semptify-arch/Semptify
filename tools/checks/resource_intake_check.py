@@ -2,13 +2,15 @@
 
 Part 3 of SEMPTIFY_BUILD_CONTRACT.md requires every item in the compiled
 Composer resource pool to:
-  - have ai_generated: false
+  - carry ai_assisted as an explicit boolean provenance attestation
+  - carry a visible provenance_label matching ai_assisted exactly
   - have a non-empty approved_by value
   - be approved (approval_status == "Approved")
   - be fact-checked (fact_check_status == "Verified")
 
 This guardrail fails the build if any item in data/composer_resources.json
-violates those rules.
+violates those rules. It does not merely permit AI-assisted items: missing,
+legacy, or mismatched provenance fails in either direction.
 """
 
 from __future__ import annotations
@@ -47,8 +49,13 @@ def run(repo_root: Path) -> CheckResult:
             details="\n".join(result["violations"]),
         )
 
+    summary = (
+        f"{result['count']} resource(s) verified; "
+        f"provenance labeled ({result['ai_assisted_count']} AI-assisted, "
+        f"{result['human_authored_count']} human-authored); all are human-approved."
+    )
     return CheckResult(
         name="resource_intake_check",
         passed=True,
-        summary=f"{result['count']} resource(s) verified; all are human-approved and non-AI-generated.",
+        summary=summary,
     )

@@ -11,11 +11,12 @@ register_function_group(
         title="Resource Intake & Integrity Engine — validate the Composer resource pool",
         description=(
             "CANONICAL: Loads data/composer_resources.json and confirms every "
-            "released item is human-approved, fact-checked, and not AI-generated. "
-            "This is the build-time gate for the Part 3 resource sourcing contract."
+            "released item is human-approved, fact-checked, and carries truthful "
+            "ai_assisted provenance with a visible matching label. This is the "
+            "build-time gate for the Part 3 resource sourcing contract."
         ),
         inputs=("pool_path",),
-        outputs=("status", "count", "violations"),
+        outputs=("status", "count", "ai_assisted_count", "human_authored_count", "violations"),
         dependencies=("app.modules.resource_intake.engine",),
         deterministic=True,
     )

@@ -15,8 +15,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from app.core.utc import utc_now_iso
 from app.modules.resource_intake.schemas import (
+    RESOURCE_POOL_SCHEMA_VERSION,
     ApprovedResource,
     ResourceCandidate,
     ResourcePool,
@@ -76,13 +79,13 @@ class ResourceIntakeEngine:
 
     def ingest(self, candidate: ResourceCandidate) -> dict[str, Any]:
         """Stage a candidate resource for the intake pipeline."""
-        if candidate.ai_generated is not False:
-            raise ValueError(
-                f"Candidate {candidate.source!r} is marked ai_generated={candidate.ai_generated}; "
-                "no AI-generated material may enter the pool."
-            )
         self.candidates.append(candidate)
-        return {"status": "staged", "source": candidate.source}
+        return {
+            "status": "staged",
+            "source": candidate.source,
+            "ai_assisted": candidate.ai_assisted,
+            "provenance_label": candidate.provenance_label,
+        }
 
     def tag(self, source: str, purpose_tag: str, source_type: str) -> dict[str, Any]:
         """Update purpose and source_type tags on a staged candidate."""
@@ -135,10 +138,6 @@ class ResourceIntakeEngine:
                     )
                 if c.approval_status == "Rejected":
                     raise ValueError(f"Candidate {source!r} was rejected and cannot be approved.")
-                if c.ai_generated is not False:
-                    raise ValueError(
-                        f"Candidate {source!r} is marked as AI-generated; cannot approve."
-                    )
                 c.approval_status = "Approved"
                 c.approved_by = approved_by
                 return ApprovedResource(
@@ -148,7 +147,8 @@ class ResourceIntakeEngine:
                     fact_check_method=c.fact_check_method,
                     fact_check_date=c.fact_check_date,
                     purpose_tag=c.purpose_tag,
-                    ai_generated=False,
+                    ai_assisted=c.ai_assisted,
+                    provenance_label=c.provenance_label,
                     approval_status="Approved",
                     approved_by=approved_by,
                     released_at=utc_now_iso(),
@@ -173,6 +173,7 @@ class ResourceIntakeEngine:
         for item in approved:
             by_source[item.source] = item
 
+        pool.version = RESOURCE_POOL_SCHEMA_VERSION
         pool.items = list(by_source.values())
         pool.generated_at = utc_now_iso()
 
@@ -187,23 +188,52 @@ class ResourceIntakeEngine:
     def validate_pool(self, pool_path: Path | None = None) -> dict[str, Any]:
         """Validate the compiled pool without modifying it.
 
+        The serialized pool itself must carry explicit provenance: a boolean
+        `ai_assisted` attestation and the visible `provenance_label` matching
+        it. Missing, legacy, or mismatched provenance fails in either direction.
+
         Returns a dict with status 'pass' or 'fail' and a list of violations.
         """
-        pool = load_composer_resource_pool(pool_path or self.pool_path)
-        violations: list[str] = []
+        path = pool_path or self.pool_path
+        if not path.exists():
+            return {
+                "status": "fail",
+                "count": 0,
+                "ai_assisted_count": 0,
+                "human_authored_count": 0,
+                "violations": [f"resource pool file is missing: {path}"],
+            }
 
-        for i, item in enumerate(pool.items):
-            if item.ai_generated is not False:
-                violations.append(
-                    f"item[{i}] source={item.source!r}: ai_generated must be false"
-                )
-            if not item.approved_by or not item.approved_by.strip():
-                violations.append(
-                    f"item[{i}] source={item.source!r}: approved_by is required"
-                )
+        try:
+            pool = load_composer_resource_pool(path)
+        except ValidationError as exc:
+            violations = []
+            for error in exc.errors():
+                location = ".".join(str(part) for part in error.get("loc", ())) or "root"
+                violations.append(f"{location}: {error.get('msg', 'invalid value')}")
+            return {
+                "status": "fail",
+                "count": 0,
+                "ai_assisted_count": 0,
+                "human_authored_count": 0,
+                "violations": violations,
+            }
+        except ValueError as exc:
+            return {
+                "status": "fail",
+                "count": 0,
+                "ai_assisted_count": 0,
+                "human_authored_count": 0,
+                "violations": [str(exc)],
+            }
+
+        ai_assisted_count = sum(1 for item in pool.items if item.ai_assisted)
+        human_authored_count = len(pool.items) - ai_assisted_count
 
         return {
-            "status": "pass" if not violations else "fail",
+            "status": "pass",
             "count": len(pool.items),
-            "violations": violations,
+            "ai_assisted_count": ai_assisted_count,
+            "human_authored_count": human_authored_count,
+            "violations": [],
         }

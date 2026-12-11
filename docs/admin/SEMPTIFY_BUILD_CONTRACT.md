@@ -102,21 +102,23 @@ This is a **separate contract** from Part 1 — it governs *content*, not code. 
 | `fact_check_method` | How it was verified, and by whom | Yes |
 | `fact_check_date` | Date last verified | Yes |
 | `purpose_tag` | Which need it serves: strength / unity / confidence / reassurance / answers-unasked-question | Yes |
-| `ai_generated` | Must be `false` — no AI-generated content permitted in this pool. This is a human attestation tied to `approved_by`; automated detection tooling may flag candidates for review but is not itself the gate | Yes (hard gate) |
+| `ai_assisted` | Boolean provenance attestation: `true` when AI tools helped draft or shape the item; `false` only when the item is human-authored source material. This is a human attestation tied to `approved_by`; automated detection tooling may flag candidates for review but is not itself the gate | Yes (hard gate) |
+| `provenance_label` | Visible label serialized with the item and shown wherever the pool surfaces: exactly `AI-assisted content` when `ai_assisted` is true, exactly `Human-authored content` when false | Yes |
 | `approval_status` | Pending / Approved / Rejected | Yes |
 | `approved_by` | Human approver of record | Yes, once approved |
 
 **Approver of record [AMENDED]:** `approved_by` defaults to **Brad (Director)**. Another named human may be designated only by Brad's explicit written delegation recorded alongside this contract — agents must not improvise an approver.
 
 **Hard rules:**
-- No AI-generated material enters the resource pool — sourced human material only.
+- AI-assisted material may enter the resource pool only after human fact-check and approval; AI provenance must never be hidden or blurred.
+- Human-authored material must carry `ai_assisted: false`; AI-drafted or AI-shaped material must carry `ai_assisted: true`. Mislabeling in either direction fails this contract.
 - Statistical reports require the original report, not a secondhand summary, wherever possible.
 - Nothing is released to the Composer until `fact_check_status = Verified` and `approval_status = Approved`.
-- Applies the same information-integrity rules already locked for Semptify: show sources, label opinion vs. fact, disclose AI-generated content elsewhere in the product, no vendor endorsement, ongoing (not one-time) re-checks.
+- Applies the same information-integrity rules already locked for Semptify: show sources, label opinion vs. fact, disclose AI-assisted or AI-generated content wherever it appears in the product, no vendor endorsement, ongoing (not one-time) re-checks.
 
 **Suggested designation:** This intake process is its own subsystem — a **Resource Intake & Integrity Engine** — separate from general module builds. Its only job: ingest candidate material → tag it → fact-check it → route for human approval → release into the Information Composer's resource files. It does not do any Composer rendering work itself.
 
-**Guardrail rule:** A lint/build check blocks any resource item from reaching the compiled output the Composer reads unless `ai_generated: false` and `approved_by` are both populated with a named human. This is the enforcement mechanism for the hard gate above — attestation is required, not optional, and unattested items fail the build rather than silently passing through. **Enforcement home [AMENDED]:** this check lives in `tools/guardrail_engine.py` (the existing repo guardrail runner), not a new parallel linter — a guardrail that isn't wired into the standing engine does not exist.
+**Guardrail rule:** A lint/build check blocks any resource item from reaching the compiled output the Composer reads unless `ai_assisted` is explicitly present as a boolean attesting real provenance (AI-drafted or AI-shaped `true`, human-authored `false`), `provenance_label` exactly matches that boolean, and `approved_by` is populated with a named human. This is the enforcement mechanism for the hard gate above — attestation is required, not optional, and missing, legacy, or mismatched provenance fails the build in either direction rather than merely permitting AI-assisted items. **Enforcement home [AMENDED]:** this check lives in `tools/guardrail_engine.py` (the existing repo guardrail runner), not a new parallel linter — a guardrail that isn't wired into the standing engine does not exist.
 
 ---
 
@@ -150,7 +152,7 @@ This is a separate, parallel contract to Part 3 — same rigor, different enforc
 - No per-item human sign-off is required — volume makes that impractical and it isn't where the risk lives. Instead:
   - A **periodic sampling audit** spot-checks a percentage of `Resolved` facts against their live `source_url`. **Cadence is mandatory, not advisory [AMENDED]:** the audit is carried as a standing entry in `MAINTENANCE_TASKLIST.md` (master repo) and executed as part of the scheduled documentation-reconciliation pass — "scheduled somewhere" means written into the standing task list, not just asserted here.
   - Any statute later amended, repealed, or superseded must be caught by this sampling and flagged for re-verification. Staleness is a real, ongoing risk here — law changes; a resolved citation today is not resolved forever.
-- `ai_generated: false` is still a hard gate, same as Part 3, but means something more specific here: a `context_fact` is a resolved *reference* to an actual citation, never a model-authored summary, paraphrase, or interpretation of what a law means. **The moment anyone adds summarization or plain-language paraphrase of a statute's meaning, that content graduates into Part 3 / RIIE territory** and requires full editorial review — it is no longer a structured fact and this lighter contract no longer applies to it.
+- `ai_generated: false` remains a hard gate for structured facts even though Part 3 editorial resources now use `ai_assisted` provenance; here it means something more specific: a `context_fact` is a resolved *reference* to an actual citation, never a model-authored summary, paraphrase, or interpretation of what a law means. **The moment anyone adds summarization or plain-language paraphrase of a statute's meaning, that content graduates into Part 3 / RIIE territory** and requires full editorial review — it is no longer a structured fact and this lighter contract no longer applies to it.
 - **Guardrail:** a build/lint check blocks release of any `context_fact` lacking `resolution_status: Resolved` + a populated `source_url`, mirroring the Part 3 guardrail pattern exactly — unattested/unresolved items fail the build rather than silently passing through. **Enforcement home [AMENDED]:** `tools/guardrail_engine.py`, same as Part 3.
 
 ### Designation
@@ -177,4 +179,4 @@ Run this after Parts 1–3 are locked, and before starting the first UI/UX assem
 
 ---
 
-*Approved 2026-09-11. Parts 1–3 are the standing build requirement for all future Semptify module and resource work — not optional, not revisited case-by-case. Amendment history: six review fixes applied at landing (FunctionGroupContract relationship, narrator phasing, guardrail enforcement home, layer-terminology note, mandatory audit trigger, approver of record).*
+*Approved 2026-09-11. Parts 1–3 are the standing build requirement for all future Semptify module and resource work — not optional, not revisited case-by-case. Amendment history: six review fixes applied at landing (FunctionGroupContract relationship, narrator phasing, guardrail enforcement home, layer-terminology note, mandatory audit trigger, approver of record); Part 3 amended 2026-12-10 by Brad's option-B decision to permit AI-assisted resources only with explicit truthful `ai_assisted` provenance, mandatory human approval, and visible provenance labels.*
