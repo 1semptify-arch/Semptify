@@ -27,6 +27,14 @@ beyond the minimum set with no stated justification tied to the goal;
 additions where a subtraction would serve; the more-parts option chosen
 when an equal fewer-parts option existed. Unjustified parts are
 findings, not taste calls.
+12. Auth/storage cookie issuance (see `AGENTS.md` → "Standing Security
+Rule — Cookie Issuance Requires Fresh Cryptographic Proof"): every
+`set_auth_cookie()` call or direct auth `Set-Cookie` must trace to fresh
+cryptographic proof — OAuth callback or valid capability ticket.
+Server-side state is never proof. Flag any endpoint that can mint an auth
+cookie from a bare `user_id`, session row, server-held token, vault
+record, or prior login as a critical security vulnerability; rejection
+paths must emit no auth cookie.
 
 Make sure to:
 
