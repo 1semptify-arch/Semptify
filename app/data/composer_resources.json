@@ -1,6 +1,6 @@
 {
-  "version": "1",
-  "generated_at": "2026-09-10T14:21:38Z",
+  "version": "2",
+  "generated_at": "2026-12-11T02:45:12Z",
   "items": [
     {
       "source": "https://revisor.mn.gov/statutes/cite/504B.001",
@@ -9,7 +9,8 @@
       "fact_check_method": "Human review of the Minnesota Revisor original statute text by the editorial board",
       "fact_check_date": "2026-09-10",
       "purpose_tag": "strength",
-      "ai_generated": false,
+      "ai_assisted": false,
+      "provenance_label": "Human-authored content",
       "approval_status": "Approved",
       "approved_by": "Brad",
       "released_at": "2026-09-10T14:21:38Z"

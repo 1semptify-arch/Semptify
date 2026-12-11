@@ -7,7 +7,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+
+RESOURCE_POOL_SCHEMA_VERSION = "2"
+AI_ASSISTED_LABEL = "AI-assisted content"
+HUMAN_AUTHORED_LABEL = "Human-authored content"
 
 PURPOSE_TAGS = frozenset(
     {
@@ -35,8 +39,15 @@ FACT_CHECK_STATUSES = frozenset({"Pending", "Verified", "Rejected"})
 APPROVAL_STATUSES = frozenset({"Pending", "Approved", "Rejected"})
 
 
+def provenance_label_for(ai_assisted: bool) -> str:
+    """Return the canonical visible label for a resource's real provenance."""
+    return AI_ASSISTED_LABEL if ai_assisted else HUMAN_AUTHORED_LABEL
+
+
 class ResourceCandidate(BaseModel):
     """A candidate resource item awaiting fact-check and human approval."""
+
+    model_config = ConfigDict(extra="forbid")
 
     source: str = Field(..., min_length=1)
     source_type: str = Field(..., min_length=1)
@@ -44,15 +55,37 @@ class ResourceCandidate(BaseModel):
     fact_check_method: str = Field(..., min_length=1)
     fact_check_date: str = Field(..., min_length=1)
     purpose_tag: str = Field(..., min_length=1)
-    ai_generated: bool = Field(
+    ai_assisted: StrictBool = Field(
         ...,
-        description="Hard gate — must be false for any item entering the pool.",
+        description=(
+            "Required human attestation of real provenance: true when AI tools "
+            "helped draft or shape the resource; false only when human-authored."
+        ),
+    )
+    provenance_label: str | None = Field(
+        default=None,
+        description=(
+            "Visible provenance label serialized with pool items. Auto-filled "
+            "from ai_assisted; if supplied, it must match ai_assisted."
+        ),
     )
     approval_status: str = Field(..., min_length=1)
     approved_by: str | None = Field(
         default=None,
         description="Human approver of record. Required for Approved status.",
     )
+
+    @model_validator(mode="after")
+    def _provenance_label_matches_ai_assisted(self) -> ResourceCandidate:
+        expected = provenance_label_for(self.ai_assisted)
+        if self.provenance_label is None:
+            self.provenance_label = expected
+        elif self.provenance_label != expected:
+            raise ValueError(
+                f"provenance_label {self.provenance_label!r} does not match "
+                f"ai_assisted={self.ai_assisted}; expected {expected!r}"
+            )
+        return self
 
     @field_validator("source_type")
     @classmethod
@@ -97,6 +130,11 @@ class ApprovedResource(ResourceCandidate):
     approved_by: str = Field(..., min_length=1)
     fact_check_status: Literal["Verified"] = "Verified"
     approval_status: Literal["Approved"] = "Approved"
+    provenance_label: str = Field(
+        ...,
+        min_length=1,
+        description="Visible provenance label required in the compiled pool.",
+    )
     released_at: str | None = None
 
     def model_post_init(self, __context: object) -> None:
@@ -113,7 +151,7 @@ class ResourcePool(BaseModel):
     blocks the build if any item in `items` fails the hard gates.
     """
 
-    version: str = "1"
+    version: str = RESOURCE_POOL_SCHEMA_VERSION
     generated_at: str | None = None
     items: list[ApprovedResource] = Field(default_factory=list)
 
@@ -121,8 +159,10 @@ class ResourcePool(BaseModel):
     @classmethod
     def _items_are_approved(cls, v: list[ApprovedResource]) -> list[ApprovedResource]:
         for item in v:
-            if item.ai_generated is not False:
-                raise ValueError(f"Item from {item.source!r}: ai_generated must be false")
+            if item.provenance_label != provenance_label_for(item.ai_assisted):
+                raise ValueError(
+                    f"Item from {item.source!r}: provenance_label must match ai_assisted"
+                )
             if not item.approved_by or not item.approved_by.strip():
                 raise ValueError(f"Item from {item.source!r}: approved_by is required")
         return v
