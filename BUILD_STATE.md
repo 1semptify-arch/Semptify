@@ -1,3 +1,37 @@
+## Session — 2026-12-11 — vault.db optimistic mutation versioning and conflict detection (crew-backend, task task-07f8a51c)
+
+### Guardrail Engine Run — 2026-12-11T21:09:14+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** vault.db remote mutations were last-write-wins and deleted the remote file before upload. With vault.db becoming the document-index hot store, a stale writer could silently destroy a newer committed write, and the delete window could leave the tenant with no remote DB at all.
+
+**Changed:**
+- `app/sdk/vault/db.py` now versions every committed `mutate_remote()` write through `vault_meta.mutation_version` in the same SQLite transaction as the caller's work; new vaults start at version 0 and migration re-uploads advance the generation too.
+- Remote replacement is optimistic: before upload the current remote SHA-256 must match the bytes originally downloaded, and after upload a successful verification read must match the candidate bytes. Mismatches raise exported `VaultDbConflictError` instead of reporting a stale overwrite as success.
+- First-time creation and schema migration in `ensure_remote()` use the same race detection. Identical concurrent creation is treated as already satisfied; different bytes conflict.
+- The delete-before-upload path is removed. Provider uploads overwrite vault.db in place, eliminating the no-remote-DB window.
+- Ambiguous upload/verification transport failures are handled honestly: acknowledged writes whose verification read fails remain committed, and an upload call that raises after the candidate bytes landed is recognized as committed rather than inviting a duplicate retry.
+- `.devin/rules/07-vault-sdk.md` documents batching cost (three downloads + one upload), retry-only-if-idempotent guidance, the overwrite invariant, and the remaining non-atomic cross-instance race.
+- `tests/test_vault_db.py` adds contention simulators and regression coverage for version increments, rollback, creation races, migration races, pre-upload staleness, overwrite-during-upload, concurrent writers, verification-read failure, ambiguous upload failure, and zero deletes.
+
+**Lock impact:** vault.db file contents now include internal `vault_meta.mutation_version`; `mutate_remote()`/`ensure_remote()` may raise the newly exported `VaultDbConflictError`. No route, server DB schema, port, env var, or FunctionGroupContract movement. No in-flight dependent task is invalidated; the deferred vault-index migration must preserve the retry-only-if-idempotent rule when it resumes.
+
+**Verified:** `py_compile` clean on the changed Python files; targeted Ruff clean with only the pre-existing `_apply_pending_migrations` S608 excluded (logged as `intake-e3d05893`, not fixed as out of scope); `pytest tests/test_vault_db.py -q --no-cov` 22/22; downstream caller regression `pytest --noconftest tests/test_intake_ocr.py -q --no-cov` 17/17; `CI=true tools/guardrail_engine.py` all 10 checks passed. Runtime evidence against real `LocalDiskProvider` in `E:/Temp/semptify-vaultdb-task07f8a51c-20261211-final2`: fresh ensure returned `created`, a mutation persisted marker `ok` at `mutation_version=1`, and two gated concurrent mutations produced exactly one success plus one `VaultDbConflictError` with final version 1.
+
+**Pending:** this is detection, not atomic compare-and-swap. Because `StorageProvider` exposes no etag/revision or conditional write (`intake-0da83031`), an overlapping writer that commits only after another writer's post-upload verification can still overwrite it; closing that remainder requires provider-native conditional writes, not a server-side manifest. Importing `app.sdk.vault` still executes the broader SDK package import chain (`intake-7999a050`).
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00

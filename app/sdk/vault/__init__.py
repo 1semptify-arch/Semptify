@@ -23,6 +23,7 @@ __version__ = "1.0.0"
 from app.sdk.vault.client import VaultClient, VaultResult
 from app.sdk.vault.configs import ensure_configs_remote
 from app.sdk.vault.db import (
+    VaultDbConflictError,
     VaultDbError,
     checkpoint_and_close,
     ensure_remote,
@@ -69,6 +70,7 @@ __all__ = [
     "encrypt_token",
     "decrypt_token",
     "VaultDbError",
+    "VaultDbConflictError",
     "open_local",
     "checkpoint_and_close",
     "ensure_remote",
