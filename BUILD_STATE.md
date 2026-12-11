@@ -88,6 +88,21 @@ provider OAuth handshake was touched.
 Render deploys remain manual after merge.
 ## Session — 2026-12-10 — local asyncpg/greenlet App Control boot blocker fixed (swe-2, task local-asyncpg-greenlet-boot-blocker)
 
+### Guardrail Engine Run — 2026-12-11T01:40:16+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; all are human-approved and non-AI-generated.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
 **Context:** CP-006 item 6. Windows Smart App Control/WDAC is still On with user-mode
 code integrity enforced. Forensics from 2026-12-08 showed Code Integrity blocking
 newly installed unsigned `.pyd` files. `asyncpg` surfaced as
@@ -120,6 +135,7 @@ IronBee HTTP verification returned `/health` 200 and `/debug/alembic` 200 with
 `step=checked` plus an alembic version, proving a live SQLAlchemy/greenlet DB query.
 A separate full `app.main` import ended with `asyncpg_loaded_at_import=False`; Windows
 Code Integrity produced no greenlet/asyncpg/Semptify events during the final boot window.
+The guardrail engine passed all 11 checks.
 
 **Caveat:** exact pins prevent dependency resolution from floating to new unsigned native
 artifacts, but they cannot override Windows Smart App Control policy. If SAC blocks even
