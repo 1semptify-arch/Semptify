@@ -82,6 +82,45 @@ until Brad explicitly says OK for that specific change.
 
 ---
 
+## Standing Security Rule — Cookie Issuance Requires Fresh Cryptographic Proof
+
+**No endpoint may issue `semptify_uid` or any other authentication cookie unless the
+requester has just presented fresh cryptographic proof. Server-side state is never proof.**
+
+Acceptable proof is limited to:
+
+1. **OAuth callback proof** — the current OAuth authorization flow has just completed
+   successfully and the callback request itself is being answered; or
+2. **Capability-ticket proof** — a valid, unexpired signed ticket that was minted only
+   after a bearer capability (the current `Rehome.html` capability) was verified moments
+   earlier.
+
+The following are **not proof**, even when several are true at once: knowledge of a
+`user_id`; a row in `sessions`; a valid or refreshable OAuth token already held by the
+server; a vault or recovery record existing; prior successful login; device registration;
+or any other state the server can check without the requester demonstrating control in
+this request flow.
+
+Implementation and review rules:
+
+- Cookie writes must go through `app.core.cookie_auth.set_auth_cookie()`. Never write
+  `semptify_uid` directly with `response.set_cookie()`.
+- The only cookie-issuing auth paths may be the OAuth callback and a deliberately
+  confirmed capability-ticket path. Any other endpoint that can emit an auth cookie is a
+  critical security defect.
+- Missing, expired, malformed, or mismatched proof must fail closed with **no
+  `Set-Cookie`**.
+- Every new or changed auth/storage endpoint must include regression coverage proving
+  that unproven requests receive no auth cookie and that only the approved proof path can
+  issue one.
+- In auth/storage reviews, trace every call to `set_auth_cookie()` and every auth
+  `Set-Cookie` header back to fresh cryptographic proof. Treat server-state-only issuance
+  as a critical finding, not a design tradeoff.
+- If a future mechanism needs a different proof artifact, amend this rule explicitly in
+  the same reviewed change. Never treat a new server-side check as proof by analogy.
+
+---
+
 ## �🚫 Known Failure Registry — NEVER Repeat These
 
 These failures have each cost multiple sessions to fix. Read them. Do not cause them again.
