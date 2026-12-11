@@ -18,13 +18,19 @@ The important proofs are ordering and authority:
 from __future__ import annotations
 
 import json
-import os
 import time
 from datetime import UTC, datetime
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-from vault_keys import AUTH, ROOT, SYSTEM, SessionToken, VaultKeySystem
+from vault_keys import (
+    AUTH,
+    ROOT,
+    SYSTEM,
+    SessionToken,
+    VaultBlobFormatError,
+    VaultKeySystem,
+    seal_blob,
+    unseal_blob,
+)
 
 HEADER_FILE = "vault.json"
 CONFIG_FILE = "vault.config"
@@ -72,15 +78,15 @@ def initial_header() -> dict:
 
 
 def encrypt_config(config: dict, key4: bytes) -> bytes:
-    nonce = os.urandom(12)
-    return nonce + AESGCM(key4).encrypt(nonce, canonical_json(config), CONFIG_AAD)
+    return seal_blob(key4, canonical_json(config), CONFIG_AAD)
 
 
 def decrypt_config(blob: bytes, key4: bytes) -> dict:
-    nonce, ct = blob[:12], blob[12:]
     try:
-        raw = AESGCM(key4).decrypt(nonce, ct, CONFIG_AAD)
+        raw = unseal_blob(key4, blob, CONFIG_AAD)
         data = json.loads(raw.decode("utf-8"))
+    except VaultBlobFormatError as exc:
+        raise VaultConfigError(f"unsupported vault.config sealed format: {exc}") from exc
     except Exception as exc:
         raise VaultConfigError("vault.config authentication/parse failed — corruption or tampering") from exc
     if not isinstance(data, dict):

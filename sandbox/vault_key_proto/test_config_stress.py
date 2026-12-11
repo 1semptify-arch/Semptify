@@ -23,7 +23,7 @@ from vault_config import (  # noqa: E402
     VaultConfigError,
     VaultConfigSystem,
 )
-from vault_keys import ROOT, VaultKeySystem, VaultLockedError  # noqa: E402
+from vault_keys import ROOT, SEALED_BLOB_FORMAT_VERSION, VaultKeySystem, VaultLockedError  # noqa: E402
 
 results = []
 
@@ -79,6 +79,11 @@ blob = p.all_content_bytes()
 check(
     "vault.config plaintext never appears anywhere at rest",
     b"BRAD-CONFIG-PLAINTEXT-CANARY" not in blob and b"letters" not in p.raw_bytes(CONFIG_FOLDER, CONFIG_FILE),
+)
+config_wire = p.raw_bytes(CONFIG_FOLDER, CONFIG_FILE)
+check(
+    "vault.config uses the sealed-blob format version byte at byte 0",
+    config_wire[0] == SEALED_BLOB_FORMAT_VERSION and len(config_wire) >= 1 + 12 + 16,
 )
 
 # --- 4. Lazy module activation round-trips across lock/unlock -----------------
@@ -142,6 +147,27 @@ try:
 except VaultConfigError:
     bad_header_fails = True
 check("unsupported format_version fails closed", bad_header_fails)
+
+p8b, keys8b, cfg8b = fresh()
+cfg8b.birth()
+p8b.corrupt_file(CONFIG_FOLDER, CONFIG_FILE, byte_index=0)
+config_before_fmt = p8b.raw_bytes(CONFIG_FOLDER, CONFIG_FILE)
+fmt_unlock_closed = False
+try:
+    cfg8b.unlock()
+except VaultConfigError:
+    fmt_unlock_closed = True
+fmt_birth_closed = False
+try:
+    cfg8b.birth()
+except VaultConfigError:
+    fmt_birth_closed = True
+check(
+    "unsupported vault.config blob version fails closed and is never reset",
+    fmt_unlock_closed
+    and fmt_birth_closed
+    and p8b.raw_bytes(CONFIG_FOLDER, CONFIG_FILE) == config_before_fmt,
+)
 
 # --- 9. Bit-flip in encrypted config is detected, not silently reset ------------
 p9, keys9, cfg9 = fresh()

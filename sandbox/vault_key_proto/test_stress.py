@@ -17,17 +17,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 from mock_provider import MockProvider  # noqa: E402
 from vault_keys import (  # noqa: E402
     AUTH,
     PIECE3_FILE,
+    SEALED_BLOB_FORMAT_VERSION,
     SEALED_KEY4_FILE,
+    TOKEN_BACKUP_FILE,
     VAULT,
     SessionToken,
+    VaultBlobFormatError,
     VaultKeySystem,
     VaultLockedError,
     VaultStateError,
     derive_unwrap_key,
+    unseal_blob,
 )
 
 results = []
@@ -54,6 +59,30 @@ s = v.unlock()
 v.write_content(s, VAULT, "lease.pdf", b"LEASE-CONTENT-SECRET")
 back = v.read_content(s, VAULT, "lease.pdf")
 check("happy path: write/read byte-identical", back == b"LEASE-CONTENT-SECRET")
+check(
+    "format version byte is byte 0 of master key, token backup, and content blobs",
+    p.raw_bytes(AUTH, SEALED_KEY4_FILE)[0] == SEALED_BLOB_FORMAT_VERSION
+    and p.raw_bytes(AUTH, TOKEN_BACKUP_FILE)[0] == SEALED_BLOB_FORMAT_VERSION
+    and p.raw_bytes(VAULT, "lease.pdf")[0] == SEALED_BLOB_FORMAT_VERSION,
+)
+piece3 = v.piece3_plaintext()
+master_wire = p.raw_bytes(AUTH, SEALED_KEY4_FILE)
+token_wire = p.raw_bytes(AUTH, TOKEN_BACKUP_FILE)
+content_wire = p.raw_bytes(VAULT, "lease.pdf")
+wire_unwrap = derive_unwrap_key(SECRET, SALT, piece3, USER)
+wire_key4 = AESGCM(wire_unwrap).decrypt(
+    master_wire[1:13], master_wire[13:], master_wire[:1] + USER.encode()
+)
+wire_content = AESGCM(wire_key4).decrypt(
+    content_wire[1:13], content_wire[13:], content_wire[:1] + f"{VAULT}/lease.pdf".encode()
+)
+check(
+    "wire layout is version byte + 12-byte nonce + ciphertext/tag",
+    wire_content == b"LEASE-CONTENT-SECRET"
+    and len(master_wire) == 1 + 12 + 32 + 16
+    and len(token_wire) == 1 + 12 + 16 + 16
+    and len(content_wire) == 1 + 12 + len(b"LEASE-CONTENT-SECRET") + 16,
+)
 
 # --- 2. No plaintext at rest: content nor key4 plaintext anywhere in vault ---
 blob = p.all_content_bytes()
@@ -78,14 +107,12 @@ except VaultLockedError:
     check("write after lock() refused", True)
 
 # --- 4. Wrong derivation order: permuted pieces must NOT unseal --------------
-piece3 = v.piece3_plaintext()
 wrong = None
 try:
     # swap piece1 and piece3 positions — wrong order
     k = derive_unwrap_key(piece3, SALT, SECRET, USER)
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     sealed = p.raw_bytes(AUTH, SEALED_KEY4_FILE)
-    AESGCM(k).decrypt(sealed[:12], sealed[12:], USER.encode())
+    unseal_blob(k, sealed, USER.encode())
     wrong = "unsealed(!)"
 except Exception:
     wrong = "failed-as-required"
@@ -109,8 +136,7 @@ attacker_can_read_plaintext = b"LEASE" in compromised_blob  # nothing plaintext 
 try:
     k = derive_unwrap_key(b"attacker-guess", SALT, piece3, USER)
     sealed = p2.raw_bytes(AUTH, SEALED_KEY4_FILE)
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    AESGCM(k).decrypt(sealed[:12], sealed[12:], USER.encode())
+    unseal_blob(k, sealed, USER.encode())
     provider_only = "unsealed(!)"
 except Exception:
     provider_only = "failed-as-required"
@@ -122,7 +148,7 @@ check("attacker with full cloud compromise but no server secret: cannot unseal",
 try:
     k = derive_unwrap_key(SECRET, SALT, b"\x00" * 32, USER)
     sealed = p2.raw_bytes(AUTH, SEALED_KEY4_FILE)
-    AESGCM(k).decrypt(sealed[:12], sealed[12:], USER.encode())
+    unseal_blob(k, sealed, USER.encode())
     server_only = "unsealed(!)"
 except Exception:
     server_only = "failed-as-required"
@@ -138,6 +164,27 @@ try:
     check("bit-flipped sealed key4 detected at unlock (not silent)", False)
 except VaultLockedError:
     check("bit-flipped sealed key4 detected at unlock (not silent)", True)
+
+pfmt, vfmt = fresh_system()
+vfmt.birth()
+pfmt.corrupt_file(AUTH, SEALED_KEY4_FILE, byte_index=0)
+fmt_before = pfmt.raw_bytes(AUTH, SEALED_KEY4_FILE)
+fmt_unlock_closed = False
+try:
+    vfmt.unlock()
+except VaultBlobFormatError:
+    fmt_unlock_closed = True
+fmt_birth_closed = False
+try:
+    vfmt.birth()
+except VaultBlobFormatError:
+    fmt_birth_closed = True
+check(
+    "unsupported sealed-blob format version fails closed and is never resealed",
+    fmt_unlock_closed
+    and fmt_birth_closed
+    and pfmt.raw_bytes(AUTH, SEALED_KEY4_FILE) == fmt_before,
+)
 
 # --- 9. Bit-flip tampering on content: detected at read ----------------------
 p4, v4 = fresh_system()
@@ -338,8 +385,7 @@ try:
     k = derive_unwrap_key(SECRET, b"bob-salt-0123456789012345678901",
                           alice.piece3_plaintext(), "bob")
     sealedA = pA.raw_bytes(AUTH, SEALED_KEY4_FILE)
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    AESGCM(k).decrypt(sealedA[:12], sealedA[12:], b"bob")
+    unseal_blob(k, sealedA, b"bob")
     cross = "unsealed(!)"
 except Exception:
     cross = "failed-as-required"

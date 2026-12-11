@@ -15,6 +15,8 @@ Derivation order is FIXED and part of the security (correct order or nothing):
 
 Sealed key4  = AES-256-GCM(unwrap_key)[key4],  aad = user_id
 Content files = AES-256-GCM(key4)[content],    aad = vault path
+Every sealed blob is byte0=format version, bytes1-12=nonce, then
+ciphertext+tag; the version byte is authenticated as part of the AAD.
 
 Session token = minted at unlock: signed payload {id, user, expiry, scope},
 HMAC-signed with the server secret. Modules present the token; the server
@@ -50,6 +52,12 @@ TOKEN_BACKUP_FILE = "token.enc"
 
 SESSION_TTL_SECONDS = 3600
 
+SEALED_BLOB_FORMAT_VERSION = 1
+SEALED_BLOB_VERSION_BYTE = bytes([SEALED_BLOB_FORMAT_VERSION])
+SEALED_BLOB_NONCE_LEN = 12
+SEALED_BLOB_TAG_LEN = 16
+SEALED_BLOB_MIN_LEN = 1 + SEALED_BLOB_NONCE_LEN + SEALED_BLOB_TAG_LEN
+
 
 class VaultError(Exception):
     """Base for all vault-key failures — never silent, always explicit."""
@@ -61,6 +69,10 @@ class VaultLockedError(VaultError):
 
 class VaultStateError(VaultError):
     """Vault state inconsistent — partial birth, missing artifacts."""
+
+
+class VaultBlobFormatError(VaultError):
+    """Sealed blob uses an unsupported format version."""
 
 
 # ---------------------------------------------------------------------------
@@ -79,6 +91,31 @@ def derive_unwrap_key(piece1: bytes, piece2: bytes, piece3: bytes, user_id: str)
     return HKDF(
         algorithm=hashes.SHA256(), length=32, salt=piece2, info=info
     ).derive(piece3)
+
+
+def _versioned_aad(aad: bytes, version: int = SEALED_BLOB_FORMAT_VERSION) -> bytes:
+    return bytes([version]) + aad
+
+
+def seal_blob(key: bytes, plaintext: bytes, aad: bytes) -> bytes:
+    """Encrypt into byte0=version, bytes1-12=nonce, then ciphertext+tag."""
+    nonce = os.urandom(SEALED_BLOB_NONCE_LEN)
+    sealed = AESGCM(key).encrypt(nonce, plaintext, _versioned_aad(aad))
+    return SEALED_BLOB_VERSION_BYTE + nonce + sealed
+
+
+def unseal_blob(key: bytes, blob: bytes, aad: bytes) -> bytes:
+    """Decrypt a versioned sealed blob, failing closed on unsupported formats."""
+    if len(blob) < SEALED_BLOB_MIN_LEN:
+        raise VaultLockedError(
+            f"sealed blob truncated: expected at least {SEALED_BLOB_MIN_LEN} bytes, found {len(blob)}"
+        )
+    version = blob[0]
+    if version != SEALED_BLOB_FORMAT_VERSION:
+        raise VaultBlobFormatError(f"unsupported sealed blob format version: {version}")
+    nonce = blob[1 : 1 + SEALED_BLOB_NONCE_LEN]
+    ct = blob[1 + SEALED_BLOB_NONCE_LEN :]
+    return AESGCM(key).decrypt(nonce, ct, _versioned_aad(aad, version))
 
 
 # ---------------------------------------------------------------------------
@@ -198,8 +235,7 @@ class VaultKeySystem:
             if self.user_salt is None:
                 self.user_salt = os.urandom(32)
             unwrap = derive_unwrap_key(self.server_secret, self.user_salt, piece3, self.user_id)
-            nonce = os.urandom(12)
-            sealed = nonce + AESGCM(unwrap).encrypt(nonce, key4, self.user_id.encode())
+            sealed = seal_blob(unwrap, key4, self.user_id.encode())
             self.provider.upload_file(AUTH, SEALED_KEY4_FILE, sealed)
             key4 = None  # evaporate — never at rest in usable form
             del key4
@@ -210,8 +246,7 @@ class VaultKeySystem:
         if not self.provider.file_exists(AUTH, TOKEN_BACKUP_FILE):
             probe = os.urandom(16)
             key4 = self._unseal_key4()  # uses the pieces just written
-            nonce = os.urandom(12)
-            enc = nonce + AESGCM(key4).encrypt(nonce, probe, b"token-backup")
+            enc = seal_blob(key4, probe, b"token-backup")
             self.provider.upload_file(AUTH, TOKEN_BACKUP_FILE, enc)
             key4 = None
             del key4
@@ -238,10 +273,11 @@ class VaultKeySystem:
             sealed = self.provider.download_file(AUTH, SEALED_KEY4_FILE)
         except FileNotFoundError:
             raise VaultStateError("sealed master key missing — vault corrupted")
-        nonce, ct = sealed[:12], sealed[12:]
         unwrap = derive_unwrap_key(secret, self.user_salt, piece3, self.user_id)
         try:
-            return AESGCM(unwrap).decrypt(nonce, ct, self.user_id.encode())
+            return unseal_blob(unwrap, sealed, self.user_id.encode())
+        except VaultBlobFormatError:
+            raise
         except Exception:
             raise VaultLockedError(
                 "master key unseal failed — wrong pieces, wrong order, or tampering detected"
@@ -280,18 +316,18 @@ class VaultKeySystem:
         self._check_session(session)
         if not self.provider.folder_exists(folder):
             self.provider.create_folder(folder)
-        nonce = os.urandom(12)
         aad = f"{folder}/{name}".encode()
-        ct = nonce + AESGCM(self._key4).encrypt(nonce, plaintext, aad)
-        self.provider.upload_file(folder, name, ct)
+        sealed = seal_blob(self._key4, plaintext, aad)
+        self.provider.upload_file(folder, name, sealed)
 
     def read_content(self, session: SessionToken, folder: str, name: str) -> bytes:
         self._check_session(session)
         blob = self.provider.download_file(folder, name)
-        nonce, ct = blob[:12], blob[12:]
         aad = f"{folder}/{name}".encode()
         try:
-            return AESGCM(self._key4).decrypt(nonce, ct, aad)
+            return unseal_blob(self._key4, blob, aad)
+        except VaultBlobFormatError:
+            raise
         except Exception:
             raise VaultLockedError(
                 f"content authentication failed for {folder}/{name} — "
