@@ -1,3 +1,52 @@
+## Session — 2026-12-11 — storage cookie authentication contract hardened (crew-backend, task-94aa7006)
+
+**Context:** Follow-up to PR #377's DB-backed storage sessions. Intake found that
+storage endpoints trusted client-supplied `semptify_uid` values without verifying
+the HMAC, so a raw victim user id could make `/storage/status` return that victim's
+provider access token. A folded intake also found `/storage/session/status` importing
+a nonexistent `verify_session_token`, making its cookie check unusable. Scope was the
+storage router's cookie-authentication contract, not the separate security-module
+`semptify_session` system.
+
+**Done:**
+- `app/modules/storage/router.py` now has one canonical `_verified_cookie_user_id()`
+  gate: verify the signed `semptify_uid` HMAC first, strip to the raw user id, then
+  validate provider/role/unique-part structure before any use.
+- Applied that gate before every storage-router cookie use that reads, refreshes,
+  deletes, or mints token/session/integrity state, including `/status`, `/session`,
+  provider status surfaces, reconnect preparation, function-token issue/verify,
+  logout, rehome regeneration, and legal integrity/certificate endpoints.
+- `/storage/session/status` now uses the signed `semptify_uid` plus the DB-backed
+  storage session and `StorageConfig`; the broken `app.core.security.verify_session_token`
+  import path is removed rather than bridged into the separate security-session system.
+- Invalid or tampered cookies return unauthenticated/401 responses without echoing
+  the victim user id and without exposing provider access tokens; missing cookies keep
+  the existing unauthenticated shape.
+- `app/modules/storage/register.py` contract updated to the real input/output contract:
+  input `semptify_uid?`, outputs `has_session`, `is_valid`, `user_id`, `role`,
+  `provider`, `has_storage`.
+- `tests/test_storage_session_persistence.py` adds regression coverage for missing,
+  raw victim, tampered signed, and valid signed cookies across `/status`, `/session`,
+  `/session/status`, reconnect preparation, and function-token issuance.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean;
+`pytest tests/test_storage_session_persistence.py -q --tb=short` reports 18/18 tests
+passed in 22:18. That command exited 1 only because `pytest.ini` force-enabled the
+whole-app coverage gate for the focused run (24.96% < 30%); no test failed.
+`pytest tests/module_health/test_storage.py::test_storage -q --no-cov` 1/1.
+IronBee backend runtime verification used an isolated local SQLite database and
+uvicorn on registered ad-hoc port 8025: missing `/storage/status` cookie returned
+`{"authenticated": false}`; raw victim `semptify_uid=GUruntime01` returned
+`invalid_cookie` with no token; the valid signed cookie returned authenticated
+tenant/session data with only the seeded fake runtime token; raw `/storage/session`
+also returned `invalid_cookie`; signed `/storage/session/status` returned
+`has_session=true`, `is_valid=true`, `has_storage=true`. No production Neon data,
+live tenant data, or real provider OAuth handshake was touched.
+
+**Pending:** local branch `crew-backend/storage-auth-contract-20261211` only; no push
+or PR was performed under the headless no-push rule. Adjacent task-b0aead23 for atomic
+session DB writes remains queued and was intentionally not folded into this scoped fix.
+
 ## Session — 2026-12-11 — resource pool `ai_assisted` provenance contract opened for PR ship (swe-2, task plan-20261210-resource-pool-amend-contract-to-ai-assis-9882)
 
 **Context:** Brad chose option B on 2026-12-10: Part 3 editorial resources may be

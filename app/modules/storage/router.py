@@ -2,8 +2,8 @@
 Semptify 5.0 - Storage OAuth Router (Simplified)
 
 Simple flow:
-1. User visits site ▸ check for semptify_uid cookie
-2. If cookie exists ▸ parse user ID ▸ know provider + role
+1. User visits site ▸ check for HMAC-signed semptify_uid cookie
+2. If cookie verifies ▸ parse raw user ID ▸ know provider + role
 3. Redirect to provider OAuth ▸ get token ▸ find encrypted token in storage
 4. Decrypt ▸ user authenticated ▸ load UI based on role
 
@@ -39,7 +39,7 @@ except ImportError:
     SQLALCHEMY_AVAILABLE = False
 
 from app.core.config import get_settings
-from app.core.cookie_auth import set_auth_cookie
+from app.core.cookie_auth import set_auth_cookie, verify_user_id
 from app.core.database import get_db
 from app.core.key_derivation import current_key_version, decrypt_value, encrypt_value
 from app.core.navigation import navigation
@@ -63,6 +63,20 @@ from app.models.models import OAuthState, Session as SessionModel, StorageConfig
 
 router = APIRouter(prefix="/storage", tags=["storage"])
 logger = logging.getLogger(__name__)
+
+
+def _verified_cookie_user_id(cookie_value: str | None) -> str | None:
+    """Return the raw user_id from a valid signed cookie, or None."""
+    raw_user_id = verify_user_id(cookie_value)
+    if not raw_user_id:
+        return None
+
+    provider, role, unique_part = parse_user_id(raw_user_id)
+    if not provider or not role or not unique_part or len(unique_part) < 6:
+        logger.warning("storage auth: signed cookie failed user_id structure validation")
+        return None
+
+    return raw_user_id
 
 
 def _get_settings():
@@ -125,64 +139,40 @@ class SessionStatusResponse(BaseModel):
 
 @router.get("/session/status", response_model=SessionStatusResponse)
 async def get_session_status(
-    request: Request,
-    semptify_session: str | None = Cookie(None),
+    semptify_uid: str | None = Cookie(None),
     db: AsyncSession = Depends(get_db),
 ) -> SessionStatusResponse:
     """
-    Check session status for returning users.
+    Check storage session status for returning users.
 
-    Returns role and provider from existing session cookie so frontend
-    can auto-redirect to OAuth without asking user to choose provider again.
+    Returns role and provider from the verified storage identity cookie so
+    frontend can auto-redirect to OAuth without asking the user to choose
+    a provider again.
     """
-    # No session cookie present
-    if not semptify_session:
+    if not semptify_uid:
         return SessionStatusResponse(has_session=False, is_valid=False)
 
-    # Validate session token and get user info
-    try:
-        from app.core.security import verify_session_token
-
-        session_data = await verify_session_token(semptify_session, db)
-
-        if not session_data or not session_data.get("user_id"):
-            return SessionStatusResponse(has_session=True, is_valid=False)
-
-        user_id = session_data["user_id"]
-
-        # Check if user ID is valid format
-        if not is_valid_storage_user(user_id):
-            return SessionStatusResponse(has_session=True, is_valid=False, user_id=user_id)
-
-        # CRITICAL: Verify session actually exists in database and has valid token
-        session = await get_session_from_db(db, user_id)
-        if not session or not session.get("access_token"):
-            return SessionStatusResponse(has_session=True, is_valid=False, user_id=user_id)
-
-        # Check if user has storage configured in database
-        storage_config = await db.execute(select(StorageConfig).where(StorageConfig.user_id == user_id))
-        has_storage = storage_config.scalar_one_or_none() is not None
-
-        # Only report valid session if user actually has storage configured
-        if not has_storage:
-            return SessionStatusResponse(has_session=True, is_valid=False, user_id=user_id)
-
-        # Extract role and provider from user ID
-        role = get_role_from_user_id(user_id)
-        provider = get_provider_from_user_id(user_id)
-
-        return SessionStatusResponse(
-            has_session=True,
-            is_valid=True,
-            user_id=user_id,
-            role=role,
-            provider=provider,
-            has_storage=has_storage,
-        )
-
-    except Exception as e:
-        logger.warning(f"Session status check failed: {e}")
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         return SessionStatusResponse(has_session=True, is_valid=False)
+
+    session = await get_valid_session(db, user_id, auto_refresh=False)
+    if not session or not session.get("access_token"):
+        return SessionStatusResponse(has_session=True, is_valid=False, user_id=user_id)
+
+    storage_config = await db.execute(select(StorageConfig).where(StorageConfig.user_id == user_id))
+    has_storage = storage_config.scalar_one_or_none() is not None
+    if not has_storage:
+        return SessionStatusResponse(has_session=True, is_valid=False, user_id=user_id)
+
+    return SessionStatusResponse(
+        has_session=True,
+        is_valid=True,
+        user_id=user_id,
+        role=get_role_from_user_id(user_id),
+        provider=get_provider_from_user_id(user_id),
+        has_storage=has_storage,
+    )
 
 
 async def _cleanup_expired_states(db: AsyncSession) -> None:
@@ -660,7 +650,7 @@ async def storage_entry(
         return_to: Optional URL to return to after reconnect (for task continuation)
     """
     # Build reconnect URL with return_to if provided
-    if semptify_uid:
+    if _verified_cookie_user_id(semptify_uid):
         reconnect_url = "/storage/reconnect"
         if return_to:
             reconnect_url = f"/storage/reconnect?return_to={return_to}"
@@ -713,26 +703,27 @@ async def storage_home(
     providers_stage = navigation.get_stage("providers")
     providers_path = providers_stage.path if providers_stage else "/storage/providers"
 
-    if not semptify_uid or not is_valid_storage_user(semptify_uid):
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         # New user - show provider selection
         return ssot_redirect(providers_path, context="storage_home providers")
 
     # Returning user - check if they have a valid session
-    provider, role, _ = parse_user_id(semptify_uid)
+    provider, role, _ = parse_user_id(user_id)
 
     # Try to get valid session (will auto-refresh if possible)
-    session = await get_valid_session(db, semptify_uid, auto_refresh=True)
+    session = await get_valid_session(db, user_id, auto_refresh=True)
 
     if session:
         # Valid session - route to their home page
-        return ssot_redirect(await _route_user(semptify_uid), context="storage_home session valid")
+        return ssot_redirect(await _route_user(user_id), context="storage_home session valid")
 
     # Session expired/invalid and refresh failed - need to reauthorize
     # Extract provider from their existing user ID (no need to ask user)
     if provider and provider in OAUTH_CONFIGS:
         # Silent reauthorize: redirect to OAuth with the same provider
         # User never has to select provider or role - it's encoded in their ID
-        oauth_url = f"/storage/auth/{provider}?existing_uid={semptify_uid}"
+        oauth_url = f"/storage/auth/{provider}?existing_uid={user_id}"
         return ssot_redirect(oauth_url, context="storage_home silent reauth")
 
     # Fallback: if we can't determine provider, show reconnect page
@@ -903,10 +894,12 @@ async def list_providers(
     - message: Human-readable error message
     - provider: Which provider failed
     """
+    verified_user_id = _verified_cookie_user_id(semptify_uid)
+
     # Check Accept header - if JSON requested, return JSON
     accept = request.headers.get("accept", "")
     if "application/json" in accept and "text/html" not in accept:
-        return await _providers_json(semptify_uid)
+        return await _providers_json(verified_user_id)
 
     # Build error info for display
     error_info = None
@@ -919,19 +912,19 @@ async def list_providers(
         logger.warning(f"OAuth error displayed: {error} - {message} (provider: {provider})")
 
     # Return HTML page
-    return HTMLResponse(content=_generate_providers_html(semptify_uid, role, from_source, return_to, error_info))
+    return HTMLResponse(content=_generate_providers_html(verified_user_id, role, from_source, return_to, error_info))
 
 
-async def _providers_json(semptify_uid: str | None = None):
+async def _providers_json(user_id: str | None = None):
     """Return providers as JSON for API clients."""
     providers = []
 
     # Check if returning user
     current_provider = None
     current_role = None
-    if semptify_uid:
-        current_provider = get_provider_from_user_id(semptify_uid)
-        current_role = get_role_from_user_id(semptify_uid)
+    if user_id:
+        current_provider = get_provider_from_user_id(user_id)
+        current_role = get_role_from_user_id(user_id)
 
     if _get_settings().google_drive_client_id:
         providers.append(
@@ -968,14 +961,14 @@ async def _providers_json(semptify_uid: str | None = None):
 
     return {
         "providers": providers,
-        "current_user_id": semptify_uid,
+        "current_user_id": user_id,
         "current_provider": current_provider,
         "current_role": current_role,
     }
 
 
 def _generate_providers_html(
-    semptify_uid: str | None = None,
+    user_id: str | None = None,
     role: str | None = None,
     from_source: str | None = None,
     return_to: str | None = None,
@@ -983,8 +976,8 @@ def _generate_providers_html(
 ) -> str:
     """Generate the storage provider selection HTML page."""
     current_provider = None
-    if semptify_uid:
-        current_provider = get_provider_from_user_id(semptify_uid)
+    if user_id:
+        current_provider = get_provider_from_user_id(user_id)
 
     # Build error display HTML if there was an OAuth error
     error_html = ""
@@ -1369,11 +1362,12 @@ async def list_providers_json(
     providers = []
 
     # Check if returning user
+    verified_user_id = _verified_cookie_user_id(semptify_uid)
     current_provider = None
     current_role = None
-    if semptify_uid:
-        current_provider = get_provider_from_user_id(semptify_uid)
-        current_role = get_role_from_user_id(semptify_uid)
+    if verified_user_id:
+        current_provider = get_provider_from_user_id(verified_user_id)
+        current_role = get_role_from_user_id(verified_user_id)
 
     if _get_settings().google_drive_client_id:
         providers.append(
@@ -1410,7 +1404,7 @@ async def list_providers_json(
 
     return {
         "providers": providers,
-        "current_user_id": semptify_uid,
+        "current_user_id": verified_user_id,
         "current_provider": current_provider,
         "current_role": current_role,
     }
@@ -2591,35 +2585,37 @@ async def get_status(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Get current auth status.
+    Get current auth status for the verified storage identity cookie.
     Returns provider, role, and access token for API calls.
     Automatically refreshes expired tokens if possible.
     """
-    logger.info(f"◆ /storage/status called - cookie semptify_uid: {semptify_uid[:10] if semptify_uid else 'None'}...")
-    if not semptify_uid:
-        logger.info("◆ No semptify_uid cookie found")
+    user_id = _verified_cookie_user_id(semptify_uid)
+    logger.info("◆ /storage/status called - verified user: %s", user_id[:4] + "***" if user_id else "None")
+    if not user_id:
+        if semptify_uid:
+            return {"authenticated": False, "reason": "invalid_cookie"}
         return {"authenticated": False}
 
     # Use get_valid_session which handles token refresh automatically
-    session = await get_valid_session(db, semptify_uid, auto_refresh=True)
+    session = await get_valid_session(db, user_id, auto_refresh=True)
     logger.info(f"◆ Session lookup result: {bool(session)}")
 
     if not session:
         # Have cookie but no active/valid session - need to re-auth
-        provider, role, _ = parse_user_id(semptify_uid)
+        provider, role, _ = parse_user_id(user_id)
         return {
             "authenticated": False,
-            "user_id": semptify_uid,
+            "user_id": user_id,
             "provider": provider,
             "role": role,
             "needs_reauth": True,
             "reason": "token_expired_or_invalid",
         }
 
-    provider, role, _ = parse_user_id(semptify_uid)
+    provider, role, _ = parse_user_id(user_id)
     return {
         "authenticated": True,
-        "user_id": semptify_uid,
+        "user_id": user_id,
         "provider": provider,
         "role": role,
         "access_token": session["access_token"],
@@ -2632,17 +2628,20 @@ async def get_session_info(
     semptify_uid: str | None = Cookie(None),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get session info (without sensitive access token)."""
-    if not semptify_uid:
+    """Get session info for the verified storage identity cookie (without sensitive access token)."""
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
+        if semptify_uid:
+            return {"authenticated": False, "reason": "invalid_cookie"}
         return {"authenticated": False}
 
-    provider, role, _ = parse_user_id(semptify_uid)
-    raw_session = await get_session_from_db(db, semptify_uid)
-    valid_session = await get_valid_session(db, semptify_uid, auto_refresh=False)
+    provider, role, _ = parse_user_id(user_id)
+    raw_session = await get_session_from_db(db, user_id)
+    valid_session = await get_valid_session(db, user_id, auto_refresh=False)
 
     return {
         "authenticated": valid_session is not None,
-        "user_id": semptify_uid,
+        "user_id": user_id,
         "provider": provider,
         "role": role,
         "provider_name": {
@@ -2769,14 +2768,15 @@ async def prepare_reconnect(
     Ensure stale persistent sessions are fully disconnected before reconnect.
     This endpoint clears cache + DB session rows only when token is invalid and cannot refresh.
     """
-    if not semptify_uid:
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         return {
             "ready_for_reconnect": True,
             "state": "disconnected",
-            "message": "No session cookie found.",
+            "message": "No valid session cookie found.",
         }
 
-    session = await get_session_from_db(db, semptify_uid)
+    session = await get_session_from_db(db, user_id)
     if not session:
         return {
             "ready_for_reconnect": True,
@@ -2799,7 +2799,7 @@ async def prepare_reconnect(
 
     refreshed = None
     if refresh_token:
-        refreshed = await refresh_access_token(db, semptify_uid, provider, refresh_token)
+        refreshed = await refresh_access_token(db, user_id, provider, refresh_token)
 
     if refreshed:
         return {
@@ -2810,13 +2810,13 @@ async def prepare_reconnect(
         }
 
     # Fully disconnect stale state so OAuth reconnect can proceed cleanly.
-    result = await db.execute(select(SessionModel).where(SessionModel.user_id == semptify_uid))
+    result = await db.execute(select(SessionModel).where(SessionModel.user_id == user_id))
     session_row = result.scalar_one_or_none()
     if session_row:
         await db.delete(session_row)
         await db.commit()
 
-    invalidate_function_access_tokens(semptify_uid)
+    invalidate_function_access_tokens(user_id)
 
     return {
         "ready_for_reconnect": True,
@@ -2834,10 +2834,11 @@ async def issue_function_token(
     db: AsyncSession = Depends(get_db),
 ):
     """Issue short-lived function access token after verifying cookie + vault readiness."""
-    if not semptify_uid:
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    session = await get_valid_session(db, semptify_uid, auto_refresh=True)
+    session = await get_valid_session(db, user_id, auto_refresh=True)
     if not session:
         raise HTTPException(status_code=401, detail="Session expired or invalid")
 
@@ -2845,7 +2846,7 @@ async def issue_function_token(
     access_token = session.get("access_token")
     base_url = str(request.base_url).rstrip("/")
     ready, reason = await _vault_access_ready(
-        user_id=semptify_uid,
+        user_id=user_id,
         provider=provider,
         access_token=access_token,
         base_url=base_url,
@@ -2862,7 +2863,7 @@ async def issue_function_token(
         )
 
     token_payload = issue_function_access_token(
-        semptify_uid,
+        user_id,
         context={
             "provider": provider,
             "reason": "vault_functions",
@@ -2886,11 +2887,13 @@ async def verify_function_token_endpoint(
     db: AsyncSession = Depends(get_db),
 ):
     """Verify (and optionally refresh) short-lived function access token validity."""
-    if not semptify_uid:
-        return {"valid": False, "reason": "no_cookie", "needs_reauth": True}
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
+        reason = "invalid_cookie" if semptify_uid else "no_cookie"
+        return {"valid": False, "reason": reason, "needs_reauth": True}
 
     # Cookie/session must still be valid for token to be trusted.
-    session = await get_valid_session(db, semptify_uid, auto_refresh=True)
+    session = await get_valid_session(db, user_id, auto_refresh=True)
     if not session:
         return {"valid": False, "reason": "session_invalid", "needs_reauth": True}
 
@@ -2898,7 +2901,7 @@ async def verify_function_token_endpoint(
     if not token_value:
         return {"valid": False, "reason": "token_missing", "needs_reauth": False}
 
-    result = verify_function_access_token(semptify_uid, token_value, refresh=refresh)
+    result = verify_function_access_token(user_id, token_value, refresh=refresh)
     result["needs_reauth"] = False
     return result
 
@@ -2912,15 +2915,16 @@ async def validate_and_refresh_token(
     Validate current access token and refresh if needed.
     Returns detailed status about token validity.
     """
-    if not semptify_uid:
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         return {
             "valid": False,
-            "reason": "no_session",
-            "message": "No session cookie found",
+            "reason": "invalid_cookie" if semptify_uid else "no_session",
+            "message": "No valid session cookie found",
         }
 
     # First get raw session without auto-refresh
-    session = await get_session_from_db(db, semptify_uid)
+    session = await get_session_from_db(db, user_id)
     if not session:
         return {
             "valid": False,
@@ -2958,7 +2962,7 @@ async def validate_and_refresh_token(
 
     # Token is invalid or expired - try to refresh
     if refresh_token:
-        new_token_data = await refresh_access_token(db, semptify_uid, provider, refresh_token)
+        new_token_data = await refresh_access_token(db, user_id, provider, refresh_token)
         if new_token_data:
             return {
                 "valid": True,
@@ -3005,10 +3009,11 @@ async def logout(
     db: AsyncSession = Depends(get_db),
 ):
     """Clear session and cookie."""
-    if semptify_uid:
-        invalidate_function_access_tokens(semptify_uid)
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if user_id:
+        invalidate_function_access_tokens(user_id)
         # Remove from database
-        result = await db.execute(select(SessionModel).where(SessionModel.user_id == semptify_uid))
+        result = await db.execute(select(SessionModel).where(SessionModel.user_id == user_id))
         session_row = result.scalar_one_or_none()
         if session_row:
             await db.delete(session_row)
@@ -3028,10 +3033,11 @@ async def regenerate_rehome(
     Regenerate the Rehome.html file in user's cloud storage.
     This is useful if the file is missing or was deleted.
     """
-    if not semptify_uid:
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    session = await get_valid_session(db, semptify_uid, auto_refresh=True)
+    session = await get_valid_session(db, user_id, auto_refresh=True)
     if not session:
         raise HTTPException(status_code=401, detail="Session expired")
 
@@ -3044,7 +3050,7 @@ async def regenerate_rehome(
         from app.services.storage.vault_manager import get_vault_manager
 
         storage = get_provider(provider, access_token=access_token)
-        vault = get_vault_manager(storage, semptify_uid, base_url)
+        vault = get_vault_manager(storage, user_id, base_url)
 
         success = await vault.regenerate_rehome_file()
 
@@ -3086,7 +3092,7 @@ async def hash_document_content(
         "hash": doc_hash,
         "algorithm": "SHA-256",
         "timestamp": timestamp,
-        "user_id": semptify_uid,
+        "user_id": _verified_cookie_user_id(semptify_uid),
         "legal_note": "This hash is a cryptographic fingerprint that uniquely identifies this document. Any modification to the document will produce a different hash.",
     }
 
@@ -3103,13 +3109,14 @@ async def create_document_proof(
     """
     from app.services.storage.legal_integrity import get_legal_integrity
 
-    if not semptify_uid:
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         raise HTTPException(status_code=401, detail="Authentication required")
 
     if not content:
         raise HTTPException(status_code=400, detail="No content provided")
 
-    integrity = get_legal_integrity(semptify_uid)
+    integrity = get_legal_integrity(user_id)
     proof = await integrity.create_document_proof(content, action)
 
     return {
@@ -3131,7 +3138,8 @@ async def verify_document_integrity(
     """
     from app.services.storage.legal_integrity import DocumentProof, get_legal_integrity
 
-    if not semptify_uid:
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         raise HTTPException(status_code=401, detail="Authentication required")
 
     if proof_data is None:
@@ -3145,7 +3153,7 @@ async def verify_document_integrity(
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid proof format: {e}")
 
-    integrity = get_legal_integrity(semptify_uid)
+    integrity = get_legal_integrity(user_id)
     verification = integrity.verify_document(content, proof)
 
     return verification
@@ -3186,7 +3194,8 @@ async def generate_certificate(
     """
     from app.services.storage.certificate_generator import quick_certificate
 
-    if not semptify_uid:
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         raise HTTPException(status_code=401, detail="Authentication required")
 
     # Read document from request body
@@ -3199,7 +3208,7 @@ async def generate_certificate(
     result = await quick_certificate(
         document_content=content,
         document_name=document_name,
-        user_id=semptify_uid,
+        user_id=user_id,
         base_url=base_url,
     )
 
@@ -3224,7 +3233,8 @@ async def generate_certificate_html_endpoint(
     """
     from app.services.storage.certificate_generator import quick_certificate
 
-    if not semptify_uid:
+    user_id = _verified_cookie_user_id(semptify_uid)
+    if not user_id:
         raise HTTPException(status_code=401, detail="Authentication required")
 
     content = await request.body()
@@ -3236,7 +3246,7 @@ async def generate_certificate_html_endpoint(
     result = await quick_certificate(
         document_content=content,
         document_name=document_name,
-        user_id=semptify_uid,
+        user_id=user_id,
         base_url=base_url,
     )
 

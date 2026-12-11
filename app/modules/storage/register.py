@@ -16,11 +16,12 @@ register_function_group(
         group_name="storage_session_status",
         title="Storage Session Status (SSOT)",
         description=(
-            "CANONICAL session status check. Returns whether the user has a "
-            "valid session, storage provider, and vault. Used by UI gates."
+            "CANONICAL storage session status check. Verifies the HMAC-signed "
+            "semptify_uid cookie, then reports whether the user has a valid "
+            "DB-backed storage session, storage provider, and vault. Used by UI gates."
         ),
-        inputs=("semptify_session?",),
-        outputs=("authenticated", "has_storage", "user_id"),
+        inputs=("semptify_uid?",),
+        outputs=("has_session", "is_valid", "user_id", "role", "provider", "has_storage"),
         dependencies=("app.modules.storage.router",),
         deterministic=True,
     )
