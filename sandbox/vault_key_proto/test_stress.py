@@ -26,6 +26,7 @@ from vault_keys import (  # noqa: E402
     PIECE3_FILE,
     SEALED_BLOB_FORMAT_VERSION,
     SEALED_KEY4_FILE,
+    SYSTEM,
     TOKEN_BACKUP_FILE,
     VAULT,
     SessionToken,
@@ -461,6 +462,84 @@ except Exception:
 untouched = p17.raw_bytes(AUTH, SEALED_KEY4_FILE) == sealed_before
 check("corrupt key + existing content: loud error, sealed file never silently replaced",
       raised and untouched)
+
+# --- 25b. Missing sealed key WITH existing content: also must NOT regenerate --
+p17m = MockProvider()
+v17m = VaultKeySystem(p17m, USER, SECRET, SALT)
+v17m.birth()
+s17m = v17m.unlock()
+v17m.write_content(s17m, VAULT, "precious-missing-key", b"USER-EVIDENCE")
+v17m.lock()
+p17m.delete_file(AUTH, SEALED_KEY4_FILE)
+v17mb = VaultKeySystem(p17m, USER, SECRET, SALT)
+missing_raised = False
+try:
+    v17mb.birth()
+except VaultStateError:
+    missing_raised = True
+check("missing key + existing content: loud error, key never silently replaced",
+      missing_raised and not p17m.file_exists(AUTH, SEALED_KEY4_FILE))
+
+# --- 25c. Failed token-backup rewrite during self-heal resumes correctly -----
+p17t = MockProvider()
+v17t = VaultKeySystem(p17t, USER, SECRET, SALT)
+v17t.birth()
+p17t.corrupt_file(AUTH, SEALED_KEY4_FILE, byte_index=5)
+p17t.fail_path_fragment = "token.enc"
+p17t.fail_fragment_writes = 1
+first_rewrite_failed = False
+try:
+    VaultKeySystem(p17t, USER, SECRET, SALT).birth()
+except ConnectionError:
+    first_rewrite_failed = True
+token_rewrite_error = None
+token_valid_after_retry = False
+try:
+    v17tc = VaultKeySystem(p17t, USER, SECRET, SALT)
+    v17tc.birth()
+    key4 = v17tc._unseal_key4()
+    unseal_blob(key4, p17t.raw_bytes(AUTH, TOKEN_BACKUP_FILE), b"token-backup")
+    token_valid_after_retry = True
+except Exception as exc:
+    token_rewrite_error = repr(exc)
+check("token backup orphaned during self-heal is re-sealed on retry",
+      first_rewrite_failed and token_valid_after_retry,
+      token_rewrite_error or "")
+
+# --- 25d. Truncated token backup is recreatable operational state ------------
+p17u = MockProvider()
+v17u = VaultKeySystem(p17u, USER, SECRET, SALT)
+v17u.birth()
+sealed_before17u = p17u.raw_bytes(AUTH, SEALED_KEY4_FILE)
+p17u.upload_file(AUTH, TOKEN_BACKUP_FILE, _os.urandom(10))
+truncated_token_error = None
+truncated_token_healed = False
+try:
+    v17ub = VaultKeySystem(p17u, USER, SECRET, SALT)
+    v17ub.birth()
+    key4 = v17ub._unseal_key4()
+    unseal_blob(key4, p17u.raw_bytes(AUTH, TOKEN_BACKUP_FILE), b"token-backup")
+    truncated_token_healed = True
+except Exception as exc:
+    truncated_token_error = repr(exc)
+check("truncated token backup is re-sealed without touching valid key material",
+      truncated_token_healed and p17u.raw_bytes(AUTH, SEALED_KEY4_FILE) == sealed_before17u,
+      truncated_token_error or "")
+
+# --- 25e. Unknown system artifacts fail closed instead of being skipped ------
+p17x = MockProvider()
+v17x = VaultKeySystem(p17x, USER, SECRET, SALT)
+v17x.birth()
+p17x.upload_file(SYSTEM, "unknown-system-artifact.bin", b"UNCLASSIFIED")
+p17x.corrupt_file(AUTH, SEALED_KEY4_FILE, byte_index=5)
+sealed_before17x = p17x.raw_bytes(AUTH, SEALED_KEY4_FILE)
+unknown_blocks = False
+try:
+    VaultKeySystem(p17x, USER, SECRET, SALT).birth()
+except VaultStateError:
+    unknown_blocks = True
+check("unclassified system artifact blocks silent key regeneration",
+      unknown_blocks and p17x.raw_bytes(AUTH, SEALED_KEY4_FILE) == sealed_before17x)
 
 # ===========================================================================
 # ROUND 3 — birth concurrency. The control case proves why the lock exists;

@@ -26,6 +26,11 @@ Birth ceremony is RESUMABLE: it inspects artifact presence and completes
 whatever is missing, never regenerating piece3 (regenerating it would orphan
 the sealed key4 forever). Birth writes NO user content — content begins only
 after the ceremony completes, so an interrupted birth never strands data.
+Regeneration safety is classification-based rather than location-based:
+registered operational artifacts never block key4 resealing, while encrypted
+config, user content, and every unclassified artifact fail closed. The sandbox
+token backup is a recreatable probe; production token backups require their own
+explicit classification before this model is adopted.
 
 Birth is also SERIALIZED per user. Idempotency is sufficient only after
 serialization: without a mutex, two overlapping births can write different
@@ -48,6 +53,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -68,6 +74,12 @@ SEALED_BLOB_VERSION_BYTE = bytes([SEALED_BLOB_FORMAT_VERSION])
 SEALED_BLOB_NONCE_LEN = 12
 SEALED_BLOB_TAG_LEN = 16
 SEALED_BLOB_MIN_LEN = 1 + SEALED_BLOB_NONCE_LEN + SEALED_BLOB_TAG_LEN
+
+KEY_SYSTEM_OPERATIONAL_FILES = frozenset({
+    (AUTH, PIECE3_FILE),
+    (AUTH, SEALED_KEY4_FILE),
+    (AUTH, TOKEN_BACKUP_FILE),
+})
 
 
 class VaultError(Exception):
@@ -234,8 +246,22 @@ class VaultKeySystem:
         # lock service; production must inject a cross-instance backend. None
         # is not "unlocked" — it makes birth fail closed.
         self.birth_lock_backend = birth_lock_backend
+        self._operational_files = set(KEY_SYSTEM_OPERATIONAL_FILES)
+        self._key_dependent_state_files: set[tuple[str, str]] = set()
         # key4 lives here ONLY during an unlocked moment — never persisted.
         self._key4: bytes | None = None
+
+    def register_operational_file(self, folder: str, name: str):
+        """Declare an artifact key-independent or safely recreatable during birth."""
+        artifact = (folder, name)
+        self._key_dependent_state_files.discard(artifact)
+        self._operational_files.add(artifact)
+
+    def register_key_dependent_state_file(self, folder: str, name: str):
+        """Declare non-recreatable state that key4 regeneration must never orphan."""
+        artifact = (folder, name)
+        self._operational_files.discard(artifact)
+        self._key_dependent_state_files.add(artifact)
 
     # -- birth ceremony ----------------------------------------------------
 
@@ -307,8 +333,8 @@ class VaultKeySystem:
         # Step 3 — key4: generate in memory, seal, evaporate.
         # If a sealed key already exists, VERIFY it actually unseals before
         # accepting it — a crash mid-write leaves a plausible-looking corpse.
-        # Regeneration is safe only while zero user content exists; once content
-        # is written, silent regeneration would orphan it forever — loud instead.
+        # Missing or unreadable keys use one safety rule: regeneration is safe
+        # only while no non-recreatable key-dependent state exists.
         need_seal = True
         if self.provider.file_exists(AUTH, SEALED_KEY4_FILE):
             try:
@@ -316,13 +342,14 @@ class VaultKeySystem:
                 need_seal = False
                 report["resumed_from"] = report["resumed_from"] or "sealed-key4-exists"
             except (VaultLockedError, VaultStateError):
-                if self._user_content_exists():
-                    raise VaultStateError(
-                        "sealed master key fails authentication AND user content exists — "
-                        "never silently regenerating (that would destroy the data it protects); "
-                        "escalate to recovery tooling"
-                    )
-                # birth-phase corpse: nothing depends on it, safe to re-seal
+                pass  # classified below before any regeneration is allowed
+        if need_seal and self._key_dependent_state_exists():
+            raise VaultStateError(
+                "sealed master key is missing or fails authentication AND key-dependent state exists — "
+                "never silently regenerating (that would destroy the data it protects); "
+                "escalate to recovery tooling"
+            )
+        key4_rewritten = False
         if need_seal:
             key4 = os.urandom(32)
             if self.user_salt is None:
@@ -332,15 +359,33 @@ class VaultKeySystem:
             self.provider.upload_file(AUTH, SEALED_KEY4_FILE, sealed)
             key4 = None  # evaporate — never at rest in usable form
             del key4
+            key4_rewritten = True
         report["steps_completed"].append("key4-sealed")
 
         # Step 4 — token backup placeholder (encrypted provider token would go
-        # here in production; prototype proves the write ordering only)
-        if not self.provider.file_exists(AUTH, TOKEN_BACKUP_FILE):
+        # here in production; prototype proves the write ordering only). The
+        # sandbox placeholder is recreatable operational state, so a key rewrite
+        # must re-seal it instead of leaving bytes bound to the orphaned key.
+        token_exists = self.provider.file_exists(AUTH, TOKEN_BACKUP_FILE)
+        token_needs_write = key4_rewritten or not token_exists
+        key4 = None
+        if token_exists and not token_needs_write:
+            key4 = self._unseal_key4()
+            try:
+                unseal_blob(
+                    key4,
+                    self.provider.download_file(AUTH, TOKEN_BACKUP_FILE),
+                    b"token-backup",
+                )
+            except (VaultLockedError, InvalidTag):
+                token_needs_write = True
+        if token_needs_write:
+            if key4 is None:
+                key4 = self._unseal_key4()  # uses the pieces just written
             probe = os.urandom(16)
-            key4 = self._unseal_key4()  # uses the pieces just written
             enc = seal_blob(key4, probe, b"token-backup")
             self.provider.upload_file(AUTH, TOKEN_BACKUP_FILE, enc)
+        if key4 is not None:
             key4 = None
             del key4
         report["steps_completed"].append("token-backup")
@@ -427,16 +472,27 @@ class VaultKeySystem:
                 "tampering or corruption detected, NOT silent"
             )
 
-    def _user_content_exists(self) -> bool:
-        """True if any file exists outside the system/auth region — i.e. real
-        user content the sealed key protects. During birth this is always
-        False (birth writes no user content); after onboarding, True."""
+    def _key_dependent_state_exists(self) -> bool:
+        """True when resealing key4 could orphan non-recreatable state.
+
+        Artifact classification is explicit and fail-closed: registered
+        operational artifacts never block regeneration; registered key-dependent
+        state always blocks it; unclassified files also block it because the
+        safe failure is refusal, never silent data loss.
+        """
         for folder in self.provider.list_folders():
-            if folder.startswith(SYSTEM):
-                continue
-            if self.provider.list_files(folder):
+            for name in self.provider.list_files(folder):
+                artifact = (folder, name)
+                if artifact in self._key_dependent_state_files:
+                    return True
+                if artifact in self._operational_files:
+                    continue
                 return True
         return False
+
+    def _user_content_exists(self) -> bool:
+        """Backward-compatible name for the key-dependent state safety check."""
+        return self._key_dependent_state_exists()
 
     # -- forensics -----------------------------------------------------------
 

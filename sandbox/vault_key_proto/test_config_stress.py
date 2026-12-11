@@ -25,16 +25,24 @@ from vault_config import (  # noqa: E402
     VaultConfigSystem,
 )
 from vault_keys import (  # noqa: E402
+    AUTH,
     ROOT,
     SEALED_BLOB_FORMAT_VERSION,
+    SEALED_KEY4_FILE,
+    TOKEN_BACKUP_FILE,
     ThreadingBirthLockBackend,
     VaultBirthLockError,
     VaultKeySystem,
     VaultLockedError,
     VaultStateError,
+    unseal_blob,
 )
 
 results = []
+
+SECRET = b"server-secret-v1"
+SALT = b"salt-0123456789abcdef01234567"
+USER = "user-test-01"
 
 
 def check(name, ok, detail=""):
@@ -42,14 +50,9 @@ def check(name, ok, detail=""):
     print(("PASS" if ok else "FAIL"), "-", name, ("| " + detail) if detail else "")
 
 
-def fresh(user="user-test-01"):
+def fresh(user=USER):
     provider = MockProvider()
-    keys = VaultKeySystem(
-        provider,
-        user,
-        b"server-secret-v1",
-        b"salt-0123456789abcdef01234567",
-    )
+    keys = VaultKeySystem(provider, user, SECRET, SALT)
     return provider, keys, VaultConfigSystem(keys)
 
 
@@ -363,6 +366,64 @@ check(
     and config_retry_ok
     and config_uploads == 1,
     f"config_uploads={config_uploads}" + (f" retry_error={config_retry_error}" if config_retry_error else ""),
+)
+
+# --- 18. Plaintext header must not block self-heal before config exists -------
+p18, keys18, cfg18 = fresh()
+p18.fail_path_fragment = "vault.config"
+p18.fail_fragment_writes = 1
+try:
+    cfg18.birth()
+    config_interrupted = False
+except Exception:
+    config_interrupted = True
+header_exists_after_interruption = p18.file_exists(ROOT, HEADER_FILE)
+config_missing_after_interruption = not p18.file_exists(CONFIG_FOLDER, CONFIG_FILE)
+p18.corrupt_file(AUTH, SEALED_KEY4_FILE, byte_index=5)
+corrupted_sealed18 = p18.raw_bytes(AUTH, SEALED_KEY4_FILE)
+self_heal_error18 = None
+self_healed18 = False
+try:
+    keys18b = VaultKeySystem(p18, USER, SECRET, SALT)
+    cfg18b = VaultConfigSystem(keys18b)
+    report18 = cfg18b.birth()
+    s18, c18 = cfg18b.unlock()
+    token_probe18 = unseal_blob(
+        keys18b.key4_in_memory(),
+        p18.raw_bytes(AUTH, TOKEN_BACKUP_FILE),
+        b"token-backup",
+    )
+    self_healed18 = (
+        report18["config"] == "written"
+        and c18["vault_version"] == CURRENT_CONFIG_VERSION
+        and len(token_probe18) == 16
+        and p18.raw_bytes(AUTH, SEALED_KEY4_FILE) != corrupted_sealed18
+    )
+except Exception as exc:
+    self_heal_error18 = repr(exc)
+check(
+    "plaintext vault.json does not block sealed-key self-heal before vault.config exists",
+    config_interrupted
+    and header_exists_after_interruption
+    and config_missing_after_interruption
+    and self_healed18,
+    self_heal_error18 or "",
+)
+
+# --- 19. Encrypted config blocks self-heal even when the header is absent -----
+p19, keys19, cfg19 = fresh()
+cfg19.birth()
+p19.corrupt_file(AUTH, SEALED_KEY4_FILE, byte_index=5)
+sealed_before19 = p19.raw_bytes(AUTH, SEALED_KEY4_FILE)
+p19.delete_file(ROOT, HEADER_FILE)
+config_blocks_reseal = False
+try:
+    keys19.birth()
+except VaultStateError:
+    config_blocks_reseal = True
+check(
+    "encrypted vault.config counts as key-dependent state and blocks silent reseal",
+    config_blocks_reseal and p19.raw_bytes(AUTH, SEALED_KEY4_FILE) == sealed_before19,
 )
 
 failed = [r for r in results if not r[1]]

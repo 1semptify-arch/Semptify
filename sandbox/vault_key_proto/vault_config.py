@@ -13,6 +13,8 @@ The important proofs are ordering and authority:
   * lazy module activation is a registry write, not folder archaeology
   * versioned migration happens deterministically during unlock
   * corrupted config fails loudly; it is never silently reset
+  * plaintext header is operational state and never blocks key self-heal
+  * encrypted config is non-recreatable key-dependent state and always blocks it
   * header + keys + config are one serialized birth ceremony per user
 """
 
@@ -120,6 +122,8 @@ class VaultConfigSystem:
     def __init__(self, keys: VaultKeySystem):
         self.keys = keys
         self.provider = keys.provider
+        self.keys.register_operational_file(ROOT, HEADER_FILE)
+        self.keys.register_key_dependent_state_file(CONFIG_FOLDER, CONFIG_FILE)
         self._config_cache: dict | None = None
 
     # -- birth --------------------------------------------------------------
