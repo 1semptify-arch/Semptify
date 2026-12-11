@@ -1599,9 +1599,12 @@ async def oauth_callback(
         # Clean up any old states first.
         await _cleanup_expired_states(db)
 
-        # Load and validate the CSRF state token from the database.
-        result = await db.execute(select(OAuthState).where(OAuthState.id == state))
+        # Consume the state (delete immediately to prevent replay).
+        from sqlalchemy import delete as sa_delete
+
+        result = await db.execute(sa_delete(OAuthState).where(OAuthState.id == state).returning(OAuthState))
         state_row = result.scalar_one_or_none()
+        await db.commit()
 
         if not state_row:
             providers_stage = navigation.get_stage("providers")
@@ -1615,10 +1618,6 @@ async def oauth_callback(
                     "redirect_url": providers_path,
                 },
             )
-
-        # Consume the state (delete immediately to prevent replay).
-        await db.delete(state_row)
-        await db.commit()
 
         if state_row.provider != provider:
             raise HTTPException(status_code=400, detail="Provider mismatch")

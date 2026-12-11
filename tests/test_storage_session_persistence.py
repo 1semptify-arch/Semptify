@@ -149,6 +149,11 @@ async def test_oauth_callback_consumes_db_state_and_persists_session(client, db_
 
     assert response.status_code == 200
     assert "Redirecting" in response.text
+
+    replay_response = await client.get(f"/storage/callback/google_drive?code=oauth-code&state={state}")
+    assert replay_response.status_code == 200
+    assert "oauth_callback_failed" in replay_response.text
+
     exchange.assert_awaited_once()
     identity.assert_awaited_once()
 
