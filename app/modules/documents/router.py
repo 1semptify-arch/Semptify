@@ -38,17 +38,6 @@ except ImportError:
     HAS_VAULT_SERVICE = False
 
 
-# Import document registry for unified registration
-
-try:
-    from app.services.document_registry import get_document_registry
-
-    HAS_REGISTRY = True
-
-except ImportError:
-    HAS_REGISTRY = False
-
-
 # Import document intake for unified processing
 
 try:
@@ -404,7 +393,7 @@ class UrgentDocumentResponse(BaseModel):
 async def process_document(
     request: Request,
     vault_id: str = Form(..., description="Vault document ID (already uploaded to vault)"),
-    case_number: str | None = Form(None, description="Associate with case number"),
+    case_number: str | None = Form(None, description="Deprecated — accepted for compatibility but not stored server-side"),
     user: StorageUser = Depends(yellow_access),
     db: AsyncSession = Depends(get_db),
 ):
@@ -414,22 +403,23 @@ async def process_document(
     This endpoint processes a document that has already been uploaded to the vault.
     It performs the full downstream processing pipeline:
 
-    1. ✅ ENRICH REGISTRY - Add case number, IP address to auto-registered document
-    2. ✅ PIPELINE PROCESSING - Store, analyze, classify
-    3. ✅ INTAKE PROCESSING - Deep extraction
-    4. ✅ LAW CROSS-REFERENCE - Match with applicable tenant laws
-    5. ✅ INTELLIGENCE ANALYSIS - Urgency, action items
-    6. ✅ DISTRIBUTE - Send to Briefcase, Form Data, Court Packet
-    7. ✅ EMIT EVENTS - Brain, event bus
-    8. ✅ INDEX FOR SEARCH - Add to inverted index
+    1. ✅ PIPELINE PROCESSING - Store, analyze, classify
+    2. ✅ INTAKE PROCESSING - Deep extraction
+    3. ✅ LAW CROSS-REFERENCE - Match with applicable tenant laws
+    4. ✅ INTELLIGENCE ANALYSIS - Urgency, action items
+    5. ✅ DISTRIBUTE - Send to Briefcase, Form Data, Court Packet
+    6. ✅ EMIT EVENTS - Brain, event bus
+    7. ✅ INDEX FOR SEARCH - Add to inverted index
+
+    Note: vault upload auto-registers documents with a SEM registry ID. There is
+    no server-side case/IP enrichment step — privacy containment keeps case
+    associations in the tenant's own vault overlays.
 
     Upload first: POST /api/vault/upload → returns vault_id
     Then process: POST /api/documents/process with vault_id
     """
 
     user_id = user.user_id
-
-    client_ip = request.client.host if request.client else None
 
     # =========================================================================
     # STEP 0: RETRIEVE FROM VAULT (Document already uploaded)
@@ -496,30 +486,10 @@ async def process_document(
     matched_statutes = []
 
     # =========================================================================
-    # STEP 1: ENRICH REGISTRY (Vault auto-registered, now enrich with case/IP)
+    # STEP 1: REGISTRY — vault upload already auto-registered the SEM id; no
+    # server-side case/IP enrichment (privacy containment — case associations
+    # live in the tenant's own vault overlays)
     # =========================================================================
-
-    if HAS_REGISTRY and registry_id:
-        try:
-            registry = get_document_registry()
-
-            # Enrich the auto-registered document with additional context
-
-            registry.enrich_document(
-                document_id=registry_id,
-                case_number=case_number,
-                ip_address=client_ip,
-                vault_metadata={
-                    "vault_id": vault_doc.vault_id if vault_doc else None,
-                    "storage_provider": vault_doc.storage_provider if vault_doc else None,
-                    "source_module": vault_doc.source_module if vault_doc else None,
-                },
-            )
-
-            logger.info(f"Document registry enriched: {registry_id}")
-
-        except Exception as e:
-            logger.warning(f"Registry enrichment failed: {e}")
 
     # =========================================================================
 

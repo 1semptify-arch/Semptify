@@ -7,7 +7,7 @@ Tests cover:
 - Duplicate detection
 - Chain of custody tracking
 - Forgery detection and flagging
-- Case number linking
+- Disabled server-side case linking boundary
 - Document retrieval and search
 - API endpoints
 
@@ -40,6 +40,12 @@ from app.services.document_registry import (
 # =============================================================================
 # Fixtures
 # =============================================================================
+
+
+@pytest.fixture(autouse=True)
+def setup_test_database():
+    """Registry tests do not touch the database; skip the global schema setup."""
+    yield
 
 
 @pytest.fixture
@@ -132,7 +138,7 @@ class TestHashGenerator:
         content_hash = HashGenerator.content_hash(sample_content)
         metadata_hash = HashGenerator.metadata_hash(metadata)
 
-        with patch("app.services.document_registry.get_settings") as mock_get_settings:
+        with patch("app.core.key_derivation.get_settings") as mock_get_settings:
             mock_get_settings.return_value = SimpleNamespace(secret_key="fixed-secret")
             combined = HashGenerator.combined_hash(content_hash, metadata_hash, doc_id)
 
@@ -218,7 +224,7 @@ class TestDocumentRegistration:
         assert result.status == DocumentStatus.ORIGINAL
 
     def test_register_with_case_number(self, fresh_registry, sample_content):
-        """Should store case number with registered document."""
+        """Case numbers are accepted for compatibility but never retained."""
         result = fresh_registry.register_document(
             user_id="user_123",
             content=sample_content,
@@ -226,7 +232,7 @@ class TestDocumentRegistration:
             mime_type="application/pdf",
             case_number="19HA-CV-24-12345",
         )
-        assert result.case_number == "19HA-CV-24-12345"
+        assert result.case_number is None
 
     def test_register_assigns_timestamp(self, fresh_registry, sample_content):
         """Registration should assign creation timestamp."""
@@ -256,11 +262,11 @@ class TestDocumentRegistration:
         assert result.combined_hash is not None
 
     def test_register_stores_file_info(self, fresh_registry, sample_content):
-        """Registration should store file information."""
+        """Registration stores operational file metadata but not the original filename."""
         result = fresh_registry.register_document(
             user_id="user_123", content=sample_content, filename="evidence.pdf", mime_type="application/pdf"
         )
-        assert result.original_filename == "evidence.pdf"
+        assert result.original_filename == ""
         assert result.mime_type == "application/pdf"
         assert result.file_size == len(sample_content)
 
@@ -280,7 +286,7 @@ class TestDuplicateDetection:
         )
 
         duplicate = fresh_registry.register_document(
-            user_id="user_456", content=sample_content, filename="copy.pdf", mime_type="application/pdf"
+            user_id="user_123", content=sample_content, filename="copy.pdf", mime_type="application/pdf"
         )
 
         assert duplicate.is_duplicate is True
@@ -308,7 +314,7 @@ class TestDuplicateDetection:
         )
 
         duplicate = fresh_registry.register_document(
-            user_id="user_789", content=sample_content, filename="another_copy.pdf", mime_type="application/pdf"
+            user_id="user_123", content=sample_content, filename="another_copy.pdf", mime_type="application/pdf"
         )
 
         assert duplicate.original_document_id == original.document_id
@@ -320,7 +326,7 @@ class TestDuplicateDetection:
         )
 
         dup1 = fresh_registry.register_document(
-            user_id="user_456", content=sample_content, filename="copy1.pdf", mime_type="application/pdf"
+            user_id="user_123", content=sample_content, filename="copy1.pdf", mime_type="application/pdf"
         )
 
         # Check that first duplicate is tracked
@@ -345,9 +351,7 @@ class TestIntegrityVerification:
 
         result = fresh_registry.verify_integrity(doc_id=registered.document_id, content=sample_content)
 
-        # After a tampered check on a duplicate, the original's status might change
-        # So we just check it's either VERIFIED or still valid
-        assert result in [IntegrityStatus.VERIFIED, IntegrityStatus.TAMPERED, IntegrityStatus.METADATA_CHANGED]
+        assert result == IntegrityStatus.VERIFIED
 
     def test_detect_modified_document(self, fresh_registry, sample_content):
         """Modified document should fail integrity check."""
@@ -366,32 +370,10 @@ class TestIntegrityVerification:
             user_id="user_123", content=sample_content, filename="test.pdf", mime_type="application/pdf"
         )
 
-        # The implementation computes metadata_hash from utc_now().isoformat()
-        # at registration time, but stores registered_at via a separate
-        # utc_now() call (dataclass default_factory). verify_integrity
-        # reconstructs the metadata using doc.registered_at.isoformat(), so a
-        # sub-tick timestamp difference makes the metadata-hash check fire
-        # first (returning METADATA_CHANGED) before the combined-hash check
-        # runs. To isolate the combined-hash corruption path, recompute the
-        # metadata_hash the same way verify_integrity does and realign the
-        # stored combined_hash so only the combined hash is corrupted below.
-        metadata = {
-            "document_id": registered.document_id,
-            "filename": registered.original_filename,
-            "file_size": registered.file_size,
-            "mime_type": registered.mime_type,
-            "user_id": registered.user_id,
-            "case_number": registered.case_number,
-            "registered_at": registered.registered_at.isoformat(),
-        }
-        registered.metadata_hash = HashGenerator.metadata_hash(metadata)
-        registered.combined_hash = HashGenerator.combined_hash(
-            registered.content_hash, registered.metadata_hash, registered.document_id
-        )
-        fresh_registry._documents[registered.document_id] = registered
-
-        # Simulate tampering with the stored integrity hash only
+        # Simulate tampering with the stored integrity hash only. Registration
+        # and verification now use the same privacy-safe metadata preimage.
         registered.combined_hash = "0" * 64
+        fresh_registry._documents[registered.document_id] = registered
 
         result = fresh_registry.verify_integrity(doc_id=registered.document_id, content=sample_content)
 
@@ -491,10 +473,10 @@ class TestForgeryDetection:
 
 
 class TestCaseNumberAssociation:
-    """Tests for linking documents to case numbers."""
+    """Server-side case linking is disabled; these tests pin that boundary."""
 
     def test_associate_case(self, fresh_registry, sample_content):
-        """Should associate document with case number."""
+        """Case association is refused and no case number is retained."""
         registered = fresh_registry.register_document(
             user_id="user_123", content=sample_content, filename="evidence.pdf", mime_type="application/pdf"
         )
@@ -503,12 +485,12 @@ class TestCaseNumberAssociation:
             doc_id=registered.document_id, case_number="19HA-CV-24-12345", actor="attorney_123"
         )
 
-        assert result is True
+        assert result is False
         doc = fresh_registry.get_document(registered.document_id)
-        assert doc.case_number == "19HA-CV-24-12345"
+        assert doc.case_number is None
 
     def test_change_case_association(self, fresh_registry, sample_content):
-        """Should change case association."""
+        """Compatibility case input cannot be replaced or changed server-side."""
         registered = fresh_registry.register_document(
             user_id="user_123",
             content=sample_content,
@@ -517,13 +499,14 @@ class TestCaseNumberAssociation:
             case_number="OLD-CASE-001",
         )
 
-        fresh_registry.associate_case(doc_id=registered.document_id, case_number="NEW-CASE-002", actor="user_123")
+        result = fresh_registry.associate_case(doc_id=registered.document_id, case_number="NEW-CASE-002", actor="user_123")
 
+        assert result is False
         doc = fresh_registry.get_document(registered.document_id)
-        assert doc.case_number == "NEW-CASE-002"
+        assert doc.case_number is None
 
     def test_get_documents_by_case(self, fresh_registry, sample_content):
-        """Should retrieve all documents for a case."""
+        """Case lookup is empty because server-side case indexes are disabled."""
         fresh_registry.register_document(
             user_id="user_123",
             content=sample_content,
@@ -541,7 +524,7 @@ class TestCaseNumberAssociation:
         )
 
         case_docs = fresh_registry.get_documents_by_case("CASE-001")
-        assert len(case_docs) == 2
+        assert case_docs == []
 
     def test_associate_nonexistent_document(self, fresh_registry):
         """Should handle associating nonexistent document."""
@@ -652,7 +635,7 @@ class TestDocumentRetrieval:
         )
 
         fresh_registry.register_document(
-            user_id="user_456", content=sample_content, filename="copy1_dup_test.pdf", mime_type="application/pdf"
+            user_id="user_123", content=sample_content, filename="copy1_dup_test.pdf", mime_type="application/pdf"
         )
 
         duplicates = fresh_registry.get_duplicates(original.document_id)
@@ -692,7 +675,7 @@ class TestRegistryStatistics:
             user_id="user_123", content=b"other content", filename="doc2.pdf", mime_type="application/pdf"
         )
         fresh_registry.register_document(
-            user_id="user_456",
+            user_id="user_123",
             content=sample_content,  # Duplicate
             filename="duplicate.pdf",
             mime_type="application/pdf",
@@ -735,6 +718,7 @@ class TestRegistryAPIEndpoints:
         assert response.status_code == 200
         result = response.json()
         assert "document_id" in result
+        assert "19HA-CV-24-12345" not in response.text
 
     def test_verify_document_endpoint(self, client):
         """POST /api/registry/documents/{doc_id}/verify should verify integrity."""
@@ -807,6 +791,20 @@ class TestRegistryAPIEndpoints:
         result = response.json()
         assert "total_documents" in result
 
+    def test_case_endpoints_are_explicitly_disabled(self, client):
+        """Server-side case association/listing endpoints return 410 Gone."""
+        response = client.post(
+            "/api/registry/documents/SEM-2026-000001-ABCD/case",
+            json={"case_number": "CASE-001"},
+        )
+        assert response.status_code == 410
+
+        response = client.get("/api/registry/cases")
+        assert response.status_code == 410
+
+        response = client.get("/api/registry/cases/CASE-001/documents")
+        assert response.status_code == 410
+
 
 # =============================================================================
 # Edge Cases Tests
@@ -831,7 +829,7 @@ class TestEdgeCases:
             user_id="user_123", content=sample_content, filename="notice (copy) [2024].pdf", mime_type="application/pdf"
         )
         assert result is not None
-        assert result.original_filename == "notice (copy) [2024].pdf"
+        assert result.original_filename == ""
 
     def test_unicode_filename(self, fresh_registry, sample_content):
         """Should handle unicode characters in filename."""
@@ -839,7 +837,7 @@ class TestEdgeCases:
             user_id="user_123", content=sample_content, filename="документ_тест.pdf", mime_type="application/pdf"
         )
         assert result is not None
-        assert "документ" in result.original_filename
+        assert result.original_filename == ""
 
 
 # =============================================================================
