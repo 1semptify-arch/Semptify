@@ -99,9 +99,8 @@ async def test_first_read_end_to_end(godmode_client, tmp_path, monkeypatch):
     # Upload a document the way onboarding does — through VaultUploadService.
     # storage_provider="local" routes bytes to the isolated vault dir; overlay
     # operations go through the god-mode LocalDiskProvider (separate root).
-    from app.services.vault_upload_service import VaultDocumentIndex, VaultUploadService
-
     import app.services.vault_upload_service as vus
+    from app.services.vault_upload_service import VaultDocumentIndex, VaultUploadService
 
     service = VaultUploadService()
     service.index = VaultDocumentIndex(data_dir=str(tmp_path / "vault_index"))
@@ -196,6 +195,51 @@ async def test_first_read_auth_and_ownership(godmode_client):
     # Unknown document for the authenticated user.
     r = await client.post("/api/dc/document/doc_nonexistent/first-read")
     assert r.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_first_read_attempt_cap_statuses(godmode_client, tmp_path, monkeypatch):
+    """GET /read and POST /first-read both expose the terminal failed status at the cap."""
+    client = godmode_client
+    user_id = client.test_uid
+
+    import app.services.vault_upload_service as vus
+    from app.services.vault_upload_service import VaultDocumentIndex, VaultUploadService
+
+    service = VaultUploadService()
+    service.index = VaultDocumentIndex(data_dir=str(tmp_path / "vault_index"))
+    service._local_dir = tmp_path / "vault_storage"
+    service._local_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(vus, "_vault_service", service)
+
+    from app.services.storage.local_disk import DEV_TOKEN
+
+    doc = await service.upload(
+        user_id=user_id,
+        filename="scan.png",
+        content=b"not-a-real-image",
+        mime_type="image/png",
+        storage_provider="local",
+        access_token=DEV_TOKEN,
+        source_module="test",
+    )
+
+    import app.modules.document_center.public as public
+
+    public._EXTRACTION_ATTEMPTS[doc.vault_id] = public.MAX_EXTRACTION_ATTEMPTS
+    try:
+        rr = await client.get(f"/api/dc/document/{doc.vault_id}/read")
+        assert rr.status_code == 200, rr.text
+        assert rr.json()["status"] == "failed"
+        assert rr.json()["attempts"] == public.MAX_EXTRACTION_ATTEMPTS
+
+        rp = await client.post(f"/api/dc/document/{doc.vault_id}/first-read")
+        assert rp.status_code == 200, rp.text
+        assert rp.json()["status"] == "failed"
+        assert doc.vault_id not in public._IN_FLIGHT
+    finally:
+        public._EXTRACTION_ATTEMPTS.pop(doc.vault_id, None)
+        public._IN_FLIGHT.pop(doc.vault_id, None)
 
 
 @pytest.mark.anyio

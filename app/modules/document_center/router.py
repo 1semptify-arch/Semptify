@@ -40,7 +40,9 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
+from app.core.auto_refresh import ensure_valid_token
 from app.core.context_envelope import (
     ObjectEnvelope,
     ObjectType,
@@ -49,16 +51,13 @@ from app.core.context_envelope import (
     TemporalValidity,
     Who,
 )
-from app.modules.context_engine.retrieval import retrieve_explanations, select_tapered_variant
-from fastapi.responses import HTMLResponse, JSONResponse, Response
-
-from app.core.auto_refresh import ensure_valid_token
 from app.core.cookie_auth import verify_user_id
 from app.core.database import get_db_session
 from app.core.event_bus import EventType, event_bus
 from app.core.overlay_types import OverlayType
 from app.core.user_id import COOKIE_USER_ID
 from app.core.utc import utc_now
+from app.modules.context_engine.retrieval import retrieve_explanations, select_tapered_variant
 
 logger = logging.getLogger(__name__)
 
@@ -1579,6 +1578,7 @@ async def dc_read(vault_id: str, request: Request) -> JSONResponse:
     """The stored descriptive read plus review state, or an honest status.
 
     Statuses: "ready" (overlay exists), "pending" (extraction in flight),
+    "failed" (the server-side attempt cap is reached — terminal for polling),
     "not_started" (no overlay, nothing running — the page should offer or
     trigger first-read). The document itself is always safe in the vault;
     a missing read is never a dead end.
@@ -1587,7 +1587,12 @@ async def dc_read(vault_id: str, request: Request) -> JSONResponse:
     if not user_id:
         return JSONResponse(status_code=401, content={"error": "not_authenticated"})
 
-    from app.modules.document_center.public import _IN_FLIGHT, read_summary
+    from app.modules.document_center.public import (
+        _EXTRACTION_ATTEMPTS,
+        _IN_FLIGHT,
+        MAX_EXTRACTION_ATTEMPTS,
+        read_summary,
+    )
 
     try:
         summary = await read_summary(user_id, vault_id)
@@ -1611,6 +1616,17 @@ async def dc_read(vault_id: str, request: Request) -> JSONResponse:
     task = _IN_FLIGHT.get(vault_id)
     if task is not None and not task.done():
         return JSONResponse({"status": "pending", "vault_id": vault_id})
+
+    attempts = _EXTRACTION_ATTEMPTS.get(vault_id, 0)
+    if attempts >= MAX_EXTRACTION_ATTEMPTS:
+        return JSONResponse(
+            {
+                "status": "failed",
+                "vault_id": vault_id,
+                "attempts": attempts,
+                "max_attempts": MAX_EXTRACTION_ATTEMPTS,
+            }
+        )
     return JSONResponse({"status": "not_started", "vault_id": vault_id})
 
 

@@ -50,6 +50,7 @@
     <div id="dr-status-missing" class="dr-status" hidden>
       <p>Semptify couldn't pull the words out of this file. That happens with some scans and photos.
          Your document is still safe above — you can read it yourself, and everything else in your vault still works.</p>
+      <p>You can still share the original document with a helper below.</p>
       <button type="button" id="dr-retry" class="dr-btn dr-btn--secondary">Try reading it again</button>
     </div>
 
@@ -165,6 +166,9 @@
     display: grid;
     gap: 0.65rem;
     align-content: start;
+  }
+  .dr-zone[hidden] {
+    display: none;
   }
   .dr-share-row {
     display: flex;
@@ -358,9 +362,11 @@
     stopPolling();
   }
 
-  function renderMissing() {
+  function renderMissing(terminal) {
     hide(els.pending); hide(els.read);
+    if (terminal) { hide(els.retry); } else { show(els.retry); }
     show(els.missing);
+    show(els.shareZone);
     stopPolling();
   }
 
@@ -393,6 +399,8 @@
         } else if (data.status === "pending") {
           show(els.pending);
           poll();
+        } else if (data.status === "failed") {
+          renderMissing(true);
         } else {
           // not_started — kick off the read once, then keep polling
           startExtraction();
