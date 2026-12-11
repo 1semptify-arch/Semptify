@@ -14,7 +14,7 @@ on:
     branches: [main]
 
 env:
-  PYTHON_VERSION: "3.11"
+  PYTHON_VERSION: "3.11.9"
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
   INVENTORY_DIR: inventory
