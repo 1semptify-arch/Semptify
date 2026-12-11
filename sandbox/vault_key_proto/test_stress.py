@@ -440,6 +440,92 @@ except Exception:
     healed2 = False
 check("crash mid-piece3-write (pre-seal): safe regeneration, birth completes", healed2)
 
+# --- 24b. Missing piece3 WITH sealed key: refusal happens before any rewrite --
+p16b = MockProvider()
+v16sealed = VaultKeySystem(p16b, USER, SECRET, SALT)
+v16sealed.birth()
+sealed_before16b = p16b.raw_bytes(AUTH, SEALED_KEY4_FILE)
+p16b.delete_file(AUTH, PIECE3_FILE)
+calls_before16b = len(p16b.calls)
+missing_piece3_sealed_error = None
+try:
+    VaultKeySystem(p16b, USER, SECRET, SALT).birth()
+except VaultStateError as exc:
+    missing_piece3_sealed_error = str(exc)
+piece3_uploads16b = sum(
+    1
+    for op, path in p16b.calls[calls_before16b:]
+    if op == "upload_file" and path == f"{AUTH}/{PIECE3_FILE}"
+)
+check(
+    "missing piece3 + sealed key material: birth refuses before regenerating piece3",
+    missing_piece3_sealed_error is not None
+    and "piece3 missing" in missing_piece3_sealed_error
+    and piece3_uploads16b == 0
+    and not p16b.file_exists(AUTH, PIECE3_FILE)
+    and p16b.raw_bytes(AUTH, SEALED_KEY4_FILE) == sealed_before16b,
+)
+
+# --- 24c. Missing piece3 WITH key-dependent state but no sealed key -----------
+p16c = MockProvider()
+v16c = VaultKeySystem(p16c, USER, SECRET, SALT)
+v16c.birth()
+s16c = v16c.unlock()
+v16c.write_content(s16c, VAULT, "precious-missing-piece3", b"USER-EVIDENCE")
+content_before16c = p16c.raw_bytes(VAULT, "precious-missing-piece3")
+p16c.delete_file(AUTH, PIECE3_FILE)
+p16c.delete_file(AUTH, SEALED_KEY4_FILE)
+calls_before16c = len(p16c.calls)
+missing_piece3_state_error = None
+try:
+    VaultKeySystem(p16c, USER, SECRET, SALT).birth()
+except VaultStateError as exc:
+    missing_piece3_state_error = str(exc)
+piece3_uploads16c = sum(
+    1
+    for op, path in p16c.calls[calls_before16c:]
+    if op == "upload_file" and path == f"{AUTH}/{PIECE3_FILE}"
+)
+check(
+    "missing piece3 + key-dependent state: birth refuses before regenerating piece3",
+    missing_piece3_state_error is not None
+    and "piece3 missing" in missing_piece3_state_error
+    and piece3_uploads16c == 0
+    and not p16c.file_exists(AUTH, PIECE3_FILE)
+    and not p16c.file_exists(AUTH, SEALED_KEY4_FILE)
+    and p16c.raw_bytes(VAULT, "precious-missing-piece3") == content_before16c,
+)
+
+# --- 24d. Corrupted piece3 WITH key-dependent state but no sealed key ---------
+p16d = MockProvider()
+v16d = VaultKeySystem(p16d, USER, SECRET, SALT)
+v16d.birth()
+s16d = v16d.unlock()
+v16d.write_content(s16d, VAULT, "precious-corrupt-piece3", b"USER-EVIDENCE")
+content_before16d = p16d.raw_bytes(VAULT, "precious-corrupt-piece3")
+p16d.delete_file(AUTH, SEALED_KEY4_FILE)
+p16d._folders[AUTH][PIECE3_FILE] = b"\x01\x02"
+corrupted_piece3_before16d = p16d.raw_bytes(AUTH, PIECE3_FILE)
+calls_before16d = len(p16d.calls)
+corrupted_piece3_state_error = None
+try:
+    VaultKeySystem(p16d, USER, SECRET, SALT).birth()
+except VaultStateError as exc:
+    corrupted_piece3_state_error = str(exc)
+piece3_uploads16d = sum(
+    1
+    for op, path in p16d.calls[calls_before16d:]
+    if op == "upload_file" and path == f"{AUTH}/{PIECE3_FILE}"
+)
+check(
+    "corrupted piece3 + key-dependent state: birth refuses before regenerating piece3",
+    corrupted_piece3_state_error is not None
+    and "piece3 corrupted" in corrupted_piece3_state_error
+    and piece3_uploads16d == 0
+    and p16d.raw_bytes(AUTH, PIECE3_FILE) == corrupted_piece3_before16d
+    and p16d.raw_bytes(VAULT, "precious-corrupt-piece3") == content_before16d,
+)
+
 # --- 25. Corrupt sealed key WITH existing content: must NOT regenerate -------
 # (regenerating would orphan real user data forever — loud error is the only
 # acceptable outcome; silent "repair" is data destruction)

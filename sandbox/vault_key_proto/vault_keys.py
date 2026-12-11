@@ -26,11 +26,14 @@ Birth ceremony is RESUMABLE: it inspects artifact presence and completes
 whatever is missing, never regenerating piece3 (regenerating it would orphan
 the sealed key4 forever). Birth writes NO user content — content begins only
 after the ceremony completes, so an interrupted birth never strands data.
-Regeneration safety is classification-based rather than location-based:
-registered operational artifacts never block key4 resealing, while encrypted
-config, user content, and every unclassified artifact fail closed. The sandbox
-token backup is a recreatable probe; production token backups require their own
-explicit classification before this model is adopted.
+Piece3 recovery is ordered before any write: a missing or corrupted piece3 may
+be regenerated only when neither sealed key material nor key-dependent state
+exists; otherwise birth refuses before touching it. Regeneration safety is
+classification-based rather than location-based: registered operational
+artifacts never block key4 resealing, while encrypted config, user content,
+and every unclassified artifact fail closed. The sandbox token backup is a
+recreatable probe; production token backups require their own explicit
+classification before this model is adopted.
 
 Birth is also SERIALIZED per user. Idempotency is sufficient only after
 serialization: without a mutex, two overlapping births can write different
@@ -309,22 +312,29 @@ class VaultKeySystem:
             self.provider.create_folder(folder)
         report["steps_completed"].append("structure")
 
-        # Step 2 — piece3: create once, regenerate ONLY if nothing depends on it.
-        # If a sealed key4 exists, piece3 is load-bearing forever — losing it is
-        # unrecoverable BY DESIGN and must be loud. If no sealed key4 exists yet
-        # (crash before/during piece3 write), regeneration is perfectly safe.
+        # Step 2 — piece3: create once, regenerate ONLY when neither sealed key
+        # material nor key-dependent state exists. That check happens before
+        # every write: overwriting a missing/corrupted piece3 first would destroy
+        # the recovery evidence the later key4 refusal is meant to protect.
         piece3 = None
+        sealed_key_exists = self.provider.file_exists(AUTH, SEALED_KEY4_FILE)
         if self.provider.file_exists(AUTH, PIECE3_FILE):
             piece3 = self.provider.download_file(AUTH, PIECE3_FILE)
             if len(piece3) != 32:
-                if self.provider.file_exists(AUTH, SEALED_KEY4_FILE):
+                if sealed_key_exists or self._key_dependent_state_exists():
                     raise VaultStateError(
                         f"piece3 corrupted: expected 32 bytes, found {len(piece3)} — "
-                        "sealed key4 depends on it; unrecoverable by design, NOT reseeded"
+                        "sealed key material or key-dependent state exists; "
+                        "unrecoverable by design, NOT reseeded"
                     )
-                piece3 = None  # pre-seal corruption: safe to regenerate
+                piece3 = None  # no key-dependent state yet: safe to regenerate
             else:
                 report["resumed_from"] = report["resumed_from"] or "piece3-exists"
+        elif sealed_key_exists or self._key_dependent_state_exists():
+            raise VaultStateError(
+                "piece3 missing while sealed key material or key-dependent state exists — "
+                "refusing birth regeneration; unrecoverable by design, NOT reseeded"
+            )
         if piece3 is None:
             piece3 = os.urandom(32)
             self.provider.upload_file(AUTH, PIECE3_FILE, piece3)
