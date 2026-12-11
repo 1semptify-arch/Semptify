@@ -1,3 +1,21 @@
+## Session — 2026-12-11 — parallel JSONL audit entries withhold client identifiers and sensitive document details (crew-backend, task task-f54be57e)
+
+**Context:** `app/core/audit.py` is the parallel JSONL audit system (`logs/audit/audit_*.jsonl`), separate from file-backed `app/core/audit_logger.py` and the admin DB writer. It still serialized `ip_address` and `user_agent` into every audit entry, mirrored those values toward nullable `AdminAuditLog` columns when DB logging was enabled, and its convenience helpers accepted filename-bearing details. The remediation scope was this writer only; schema changes and historical-log cleanup were intentionally excluded.
+
+**Done:**
+- `AuditEntry` now accepts legacy `ip_address`/`user_agent` arguments only as sensitive redaction terms, forcibly keeps the instance fields `None`, and omits both serialized keys from file/webhook payloads.
+- Audit details are recursively stripped of IP, user-agent/device-fingerprint, filename/path, and document-content-like keys before memory, file, database, or webhook persistence. Exact sensitive terms are case-insensitively replaced with `[withheld]`; unmatched IPv4/IPv6 literals (including `:port` and trailing-sentence-period forms) become `[withheld-ip]`; freeform strings remain capped at 500 chars.
+- The opt-in `AdminAuditLog` database mirror no longer populates its nullable `ip_address` or `user_agent` columns. The table/model schema is unchanged and no migration was attempted.
+- `audit_login`, `audit_document_access`, and `audit_security_event` keep backward-compatible signatures but discard client identifiers/filenames before forwarding. `audit_document_access` now records only the action, never the filename.
+- Operational metadata such as `file_size`, `file_type`, `security_risk`, resource IDs, action names, success state, timestamps, and user IDs remains intact.
+- Added `tests/test_audit_privacy.py` with direct-entry, real JSONL file-scan, convenience-helper compatibility, database-mirror, IP literal, and case-insensitive redaction coverage.
+
+**Lock impact:** newly written `logs/audit/audit_*.jsonl` entries no longer contain top-level `ip_address` or `user_agent` keys; consumers must treat those keys as absent rather than `None` in new files. Historical files are untouched and may still contain old keys. The `AdminAuditLog` columns remain present for compatibility but this writer leaves them null. No route, function signature, contract registry, or navigation surface changed.
+
+**Verified:** `py_compile` clean on `app/core/audit.py` and `tests/test_audit_privacy.py`; focused pytest `6/6` passed both as `pytest tests/test_audit_privacy.py -q --noconftest -o addopts=''` and with the normal app conftest (`-o addopts=''`). The tests write real isolated JSONL audit files and scan the emitted bytes for zero synthetic IP/user-agent/filename/content strings and zero sensitive serialized keys while confirming operational fields survive. Targeted Ruff clean with the pre-existing `UP042` enum warning ignored; the unignored targeted Ruff result is still blocked by that pre-existing `AuditAction(str, Enum)` warning, which was not behaviorally changed in this privacy task. `CI=true venv311/python tools/guardrail_engine.py` passed all 10 checks. CRLF-only guardrail noise in `docs/registry/module_contracts_index.json` was restored byte-exactly from HEAD and is not part of the change.
+
+**Caveat:** this does not clean or rotate existing contaminated `logs/audit/*.jsonl` files or historical DB rows; retention/deletion remains a separate operational decision. The independent admin-console DB audit writer still extracts `request.client.host` and the user-agent header and was intake-logged as `intake-842ffa17` rather than fixed outside scope. The sibling `app/core/audit_logger.py` privacy fix remains in its own task branch and is not merged here.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
