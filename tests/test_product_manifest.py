@@ -10,6 +10,8 @@ Validates:
 - Registration API accepts tiers and rejects empty calls
 """
 
+import importlib
+
 import pytest
 
 from app.core.product_manifest import (
@@ -108,6 +110,23 @@ class TestLoadRouter:
 
     def test_load_router_raises_for_missing_required_module(self):
         entry = ModuleEntry(module_path="app.routers.does_not_exist_12345", optional=False)
+        with pytest.raises(RuntimeError):
+            _load_router(entry)
+
+    def test_load_router_returns_none_for_optional_systemerror(self, monkeypatch):
+        def raise_system_error(module_path):
+            raise SystemError("native extension initialization failed")
+
+        monkeypatch.setattr(importlib, "import_module", raise_system_error)
+        entry = ModuleEntry(module_path="app.modules.native_backed_router", optional=True)
+        assert _load_router(entry) is None
+
+    def test_load_router_raises_for_required_systemerror(self, monkeypatch):
+        def raise_system_error(module_path):
+            raise SystemError("native extension initialization failed")
+
+        monkeypatch.setattr(importlib, "import_module", raise_system_error)
+        entry = ModuleEntry(module_path="app.modules.native_backed_router", optional=False)
         with pytest.raises(RuntimeError):
             _load_router(entry)
 

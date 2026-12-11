@@ -1589,7 +1589,7 @@ def _load_router(entry: ModuleEntry):
     try:
         module = importlib.import_module(entry.module_path)
         return getattr(module, entry.router_attr)
-    except (ImportError, AttributeError) as exc:
+    except (ImportError, AttributeError, SystemError) as exc:
         if entry.optional:
             logger.warning(
                 "Router import skipped (%s:%s): %s",

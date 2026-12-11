@@ -250,6 +250,13 @@ These failures have each cost multiple sessions to fix. Read them. Do not cause 
 - **Rule:** If prod logs show "Running upgrade X -> Y" on every boot with no completion and the app reports missing columns, check object ownership (`pg_tables.tableowner`), not just `alembic_version`. Objects created while connected as a non-owner role (Neon Auth `authenticator`, Data API, `neon_service`) cannot be ALTERed by `neondb_owner`; ownership must be transferred by a member of the owning role.
 - **Also:** the app's prod database is `semptifty_db` (note the typo) — NOT the default `neondb` database on the same branch, which carries a stale copy of the schema. Local `.env` Neon URLs with `channel_binding=require` may fail DNS resolution; the working pooler host is `ep-cold-surf-anjssth8-pooler.c-6.us-east-1.aws.neon.tech`.
 
+### 21. Smart App Control Blocking Newly Installed Unsigned Native Wheels
+
+- **What happened:** Windows Smart App Control/WDAC enforcement blocked newly installed unsigned `.pyd` files. `asyncpg` surfaced as `SystemError: execution of module asyncpg.protocol.protocol raised unreported exception` because `litigation_intelligence/storage_layer.py` imported it eagerly even when no PostgreSQL DSN was configured; a `_greenlet` block put the app database into degraded mode.
+- **Fix:** Pin the exact known-good native wheels (`greenlet==3.5.6`, `asyncpg==0.32.0`) in both requirements files, import `asyncpg` lazily only when PostgreSQL storage is actually initialized, and treat `SystemError` like `ImportError` when optional manifest routers load native-backed modules.
+- **Rule:** Never import optional native database drivers at module import time. After changing native dependencies on Windows, verify with normal conftest-backed pytest and a full app startup; check `Microsoft-Windows-CodeIntegrity/Operational` events before assuming the package itself is broken.
+- **Files:** `requirements.txt`, `requirements-render-mvp.txt`, `app/modules/litigation_intelligence/storage_layer.py`, `app/core/product_manifest.py`.
+
 ---
 
 ## � Gap Report — run this before hunting for bugs by hand

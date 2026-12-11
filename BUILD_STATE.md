@@ -86,6 +86,62 @@ provider OAuth handshake was touched.
 
 **Pending:** Brad reviews/merges PR #377. No auto-merge, no production deploy.
 Render deploys remain manual after merge.
+## Session — 2026-12-10 — local asyncpg/greenlet App Control boot blocker fixed (swe-2, task local-asyncpg-greenlet-boot-blocker)
+
+### Guardrail Engine Run — 2026-12-11T01:40:16+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; all are human-approved and non-AI-generated.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** CP-006 item 6. Windows Smart App Control/WDAC is still On with user-mode
+code integrity enforced. Forensics from 2026-12-08 showed Code Integrity blocking
+newly installed unsigned `.pyd` files. `asyncpg` surfaced as
+`SystemError: execution of module asyncpg.protocol.protocol raised unreported exception`
+through the eager litigation-intelligence import and broke normal pytest conftest import;
+a `_greenlet` block put the local app database into degraded mode. The failure was a
+transient/reputation-based local security-policy event, not a reproducible package bug.
+
+**Done:**
+- Pinned exact native wheels in both dependency files: `greenlet==3.5.6`,
+  `asyncpg==0.32.0`.
+- `app/modules/litigation_intelligence/storage_layer.py` no longer imports `asyncpg`
+  at module import time. It imports lazily only when PostgreSQL storage is initialized
+  and treats `ImportError`/`SystemError` as unavailable optional storage.
+- `app/core/product_manifest.py` treats `SystemError` like `ImportError` for optional
+  native-backed routers while still failing required routers loudly.
+- Added regression coverage in `tests/test_litigation_intelligence_storage_import.py`
+  and `tests/test_product_manifest.py`; added Known Failure Registry entry #21.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean on the
+changed storage/test files (`product_manifest.py` still has two pre-existing UP042
+baseline findings); `pip check` clean; direct imports pass for greenlet 3.5.6,
+asyncpg 0.32.0, and SQLAlchemy asyncio. Normal conftest-backed pytest ran without
+`--noconftest`: five focused regression tests passed in 3m56s and
+`tests/module_health/test_litigation_intelligence_lis_router.py` passed in 50.83s.
+Canonical `start-semptify.ps1 -DevMode -Port 8025` reached ALL STAGES COMPLETE in 2.29s
+with Stage 3 database initialization complete, 141 manifest routers registered with
+0 skipped/errors, 148 contract modules loaded with 0 failed, and uvicorn serving.
+IronBee HTTP verification returned `/health` 200 and `/debug/alembic` 200 with
+`step=checked` plus an alembic version, proving a live SQLAlchemy/greenlet DB query.
+A separate full `app.main` import ended with `asyncpg_loaded_at_import=False`; Windows
+Code Integrity produced no greenlet/asyncpg/Semptify events during the final boot window.
+The guardrail engine passed all 11 checks.
+
+**Caveat:** exact pins prevent dependency resolution from floating to new unsigned native
+artifacts, but they cannot override Windows Smart App Control policy. If SAC blocks even
+these hashes again, that is a machine security-policy event to handle deliberately, not a
+Python code regression. The full historical test suite remains slow and has pre-existing
+unrelated failures/coverage-gate noise; this entry does not claim a full-suite pass.
 
 ## Session — 2026-12-10 — lane-one read-page dead-end fixes opened for PR ship (devin/swe-2, task plan-20261210-lane-one-read-page-fix-dead-end-for-phot-189e)
 
