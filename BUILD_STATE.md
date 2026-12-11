@@ -1,3 +1,35 @@
+## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
+
+### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; all are human-approved and non-AI-generated.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** Legal Share reviewer links intentionally carry the reviewer credential in `/r/{token}` and `/api/legal-share/r/{token}`. Archived request logs showed those bearer tokens persisted verbatim in `semptify.requests` paths. The dispatch constraint was to prefer log redaction over changing the share transport.
+
+**Done:**
+- Added `app/core/log_redaction.py`: reviewer-token path segments are rewritten to `[redacted]` while preserving route shape and subpaths.
+- `RequestLoggingMiddleware` and `SlowRequestMiddleware` now use the redacted path for messages, structured extras, and analytics endpoint tracking.
+- `setup_logging()` installs process-wide LogRecord redaction after logging handlers are configured. The record factory covers format strings/arguments, handler filters cover post-construction `extra` fields, and the `uvicorn.access` logger is filtered as defense in depth.
+- Performance-monitor endpoint recording now receives the redacted path instead of the raw reviewer credential.
+- No Legal Share route, token format, link generation, or reviewer transport behavior was changed.
+- Added `tests/test_log_redaction.py` with automated log-scan coverage for middleware logs, structured extras, nested reviewer subpaths, absolute URLs, and the uvicorn access-log format.
+
+**Verified:** `py_compile` clean on `app/core/log_redaction.py`, `app/core/logging_middleware.py`, `app/main.py`, and `tests/test_log_redaction.py`; targeted Ruff clean on the changed helper/middleware/tests; focused pytest `33/33` passed (`tests/test_log_redaction.py`, `app/modules/legal_share/tests/test_lane_one_share.py`, `app/modules/legal_share/tests/test_legal_share.py`). Isolated uvicorn verification on registered port 8025 returned 200 for the calm reviewer page at `/r/<synthetic-token>` and 404 for an unknown nested API share document. IronBee log inspection and the local JSONL archive scan both found zero occurrences of the synthetic raw token while showing `/r/[redacted]` and `/api/legal-share/r/[redacted]` in request-completion and exception log lines. A direct uvicorn-config ordering check confirmed the redaction filter survives uvicorn's own logging reconfiguration. Guardrail engine passed all 10 checks.
+
+**Caveat:** this does not redact Document Center `/api/dc/shared/{share_token}` bearer tokens or storage-provider `access_token` query values; those adjacent high-severity leaks were intake-logged as `intake-c15be0a3` and `intake-2cd5cba6` rather than silently expanding scope. `app/modules/legal_share/tests/test_release.py -q --noconftest -o addopts=''` produced no output for more than 70 seconds and was terminated; those tests are not counted in the 33/33 pass. This entry does not claim a full-suite pass.
+
+
 ## Session — 2026-12-11 — resource pool `ai_assisted` provenance contract opened for PR ship (swe-2, task plan-20261210-resource-pool-amend-contract-to-ai-assis-9882)
 
 **Context:** Brad chose option B on 2026-12-10: Part 3 editorial resources may be
