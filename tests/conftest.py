@@ -80,7 +80,7 @@ async def client() -> AsyncGenerator[AsyncClient, None]:
 
 @pytest.fixture
 async def authenticated_client() -> AsyncGenerator[AsyncClient, None]:
-    """Create authenticated test client with mock session in both cache and database."""
+    """Create authenticated test client with a database-backed mock session."""
     # Use properly formatted user ID: <provider><role><8-char-unique>
     # G=Google, U=User, followed by 8 alphanumeric chars = 10 chars total
     # Use a non-test value so is_valid_user_storage passes and the signed
@@ -90,8 +90,8 @@ async def authenticated_client() -> AsyncGenerator[AsyncClient, None]:
     # Create session in database
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
-    from app.core.key_derivation import encrypt_value as _encrypt_string
     from app.core.database import get_engine
+    from app.core.key_derivation import encrypt_value as _encrypt_string
     from app.core.utc import utc_now
     from app.models.models import Session as SessionModel, StorageConfig, User
 
@@ -147,20 +147,7 @@ async def authenticated_client() -> AsyncGenerator[AsyncClient, None]:
         base_url="http://test",
         cookies={"semptify_uid": sign_user_id(test_uid)},
     ) as ac:
-        # Also inject into memory cache for faster lookups
-        from app.modules.storage.router import SESSIONS
-
-        SESSIONS[test_uid] = {
-            "user_id": test_uid,
-            "provider": "google_drive",
-            "role": "user",
-            "access_token": "mock_access_token",
-            "refresh_token": "mock_refresh_token",
-            "authenticated_at": "2025-11-30T00:00:00",
-        }
         yield ac
-        # Cleanup
-        SESSIONS.pop(test_uid, None)
         token_manager.tokens.pop(test_uid, None)
 
 
