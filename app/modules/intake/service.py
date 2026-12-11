@@ -10,6 +10,11 @@ Creates timestamped, certified records that prove:
 - Processing history
 
 Uses the document registry for integrity verification.
+
+Privacy boundary: notarization records are process-memory only and retain only
+integrity metadata. Tenant-authored filenames, usernames, storage paths,
+free-text metadata, IP addresses, and user agents are accepted only for legacy
+caller compatibility and are discarded before records are constructed.
 """
 
 import hashlib
@@ -23,6 +28,89 @@ from app.core.id_gen import make_id
 from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
+
+PRIVACY_NOT_RETAINED = "not-retained"
+
+_SAFE_STORAGE_PROVIDERS = frozenset(
+    {
+        "google_drive",
+        "googledrive",
+        "gdrive",
+        "dropbox",
+        "onedrive",
+        "r2",
+        "cloudflare_r2",
+        "local",
+    }
+)
+
+_SAFE_FILE_EXTENSIONS = frozenset(
+    {
+        "bmp",
+        "csv",
+        "doc",
+        "docx",
+        "eml",
+        "gif",
+        "heic",
+        "jpeg",
+        "jpg",
+        "m4a",
+        "mov",
+        "mp3",
+        "mp4",
+        "msg",
+        "pdf",
+        "png",
+        "rtf",
+        "tif",
+        "tiff",
+        "txt",
+        "wav",
+        "webp",
+        "xls",
+        "xlsx",
+    }
+)
+
+
+def _safe_storage_provider(value: str | None) -> str:
+    normalized = (value or "").strip().lower()
+    return normalized if normalized in _SAFE_STORAGE_PROVIDERS else "unknown"
+
+
+def _privacy_safe_registry_filename(filename: str, file_hash: str) -> str:
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else "bin"
+    if extension not in _SAFE_FILE_EXTENSIONS:
+        extension = "bin"
+    return f"notarized-{file_hash[:12]}.{extension}"
+
+
+def _privacy_safe_registry_event(entry: Any, user_id: str) -> dict[str, Any]:
+    timestamp = getattr(entry, "timestamp", "")
+    if hasattr(timestamp, "isoformat"):
+        timestamp = timestamp.isoformat()
+
+    action = getattr(entry, "action", "recorded")
+    action = getattr(action, "value", action)
+    action_text = str(action).replace("_", " ")
+
+    actor = getattr(entry, "actor", "system")
+    if actor == "system":
+        safe_actor = "system"
+    elif actor == user_id:
+        safe_actor = user_id
+    else:
+        safe_actor = "user"
+
+    return {
+        "event": "registry",
+        "timestamp": str(timestamp),
+        "actor": safe_actor,
+        "action": f"Registry {action_text}",
+        "hash": getattr(entry, "integrity_hash", None),
+        "location": "registry",
+    }
 
 try:
     from app.services.document_registry import (
@@ -48,15 +136,16 @@ class NotarizationRecord:
     Proves:
     - Document received at specific time
     - Content not tampered with (via hash)
-    - Original filename and metadata
-    - Who uploaded it (user_id)
-    - Where it's stored
+    - Which pseudonymous user uploaded it
+    - Which storage provider category received it
+
+    Sensitive caller-supplied metadata is deliberately not retained.
     """
 
     notarization_id: str  # Unique identifier (SEM-NOT-XXXXX)
     document_id: str  # Vault or system document ID
     user_id: str
-    username: str
+    username: str  # Legacy compatibility field; always blank
 
     # Content verification
     file_hash: str  # SHA-256 of original file
@@ -64,20 +153,20 @@ class NotarizationRecord:
     mime_type: str  # Original MIME type
 
     # Metadata
-    original_filename: str  # Original uploaded filename
-    document_type: str | None  # lease, notice, photo, etc.
-    description: str | None
-    tags: list[str]
+    original_filename: str  # Legacy compatibility field; always blank
+    document_type: str | None  # Legacy compatibility field; never retained
+    description: str | None  # Legacy compatibility field; never retained
+    tags: list[str]  # Legacy compatibility field; always empty
 
     # Location
-    storage_path: str  # Where stored in vault
+    storage_path: str  # Legacy compatibility field; always blank
     storage_provider: str  # google_drive, dropbox, onedrive, local
 
     # Timestamp & Source
     notarized_at: str  # ISO 8601 timestamp
     notarized_by: str  # System that created notarization
-    ip_address: str | None  # IP of uploader
-    user_agent: str | None  # Browser/client info
+    ip_address: str | None  # Legacy compatibility field; never retained
+    user_agent: str | None  # Legacy compatibility field; never retained
 
     # Status
     status: str  # notarized, verified, registered, processing
@@ -90,26 +179,52 @@ class NotarizationRecord:
     upload_method: str = "web"  # web, api, file_picker, etc.
     upload_context: dict[str, Any] | None = None  # additional context
 
+    def __post_init__(self):
+        self.username = ""
+        self.original_filename = ""
+        self.document_type = None
+        self.description = None
+        self.tags = []
+        self.storage_path = ""
+        self.ip_address = None
+        self.user_agent = None
+        self.upload_context = None
+        self.storage_provider = _safe_storage_provider(self.storage_provider)
+        self.notarized_by = "DocumentNotarizationService"
+
     def to_dict(self) -> dict:
         data = asdict(self)
-        if self.upload_context:
-            data["upload_context"] = json.dumps(self.upload_context)
+        data.update(
+            username="",
+            original_filename="",
+            document_type=None,
+            description=None,
+            tags=[],
+            storage_path="",
+            ip_address=None,
+            user_agent=None,
+            upload_context=None,
+            storage_provider=_safe_storage_provider(self.storage_provider),
+            notarized_by="DocumentNotarizationService",
+        )
         return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "NotarizationRecord":
-        if isinstance(data.get("upload_context"), str):
-            data["upload_context"] = json.loads(data["upload_context"])
-        return cls(**data)
+        return cls(**dict(data))
 
     def get_notarization_hash(self) -> str:
         """Generate hash of this notarization record for integrity verification."""
         hashable = {
+            "schema": "notarization-v2",
             "notarization_id": self.notarization_id,
             "document_id": self.document_id,
+            "user_id": self.user_id,
             "file_hash": self.file_hash,
+            "file_size": self.file_size,
+            "mime_type": self.mime_type,
+            "storage_provider": _safe_storage_provider(self.storage_provider),
             "notarized_at": self.notarized_at,
-            "storage_path": self.storage_path,
         }
         content = json.dumps(hashable, sort_keys=True)
         return hashlib.sha256(content.encode()).hexdigest()
@@ -144,8 +259,9 @@ class DocumentNotarizationService:
         file_content=file_bytes,
         filename="lease.pdf",
         user_id="user_123",
-        storage_path="/path/in/vault",
-        document_type="lease"
+        username="",
+        storage_path="",
+        storage_provider="google_drive",
     )
 
     # Later verification
@@ -179,27 +295,38 @@ class DocumentNotarizationService:
         This proves:
         - Document received at specific time
         - Content integrity (via hash)
-        - Original metadata
-        - Storage location
+        - Pseudonymous uploader linkage
+        - Storage provider category
 
         Args:
             file_content: Raw file bytes
-            filename: Original filename
-            user_id: User ID who uploaded
-            username: Username for human readability
-            storage_path: Where document is stored in vault
-            storage_provider: Which cloud provider (google_drive, etc.)
-            document_type: Document classification
-            description: User description of document
-            tags: User tags/labels
-            ip_address: IP address of uploader
-            user_agent: Browser/client information
+            filename: Original filename, used transiently for MIME detection only
+            user_id: Pseudonymous user ID who uploaded
+            username: Legacy compatibility input; discarded
+            storage_path: Legacy compatibility input; discarded
+            storage_provider: Which cloud provider category (google_drive, etc.)
+            document_type: Legacy compatibility input; discarded
+            description: Legacy compatibility input; discarded
+            tags: Legacy compatibility input; discarded
+            ip_address: Legacy compatibility input; discarded
+            user_agent: Legacy compatibility input; discarded
             upload_method: How document was uploaded
-            upload_context: Additional context about upload
+            upload_context: Legacy compatibility input; discarded
 
         Returns:
-            NotarizationRecord with all metadata and hashes
+            NotarizationRecord with privacy-minimized metadata and hashes
         """
+        _ = (
+            username,
+            storage_path,
+            document_type,
+            description,
+            tags,
+            ip_address,
+            user_agent,
+            upload_context,
+        )
+
         # Generate unique identifiers
         notarization_id = self._generate_notarization_id()
         document_id = make_id("doc")
@@ -216,23 +343,23 @@ class DocumentNotarizationService:
             notarization_id=notarization_id,
             document_id=document_id,
             user_id=user_id,
-            username=username,
+            username="",
             file_hash=file_hash,
             file_size=file_size,
             mime_type=mime_type,
-            original_filename=filename,
-            document_type=document_type,
-            description=description,
-            tags=tags or [],
-            storage_path=storage_path,
+            original_filename="",
+            document_type=None,
+            description=None,
+            tags=[],
+            storage_path="",
             storage_provider=storage_provider,
             notarized_at=utc_now().isoformat(),
             notarized_by="DocumentNotarizationService",
-            ip_address=ip_address,
-            user_agent=user_agent,
+            ip_address=None,
+            user_agent=None,
             status="notarized",
             upload_method=upload_method,
-            upload_context=upload_context,
+            upload_context=None,
         )
 
         # Calculate notarization hash
@@ -244,7 +371,7 @@ class DocumentNotarizationService:
                 registry_result = self.registry.register_document(
                     user_id=user_id,
                     content=file_content,
-                    filename=filename,
+                    filename=_privacy_safe_registry_filename(filename, file_hash),
                     mime_type=mime_type,
                 )
                 notarization.registry_id = registry_result.document_id
@@ -256,7 +383,7 @@ class DocumentNotarizationService:
         # Cache in memory
         self._notarizations[notarization_id] = notarization
 
-        logger.info(f"✓ Document notarized: {notarization_id} ({filename} from {username}, {file_size} bytes)")
+        logger.info("Document notarized: %s (%d bytes)", notarization_id, file_size)
 
         return notarization
 
@@ -306,8 +433,8 @@ class DocumentNotarizationService:
             "notarized_at": notarization.notarized_at,
             "file_hash": notarization.file_hash,
             "file_size": notarization.file_size,
-            "original_filename": notarization.original_filename,
-            "storage_location": f"{notarization.storage_provider}:{notarization.storage_path}",
+            "original_filename": PRIVACY_NOT_RETAINED,
+            "storage_location": _safe_storage_provider(notarization.storage_provider),
         }
 
         # If file content provided, verify it matches
@@ -324,8 +451,10 @@ class DocumentNotarizationService:
         # Check registry status
         if notarization.registry_id and self.registry:
             try:
-                registry_status = await self.registry.get_document_status(notarization.registry_id)
-                result["registry_status"] = registry_status
+                registry_doc = self.registry.get_document(notarization.registry_id)
+                if registry_doc:
+                    status = getattr(registry_doc, "status", None)
+                    result["registry_status"] = getattr(status, "value", status)
             except Exception as e:
                 logger.warning(f"Failed to check registry status: {e}")
 
@@ -352,18 +481,18 @@ class DocumentNotarizationService:
             {
                 "event": "upload",
                 "timestamp": notarization.notarized_at,
-                "actor": notarization.username,
-                "action": f"Uploaded {notarization.original_filename}",
+                "actor": notarization.user_id,
+                "action": "Uploaded document",
                 "hash": notarization.file_hash,
-                "location": f"{notarization.storage_provider}:{notarization.storage_path}",
+                "location": _safe_storage_provider(notarization.storage_provider),
             }
         ]
 
         # Get registry chain if available
         if notarization.registry_id and self.registry:
             try:
-                registry_chain = await self.registry.get_chain_of_custody(notarization.registry_id)
-                chain.extend(registry_chain)
+                registry_chain = self.registry.get_custody_chain(notarization.registry_id)
+                chain.extend(_privacy_safe_registry_event(entry, notarization.user_id) for entry in registry_chain)
             except Exception as e:
                 logger.warning(f"Failed to get registry chain: {e}")
 

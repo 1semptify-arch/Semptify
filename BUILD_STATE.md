@@ -1,3 +1,13 @@
+## Session — 2026-12-11 — Notarization records privacy-minimized (crew-backend, task task-f2be19ff)
+
+**Changed:** DocumentNotarizationService now retains only IDs, pseudonymous user IDs, content hash/size/MIME type, normalized storage-provider category, timestamps, status, and certificate hashes. Usernames, original filenames, storage paths, descriptions/tags/upload contexts, IP addresses, and user agents are accepted only as legacy compatibility inputs, discarded before record construction, and nulled again on serialization. The service log line now emits only notarization ID and byte count; registry handoff uses hash-based filenames with allowlisted extensions; verification returns `original_filename="not-retained"` and provider-only `storage_location`; chain-of-custody events are sanitized. Router uploads no longer forward or mutate sensitive notarization metadata. FunctionGroupContract and module_contract descriptions/output metadata were updated in the same commit.
+
+**Lock impact:** Verification response shape is unchanged, but `original_filename` is always the sentinel `not-retained` and `storage_location` no longer includes a storage path. Chain-of-custody upload actions are generic and registry events omit details/IP/device data. A live queue scan found no other open/in-progress task depending on this file; any client relying on exact filenames or paths in those fields must treat them as deliberately removed.
+
+**Verified:** `py_compile` passed for all touched Python files; targeted Ruff passed; pytest `tests/test_notarization_privacy.py` 4/4 and `tests/test_coverage_core_services.py::test_document_notarization_round_trip_and_tamper_paths` 1/1; `CI=true tools/guardrail_engine.py` passed all checks. Runtime uvicorn evidence on port 8029: POST `/api/intake/upload` with `SECRET-TENANT-FILENAME.pdf` returned 200, GET `/api/intake/notarization/<id>` returned `original_filename="not-retained"` and `storage_location="local"`, chain-of-custody returned actor `GUtenant001`/action `Uploaded document`/location `local`, and IronBee log scans of server stdout found zero `SECRET*` or `192.0.2.45` markers while showing only the ID+size notarization log line.
+
+**Pending:** The base DocumentRegistry remains a separate persistent privacy surface tracked by sibling registry containment work; this task only prevents the notarization caller from feeding it tenant filenames. Intake router emoji/checkmark logging still raises pre-existing cp1252 UnicodeEncodeError noise on Windows, logged as intake-9eb2d171 rather than expanded into this scope.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00

@@ -320,10 +320,13 @@ register_function_group(
         title="Intake Verify Notarization (SSOT)",
         description=(
             "CANONICAL verification of a notarization ID. Returns whether the "
-            "notarization is valid, the notary's info, and the document it covers."
+            "privacy-minimized notarization is valid, its content hash and size, "
+            "and the storage provider category. Original filenames, usernames, "
+            "storage paths, IP addresses, and free-text upload metadata are not "
+            "retained or returned."
         ),
         inputs=("notarization_id",),
-        outputs=("valid", "notary", "document_id", "notarized_at"),
+        outputs=("status", "verified", "document_id", "file_hash", "file_size", "notarized_at", "storage_location"),
         dependencies=("app.modules.intake.router",),
         deterministic=True,
     )
@@ -336,10 +339,14 @@ register_function_group(
         title="Intake Chain of Custody (SSOT)",
         description=(
             "CANONICAL chain of custody retrieval for a notarized document. "
-            "Returns the full custody chain from upload to notarization."
+            "Returns privacy-minimized custody events from upload to notarization, "
+            "identifying only the pseudonymous uploader and storage provider "
+            "category. Original filenames, usernames, storage paths, IP addresses, "
+            "device information, and free-text tenant metadata are not retained "
+            "or returned."
         ),
         inputs=("notarization_id",),
-        outputs=("chain", "document_id"),
+        outputs=("events", "notarization_id"),
         dependencies=("app.modules.intake.router",),
         deterministic=True,
     )
