@@ -16,13 +16,7 @@ from typing import Any
 
 from app.core.utc import utc_now
 
-try:
-    import asyncpg
-
-    POSTGRESQL_AVAILABLE = True
-except ImportError:
-    POSTGRESQL_AVAILABLE = False
-    logging.info("asyncpg not available - PostgreSQL storage disabled")
+POSTGRESQL_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
 
@@ -82,9 +76,14 @@ class LitigationStorageLayer:
             logger.info("No PostgreSQL DSN configured - LIS storage disabled")
             return
 
-        if not POSTGRESQL_AVAILABLE:
-            logger.info("PostgreSQL not available - using in-memory storage")
+        try:
+            import asyncpg
+        except (ImportError, SystemError) as exc:
+            POSTGRESQL_AVAILABLE = False
+            logger.info("asyncpg not available - PostgreSQL storage disabled (%s: %s)", type(exc).__name__, exc)
             return
+
+        POSTGRESQL_AVAILABLE = True
 
         try:
             self.pool = await asyncpg.create_pool(self.connection_string, min_size=5, max_size=20, command_timeout=60)
