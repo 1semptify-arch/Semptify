@@ -36,10 +36,10 @@ from typing import Any
 import fitz  # PyMuPDF — renders vault PDF pages for the in-app viewer
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse, Response
-from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import Settings, get_settings
 from app.core.context_envelope import EncounterContext
@@ -608,27 +608,35 @@ async def list_documents(
     )
 
 
-async def _fetch_document_content(
+async def _get_owned_vault_document(
     document_id: str,
-    access_token: str | None,
     user: StorageUser,
     db: AsyncSession,
-) -> tuple[VaultIndexDB, bytes]:
-    """Look up a vault document and download its bytes from the user's provider.
+    *,
+    not_found_detail: str = "Document not found",
+) -> VaultIndexDB:
+    """Look up a vault index row only when it belongs to the authenticated user."""
+    result = await db.execute(
+        select(VaultIndexDB).where(
+            VaultIndexDB.vault_id == document_id,
+            VaultIndexDB.user_id == user.user_id,
+        )
+    )
+    db_doc = result.scalar_one_or_none()
+    if not db_doc:
+        raise HTTPException(status_code=404, detail=not_found_detail)
+    return db_doc
 
-    Shared by the download and page-preview endpoints — one fetch path, one
-    set of errors. Raises HTTPException on missing document, token, provider,
-    or content.
-    """
+
+async def _download_document_content(
+    db_doc: VaultIndexDB,
+    access_token: str | None,
+    user: StorageUser,
+) -> bytes:
+    """Download bytes for an already-authorized vault index row."""
     real_token = access_token or user.access_token
     if not real_token:
         raise HTTPException(status_code=400, detail="access_token required")
-
-    # Look up the document in the vault index.
-    result = await db.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == document_id))
-    db_doc = result.scalar_one_or_none()
-    if not db_doc:
-        raise HTTPException(status_code=404, detail="Document not found")
 
     provider_name = user.provider.value if hasattr(user.provider, "value") else str(user.provider)
     try:
@@ -651,6 +659,21 @@ async def _fetch_document_content(
     if not file_content:
         raise HTTPException(status_code=404, detail="Document content not found")
 
+    return file_content
+
+
+async def _fetch_document_content(
+    document_id: str,
+    access_token: str | None,
+    user: StorageUser,
+    db: AsyncSession,
+) -> tuple[VaultIndexDB, bytes]:
+    """Look up an owned vault document and download its bytes from the user's provider.
+
+    Raises HTTPException on missing document, token, provider, or content.
+    """
+    db_doc = await _get_owned_vault_document(document_id, user, db)
+    file_content = await _download_document_content(db_doc, access_token, user)
     return db_doc, file_content
 
 
@@ -699,21 +722,21 @@ _PREVIEW_CACHE_MAX_ITEMS = 8
 _preview_bytes_cache: "OrderedDict[str, tuple[float, bytes]]" = OrderedDict()
 
 
-def _preview_cached_bytes(document_id: str) -> bytes | None:
-    hit = _preview_bytes_cache.get(document_id)
+def _preview_cached_bytes(cache_key: str) -> bytes | None:
+    hit = _preview_bytes_cache.get(cache_key)
     if not hit:
         return None
     cached_at, content = hit
     if time.monotonic() - cached_at > _PREVIEW_CACHE_TTL_S:
-        _preview_bytes_cache.pop(document_id, None)
+        _preview_bytes_cache.pop(cache_key, None)
         return None
-    _preview_bytes_cache.move_to_end(document_id)
+    _preview_bytes_cache.move_to_end(cache_key)
     return content
 
 
-def _preview_store_bytes(document_id: str, content: bytes) -> None:
-    _preview_bytes_cache[document_id] = (time.monotonic(), content)
-    _preview_bytes_cache.move_to_end(document_id)
+def _preview_store_bytes(cache_key: str, content: bytes) -> None:
+    _preview_bytes_cache[cache_key] = (time.monotonic(), content)
+    _preview_bytes_cache.move_to_end(cache_key)
     while len(_preview_bytes_cache) > _PREVIEW_CACHE_MAX_ITEMS:
         _preview_bytes_cache.popitem(last=False)
 
@@ -751,17 +774,12 @@ async def preview_document_page(
     pages so the viewer can label "Page N of M". Documents that cannot be
     rendered (non-PDF, encrypted, corrupt) return 415.
     """
-    file_content = _preview_cached_bytes(document_id)
+    db_doc = await _get_owned_vault_document(document_id, user, db)
+    cache_key = f"{user.user_id}:{document_id}"
+    file_content = _preview_cached_bytes(cache_key)
     if file_content is None:
-        db_doc, file_content = await _fetch_document_content(document_id, access_token, user, db)
-        _preview_store_bytes(document_id, file_content)
-    else:
-        result = await db.execute(
-            select(VaultIndexDB).where(VaultIndexDB.vault_id == document_id)
-        )
-        db_doc = result.scalar_one_or_none()
-        if not db_doc:
-            raise HTTPException(status_code=404, detail="Document not found")
+        file_content = await _download_document_content(db_doc, access_token, user)
+        _preview_store_bytes(cache_key, file_content)
 
     try:
         png, page_count = await run_in_threadpool(
@@ -799,10 +817,9 @@ async def get_certificate(
     """
     Get the certification details for a document.
     """
-    result = await db.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == document_id))
-    db_doc = result.scalar_one_or_none()
-    if not db_doc:
-        raise HTTPException(status_code=404, detail="Certificate not found")
+    db_doc = await _get_owned_vault_document(
+        document_id, user, db, not_found_detail="Certificate not found"
+    )
 
     real_token = access_token or user.access_token
     if not real_token:
@@ -845,9 +862,8 @@ async def delete_document(
     Delete a document from the user's cloud storage vault.
     Note: Certificates are kept for audit trail.
     """
-    result = await db.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == document_id))
-    db_doc = result.scalar_one_or_none()
-    if not db_doc or not db_doc.storage_path:
+    db_doc = await _get_owned_vault_document(document_id, user, db)
+    if not db_doc.storage_path:
         raise HTTPException(status_code=404, detail="Document not found")
 
     real_token = access_token or user.access_token
@@ -860,7 +876,19 @@ async def delete_document(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    await storage.delete_file(db_doc.storage_path)
+    try:
+        deleted = await storage.delete_file(db_doc.storage_path)
+    except Exception as e:
+        raise_for_storage_error(e, default_detail="Document delete failed")
+    if not deleted:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "We couldn't confirm the document was deleted from cloud storage, "
+                "so your vault record was kept"
+            ),
+        )
+
     await db.delete(db_doc)
     await db.commit()
 

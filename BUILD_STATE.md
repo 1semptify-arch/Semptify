@@ -1,3 +1,33 @@
+## Session — 2026-12-11 — Vault router ownership containment and failure-safe deletion (crew-backend, task task-98a5567c)
+
+### Guardrail Engine Run — 2026-12-11T16:00:01+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** High-priority vault-index audit follow-up. The current server-side vault router allowed any authenticated user who knew a `vault_id` to download, preview, read certificate metadata for, or delete another tenant's document row, and `delete_document` removed the index row without checking whether cloud deletion succeeded. Scope was immediate containment in the existing router only: no zero-possession migration, no data migration, no onboarding change, and no provider-interface redesign.
+
+**Done:**
+- Added an owner-scoped vault-index lookup in `app/modules/vault/router.py`. Download, PDF page preview, certificate metadata, and deletion now resolve a `vault_id` only when `VaultIndexDB.user_id` matches the authenticated user; foreign and missing IDs both return 404 before any provider access or cloud mutation.
+- PDF preview now authorizes before reading its byte cache, and cache keys are scoped by user plus document ID as defense in depth.
+- Document deletion now treats provider `delete_file()` as unconfirmed unless it returns truthy. A false return produces 502 and preserves the vault index row; provider exceptions are translated through the existing storage-error helper without touching the row; only confirmed deletion removes the row and returns 204.
+- Added `tests/test_vault_router_security.py` covering owner happy paths, foreign download/preview/certificate/delete denial, cache-order regression, false deletion preservation, exception preservation, and successful deletion.
+
+**Verified:** `py_compile` clean on `app/modules/vault/router.py` and `tests/test_vault_router_security.py`; targeted Ruff clean on both files; focused pytest `tests/test_vault_router_security.py -q --no-cov` passed 9/9 in 440.17s. Runtime verification used the registered ad-hoc port 8025 with an isolated pre-warmed SQLite database and a file-controlled fake storage provider (no real cloud provider or tenant data): the real uvicorn app returned owner download/certificate 200, foreign download/preview/certificate/delete 404, owner delete false 502 with the row preserved, owner delete true 204 with the row removed, zero provider calls for the victim path, exactly two owner delete attempts, and the victim row still present at the end — 12/12 runtime checks passed. After final error-copy formatting, the deletion-failure regression test was rerun and passed 1/1 in 60.67s. Guardrail engine passed all 10 checks in 26.74s.
+
+**Caveat:** this was not a full-suite run and did not call a real cloud provider. The runtime provider double was required because live provider behavior is outside this task and real tenant/provider access must not be used for verification. Adjacent out-of-scope findings were logged as `intake-e5c733ec` (delete endpoint still uses yellow rather than red access) and `intake-09359402` (successful DB-row deletion does not invalidate the legacy in-memory vault metadata cache).
+
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00

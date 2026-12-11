@@ -1,0 +1,231 @@
+"""Regression tests for vault router ownership checks and deletion safety."""
+
+import importlib
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import fitz
+import pytest
+from sqlalchemy import select
+
+from app.core.vault_paths import VAULT_DOCUMENTS
+from app.models.models import User, VaultIndexDB
+
+vault_router = importlib.import_module("app.modules.vault.router")
+
+OWNER_USER_ID = "GUowner123"
+VICTIM_USER_ID = "GUvictim12"
+
+
+def _vault_row(vault_id: str, user_id: str, filename: str) -> VaultIndexDB:
+    safe_filename = f"{vault_id}.pdf"
+    return VaultIndexDB(
+        vault_id=vault_id,
+        user_id=user_id,
+        filename=filename,
+        safe_filename=safe_filename,
+        sha256_hash="a" * 64,
+        file_size=128,
+        mime_type="application/pdf",
+        storage_path=f"{VAULT_DOCUMENTS}/{safe_filename}",
+        provider_file_id=None,
+        storage_provider="google_drive",
+        document_type="lease",
+        certificate_id=None,
+        source_module="test",
+    )
+
+
+async def _insert_vault_row(db_session, *, vault_id: str, user_id: str, filename: str) -> VaultIndexDB:
+    if user_id != OWNER_USER_ID:
+        db_session.add(
+            User(
+                id=user_id,
+                primary_provider="google_drive",
+                storage_user_id=user_id,
+                default_role="user",
+            )
+        )
+    row = _vault_row(vault_id, user_id, filename)
+    db_session.add(row)
+    await db_session.commit()
+    return row
+
+
+def _patch_storage(monkeypatch, *, content: bytes = b"document-bytes", delete_result: bool = True):
+    provider = SimpleNamespace(
+        download_file=AsyncMock(return_value=content),
+        delete_file=AsyncMock(return_value=delete_result),
+    )
+    monkeypatch.setattr(vault_router, "get_provider", lambda *args, **kwargs: provider)
+    return provider
+
+
+def _blank_pdf_bytes() -> bytes:
+    pdf = fitz.open()
+    try:
+        pdf.new_page()
+        return pdf.tobytes()
+    finally:
+        pdf.close()
+
+
+@pytest.mark.anyio
+async def test_owner_can_download_own_vault_document(authenticated_client, db_session, monkeypatch):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-owner-dl",
+        user_id=OWNER_USER_ID,
+        filename="owner-lease.pdf",
+    )
+    provider = _patch_storage(monkeypatch, content=b"owner-document-bytes")
+
+    response = await authenticated_client.get(f"/api/vault/{row.vault_id}/download")
+
+    assert response.status_code == 200
+    assert response.content == b"owner-document-bytes"
+    provider.download_file.assert_awaited_once_with(row.storage_path)
+
+
+@pytest.mark.anyio
+async def test_owner_can_preview_own_vault_pdf(authenticated_client, db_session, monkeypatch):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-owner-preview",
+        user_id=OWNER_USER_ID,
+        filename="owner-preview.pdf",
+    )
+    provider = _patch_storage(monkeypatch, content=_blank_pdf_bytes())
+
+    response = await authenticated_client.get(f"/api/vault/{row.vault_id}/preview.png?page=1")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("image/png")
+    assert response.headers["x-page-count"] == "1"
+    provider.download_file.assert_awaited_once_with(row.storage_path)
+
+
+@pytest.mark.anyio
+async def test_foreign_vault_document_cannot_download(authenticated_client, db_session, monkeypatch):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-foreign-dl",
+        user_id=VICTIM_USER_ID,
+        filename="victim-lease.pdf",
+    )
+    provider = _patch_storage(monkeypatch, content=b"victim-document-bytes")
+
+    response = await authenticated_client.get(f"/api/vault/{row.vault_id}/download")
+
+    assert response.status_code == 404
+    assert response.content != b"victim-document-bytes"
+    provider.download_file.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_foreign_vault_document_cannot_use_preview_cache(authenticated_client, db_session):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-foreign-preview",
+        user_id=VICTIM_USER_ID,
+        filename="victim-preview.pdf",
+    )
+    attacker_cache_key = f"{OWNER_USER_ID}:{row.vault_id}"
+    vault_router._preview_bytes_cache[attacker_cache_key] = (time.monotonic(), _blank_pdf_bytes())
+    try:
+        response = await authenticated_client.get(f"/api/vault/{row.vault_id}/preview.png")
+    finally:
+        vault_router._preview_bytes_cache.pop(attacker_cache_key, None)
+
+    assert response.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_foreign_vault_document_certificate_metadata_not_exposed(authenticated_client, db_session, monkeypatch):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-foreign-cert",
+        user_id=VICTIM_USER_ID,
+        filename="victim-private-name.pdf",
+    )
+    provider = _patch_storage(monkeypatch)
+
+    response = await authenticated_client.get(f"/api/vault/{row.vault_id}/certificate")
+
+    assert response.status_code == 404
+    assert "victim-private-name.pdf" not in response.text
+    provider.download_file.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_foreign_vault_document_cannot_delete_index_row(authenticated_client, db_session, monkeypatch):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-foreign-delete",
+        user_id=VICTIM_USER_ID,
+        filename="victim-delete.pdf",
+    )
+    provider = _patch_storage(monkeypatch)
+
+    response = await authenticated_client.delete(f"/api/vault/{row.vault_id}")
+
+    assert response.status_code == 404
+    provider.delete_file.assert_not_called()
+    result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
+    assert result.scalar_one_or_none() is not None
+
+
+@pytest.mark.anyio
+async def test_owner_delete_failure_preserves_index_row(authenticated_client, db_session, monkeypatch):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-owner-delete-fails",
+        user_id=OWNER_USER_ID,
+        filename="owner-delete-fails.pdf",
+    )
+    provider = _patch_storage(monkeypatch, delete_result=False)
+
+    response = await authenticated_client.delete(f"/api/vault/{row.vault_id}")
+
+    assert response.status_code == 502
+    provider.delete_file.assert_awaited_once_with(row.storage_path)
+    result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
+    assert result.scalar_one_or_none() is not None
+
+
+@pytest.mark.anyio
+async def test_owner_delete_exception_preserves_index_row(authenticated_client, db_session, monkeypatch):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-owner-delete-error",
+        user_id=OWNER_USER_ID,
+        filename="owner-delete-error.pdf",
+    )
+    provider = _patch_storage(monkeypatch)
+    provider.delete_file.side_effect = RuntimeError("provider unavailable")
+
+    response = await authenticated_client.delete(f"/api/vault/{row.vault_id}")
+
+    assert response.status_code == 500
+    provider.delete_file.assert_awaited_once_with(row.storage_path)
+    result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
+    assert result.scalar_one_or_none() is not None
+
+
+@pytest.mark.anyio
+async def test_owner_delete_success_removes_index_row(authenticated_client, db_session, monkeypatch):
+    row = await _insert_vault_row(
+        db_session,
+        vault_id="doc-owner-delete-ok",
+        user_id=OWNER_USER_ID,
+        filename="owner-delete-ok.pdf",
+    )
+    provider = _patch_storage(monkeypatch, delete_result=True)
+
+    response = await authenticated_client.delete(f"/api/vault/{row.vault_id}")
+
+    assert response.status_code == 204
+    provider.delete_file.assert_awaited_once_with(row.storage_path)
+    result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
+    assert result.scalar_one_or_none() is None
