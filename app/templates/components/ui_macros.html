@@ -143,8 +143,8 @@
 {% macro privacy_note() %}
 {% call info_box("info") %}
     <strong>Privacy note:</strong> Your documents are stored in <em>your</em> cloud storage.
-    Semptify processes only a metadata overlay (key dates, parties, document type).
-    Full documents never touch our servers.
+    Semptify reads them through your connection to pull out key dates, parties, and document type.
+    Those details are saved back to your vault; Semptify does not keep copies of your full documents.
 {% endcall %}
 {% endmacro %}
 
