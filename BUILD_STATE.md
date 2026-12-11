@@ -8,20 +8,21 @@ correctness dependence on process-local state; adjacent hardening observations
 found during the audit were logged internally as out-of-scope follow-ups.
 
 **Done:**
-- Opened PR #377: `swe2/storage-sessions-db-backed` → `main`; initial commit `d64e2e8e`.
+- Opened PR #377: `swe2/storage-sessions-db-backed` → `main`; implementation commits `d64e2e8e` and `3c7b9563`.
 - `app/modules/storage/router.py`: removed both legacy memory maps and every
   read/write/fallback/cleanup path. `get_session_from_db()` now returns only a
   decrypted database session; `save_session_to_db()` writes only the database;
-  OAuth initiation persists only `oauth_states`; callback accepts and consumes
-  only database state (still single-use); reconnect/logout no longer touch a
-  process-local storage-session mirror.
+  OAuth initiation persists only `oauth_states`; callback consumes database
+  state atomically before validation so concurrent instances cannot redeem the
+  same state; reconnect/logout no longer touch a process-local storage-session
+  mirror.
 - `tests/conftest.py`: the authenticated-client fixture now seeds only the
   encrypted database-backed session row, while retaining the separate provider
   token-cache seed it already needed for token resolution.
 - Added `tests/test_storage_session_persistence.py` covering absence of the
   legacy module attributes, cross-connection database round-trip, memory-only
   state being ignored/rejected, OAuth-initiation persistence, callback state
-  consumption, persisted-session reconstruction, and cookie issuance.
+  consumption/replay rejection, persisted-session reconstruction, and cookie issuance.
 
 **Verified:** `py_compile` clean on core/touched files; targeted Ruff clean;
 `pytest tests/test_storage_session_persistence.py -q --no-cov` 6/6;
