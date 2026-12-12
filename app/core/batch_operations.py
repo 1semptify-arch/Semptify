@@ -26,7 +26,6 @@ class BatchOperationType(Enum):
     """Batch operation types."""
 
     UPLOAD = "upload"
-    DELETE = "delete"
     EXPORT = "export"
     IMPORT = "import"
     MOVE = "move"
@@ -417,28 +416,6 @@ async def batch_upload_handler(items: list[BatchItem], settings: dict[str, Any])
     return results
 
 
-async def batch_delete_handler(items: list[BatchItem], settings: dict[str, Any]) -> list[dict[str, Any]]:
-    """Handle batch delete operation."""
-    results = []
-
-    for item in items:
-        try:
-            # Simulate delete processing
-            await asyncio.sleep(0.05)  # Simulate processing time
-
-            results.append(
-                {
-                    "success": True,
-                    "item_id": item.item_id,
-                    "data": {"deleted_at": utc_now().isoformat(), "document_id": item.data.get("document_id")},
-                }
-            )
-        except Exception as e:
-            results.append({"success": False, "item_id": item.item_id, "error": str(e)})
-
-    return results
-
-
 async def batch_export_handler(items: list[BatchItem], settings: dict[str, Any]) -> list[dict[str, Any]]:
     """Handle batch export operation."""
     results = []
@@ -496,7 +473,6 @@ def get_batch_processor() -> BatchProcessor:
 
         # Register default handlers
         _batch_processor.register_handler(BatchOperationType.UPLOAD, batch_upload_handler)
-        _batch_processor.register_handler(BatchOperationType.DELETE, batch_delete_handler)
         _batch_processor.register_handler(BatchOperationType.EXPORT, batch_export_handler)
 
     return _batch_processor

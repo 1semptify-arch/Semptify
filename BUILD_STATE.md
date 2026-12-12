@@ -1,3 +1,32 @@
+## Session — 2026-12-12 — Pretend-success batch delete contained (crew-backend, task task-017870c7)
+
+### Guardrail Engine Run — 2026-12-12T10:55:37+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** batch delete reported destructive success without deleting a storage object or vault-index row. The zero-possession teardown remains unmerged, so this task deliberately contained the dishonest batch surface rather than implementing a new deletion feature against a moving vault design.
+
+**Done:**
+- Removed `BatchOperationType.DELETE`, `batch_delete_handler`, and DELETE handler registration from `app/core/batch_operations.py`; delete is now rejected before an in-memory batch operation can be created.
+- Removed `POST /api/batch/delete/prepare`, delete advertising in `/api/batch/supported-operations`, and delete copy in the batch creation API contract.
+- Removed the dead `batch_prepare_batch_delete` FunctionGroupContract and updated the batch module contract plus the B-side display-window map from 11 to 10 groups.
+- Added `tests/test_batch_delete_containment.py` covering enum removal, no registered delete handler, creation rejection, route removal, supported-operation advertising, and contract artifact cleanup.
+
+**Verified:** `py_compile` clean on the ship-check core files plus every touched Python file; targeted Ruff clean on the touched Python files; focused pytest `8/8` passed in `tests/test_batch_delete_containment.py`; module health `1/1` passed in `tests/module_health/test_batch.py`. Isolated uvicorn verification on registered port 8027 used an in-memory admin test session with provider validation stubbed to avoid external OAuth traffic: authenticated `GET /api/batch/supported-operations` returned 200 with no `delete` operation, authenticated `POST /api/batch/create` with `operation_type: delete` returned 400 `Invalid operation type: delete`, and authenticated `POST /api/batch/delete/prepare` returned 404. IronBee backend trace ids: supported-operations `c7a554e0ea7f3063d5dff4dc4f4736bc`, create-delete `4f5e5c7369294e954b83210db48c506a`, delete-prepare `f09b578366617cebe46fbc7e3d8c9309`. Guardrail engine passed all 10 checks. Port 8027 was free after the verification server stopped.
+
+**Caveat:** this entry does not claim a full-suite pass. Adjacent non-destructive batch upload/export machinery still fabricates success, and several non-delete operation types remain advertised without handlers; that separate high-severity honesty problem was intake-logged as `intake-95f862aa` rather than scope-expanded into this destructive-action containment task. The separate operation-rollup issue where a batch can be marked `COMPLETED` even when item results failed was intake-logged as `intake-d24d25fc`. A separate high-severity capability-gate bypass for bearer-only authentication was intake-logged as `intake-d46de48d`.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00

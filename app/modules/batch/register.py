@@ -112,19 +112,6 @@ register_function_group(
 register_function_group(
     FunctionGroupContract(
         module="batch",
-        group_name="batch_prepare_batch_delete",
-        title="Batch Prepare Batch Delete (POST) (SSOT)",
-        description="POST /delete/prepare",
-        inputs=(),
-        outputs=("result",),
-        dependencies=("app.modules.batch.router",),
-        deterministic=False,
-    )
-)
-
-register_function_group(
-    FunctionGroupContract(
-        module="batch",
         group_name="batch_prepare_batch_export",
         title="Batch Prepare Batch Export (POST) (SSOT)",
         description="POST /export/prepare",
