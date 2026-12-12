@@ -42,11 +42,7 @@ from app.core.id_gen import make_id
 from app.core.security import StorageUser, green_access
 from app.core.utc import utc_now
 from app.core.vault_paths import VAULT_TIMELINE_EVENTS_FILE
-from app.models.models import (
-    Document as DocumentModel,
-    VaultIndexDB,
-    VaultItem,
-)
+from app.models.models import VaultItem
 from app.services.unified_overlay_manager import UnifiedOverlayManager
 
 router = APIRouter(
@@ -397,111 +393,62 @@ async def _load_cloud_timeline_events(user: StorageUser) -> list[dict[str, Any]]
     return []
 
 
+def _coerce_timeline_dt(value) -> datetime | None:
+    """Parse vault.db TEXT timestamps into aware datetimes for comparisons."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt
+
+
 async def _load_db_documents(
     session: AsyncSession, user_id: str, start_date: datetime | None, end_date: datetime | None, date_axis: DateAxis
 ) -> list[TimelineItem]:
-    """Load documents from database, respecting event/received/uploaded timestamps."""
-    query = select(DocumentModel).where(DocumentModel.user_id == user_id)
+    """Load documents from the tenant's vault.db manifest.
 
-    # The display/sort date for a document depends on the requested date axis.
-    # Fallback chains keep the timeline usable even when only one date is set.
-    if date_axis == DateAxis.EVENT_TIME:
-        display_col = func.coalesce(DocumentModel.event_date, DocumentModel.received_date, DocumentModel.uploaded_at)
-    elif date_axis == DateAxis.RECORD_TIME:
-        display_col = func.coalesce(DocumentModel.received_date, DocumentModel.event_date, DocumentModel.uploaded_at)
-    else:  # DateAxis.ENTRY_TIME
-        display_col = DocumentModel.uploaded_at
+    ``session`` is retained only because the endpoint loads sibling SQL-backed
+    sources in one block; document metadata itself never comes from Postgres.
+    """
+    _ = session
+    from app.services.vault_upload_service import get_vault_service
 
-    if start_date:
-        query = query.where(display_col >= start_date)
-    if end_date:
-        query = query.where(display_col <= end_date)
+    try:
+        documents = await get_vault_service().get_user_documents(user_id)
+    except Exception as exc:
+        logger.warning("timeline: vault document load failed for %s: %s", user_id[:8], exc)
+        return []
 
-    query = query.order_by(display_col.desc())
-
-    result = await session.execute(query)
-    documents = result.scalars().all()
-
-    items = []
+    rows = []
     for doc in documents:
-        uploaded_at = doc.uploaded_at or utc_now()
-
-        # Real-world dates (may be None)
-        event_dt = doc.event_date
-        record_dt = doc.received_date
-
-        # Choose display date based on axis
-        if date_axis == DateAxis.EVENT_TIME:
-            display_dt = event_dt or record_dt or uploaded_at
-        elif date_axis == DateAxis.RECORD_TIME:
-            display_dt = record_dt or event_dt or uploaded_at
-        else:  # DateAxis.ENTRY_TIME
-            display_dt = uploaded_at
-
-        icon, color = _get_icon_and_color(ItemType.DOCUMENT, doc.document_type, False, Urgency.NORMAL)
-
-        items.append(
-            TimelineItem(
-                id=doc.id,
-                item_type=ItemType.DOCUMENT,
-                title=doc.filename or doc.original_filename or "Untitled Document",
-                description=doc.description,
-                date_display=_format_date(display_dt) or "",
-                event_date=_format_date(event_dt),
-                record_date=_format_date(record_dt),
-                entry_date=_format_date(uploaded_at) or "",
-                is_evidence=doc.is_privileged or False,  # Could be refined
-                urgency=Urgency.NORMAL,
-                item_subtype=doc.document_type,
-                icon=icon,
-                color=color,
-                source="upload",
-                document_id=doc.id,
-                tags=doc.tags.split(",") if doc.tags else [],
-            )
-        )
-
-    return items
-
-
-async def _load_db_vault_index_documents(
-    session: AsyncSession, user_id: str, start_date: datetime | None, end_date: datetime | None, date_axis: DateAxis
-) -> list[TimelineItem]:
-    """Load vault-index documents from database, honoring event/received/uploaded timestamps."""
-    query = select(VaultIndexDB).where(VaultIndexDB.user_id == user_id)
-
-    if date_axis == DateAxis.EVENT_TIME:
-        display_col = func.coalesce(VaultIndexDB.event_date, VaultIndexDB.received_date, VaultIndexDB.uploaded_at)
-    elif date_axis == DateAxis.RECORD_TIME:
-        display_col = func.coalesce(VaultIndexDB.received_date, VaultIndexDB.event_date, VaultIndexDB.uploaded_at)
-    else:  # DateAxis.ENTRY_TIME / UPLOADED_AT
-        display_col = VaultIndexDB.uploaded_at
-
-    if start_date:
-        query = query.where(display_col >= start_date)
-    if end_date:
-        query = query.where(display_col <= end_date)
-
-    query = query.order_by(display_col.desc())
-
-    result = await session.execute(query)
-    documents = result.scalars().all()
-
-    items = []
-    for doc in documents:
-        uploaded_at = doc.uploaded_at or utc_now()
-        event_dt = doc.event_date
-        record_dt = doc.received_date
+        uploaded_at = _coerce_timeline_dt(doc.uploaded_at) or utc_now()
+        event_dt = _coerce_timeline_dt(doc.event_date)
+        record_dt = _coerce_timeline_dt(doc.received_date)
 
         if date_axis == DateAxis.EVENT_TIME:
             display_dt = event_dt or record_dt or uploaded_at
         elif date_axis == DateAxis.RECORD_TIME:
             display_dt = record_dt or event_dt or uploaded_at
-        else:
+        else:  # DateAxis.ENTRY_TIME / UPLOADED_AT
             display_dt = uploaded_at
 
-        icon, color = _get_icon_and_color(ItemType.DOCUMENT, doc.document_type, False, Urgency.NORMAL)
+        if start_date and display_dt < start_date:
+            continue
+        if end_date and display_dt > end_date:
+            continue
+        rows.append((display_dt, doc, uploaded_at, event_dt, record_dt))
 
+    rows.sort(key=lambda row: row[0], reverse=True)
+    items = []
+    for display_dt, doc, uploaded_at, event_dt, record_dt in rows:
+        icon, color = _get_icon_and_color(ItemType.DOCUMENT, doc.document_type, False, Urgency.NORMAL)
         items.append(
             TimelineItem(
                 id=doc.vault_id,
@@ -512,14 +459,14 @@ async def _load_db_vault_index_documents(
                 event_date=_format_date(event_dt),
                 record_date=_format_date(record_dt),
                 entry_date=_format_date(uploaded_at) or "",
-                is_evidence=doc.integrity_status == "verified",
+                is_evidence=doc.integrity_status == "verified" or bool(doc.registry_id),
                 urgency=Urgency.NORMAL,
                 item_subtype=doc.document_type,
                 icon=icon,
                 color=color,
                 source="vault",
                 document_id=doc.vault_id,
-                tags=doc.tags.split(",") if doc.tags else [],
+                tags=list(doc.tags or []),
             )
         )
 
@@ -890,11 +837,6 @@ async def get_unified_timeline(
             docs = await _load_db_documents(session, user.user_id, start_date, end_date, request.date_axis)
             all_items.extend(docs)
 
-            vault_docs = await _load_db_vault_index_documents(
-                session, user.user_id, start_date, end_date, request.date_axis
-            )
-            all_items.extend(vault_docs)
-
         if ItemType.TIMELINE_EVENT in request.item_types:
             events = await _load_db_timeline_events(
                 session, user.user_id, start_date, end_date, request.date_axis, request.evidence_only
@@ -993,13 +935,18 @@ async def get_date_range_info(
     Useful for setting up the timeline slider/selector on the frontend.
     """
     async with get_db_session() as session:
-        # Documents
-        doc_result = await session.execute(
-            select(func.min(DocumentModel.uploaded_at), func.max(DocumentModel.uploaded_at)).where(
-                DocumentModel.user_id == user.user_id
-            )
-        )
-        doc_min, doc_max = doc_result.first() or (None, None)
+        # Documents (tenant vault.db manifest, never the retired SQL tables)
+        from app.services.vault_upload_service import get_vault_service
+
+        try:
+            vault_docs = await get_vault_service().get_user_documents(user.user_id)
+        except Exception:
+            vault_docs = []
+        doc_entry_dates = [d for d in (_coerce_timeline_dt(doc.uploaded_at) for doc in vault_docs) if d]
+        doc_event_dates = [d for d in (_coerce_timeline_dt(doc.event_date) for doc in vault_docs) if d]
+        doc_record_dates = [d for d in (_coerce_timeline_dt(doc.received_date) for doc in vault_docs) if d]
+        doc_min = min(doc_entry_dates) if doc_entry_dates else None
+        doc_max = max(doc_entry_dates) if doc_entry_dates else None
 
         # Timeline events (vault overlays)
         from app.services.timeline_store import list_events_for_user_id
@@ -1023,8 +970,8 @@ async def get_date_range_info(
         vault_row = vault_result.first()
 
         # Combine all
-        all_event = [evt_min, evt_max] + (list(vault_row[0:2]) if vault_row else [])
-        all_record = list(vault_row[2:4]) if vault_row else []
+        all_event = doc_event_dates + [evt_min, evt_max] + (list(vault_row[0:2]) if vault_row else [])
+        all_record = doc_record_dates + (list(vault_row[2:4]) if vault_row else [])
         all_entry = [doc_min, doc_max, evt_min, evt_max] + (list(vault_row[4:6]) if vault_row else [])
 
         valid_event = [d for d in all_event if d]

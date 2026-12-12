@@ -49,7 +49,7 @@ async def create_document_share(
     docs: list[dict] = []
     vault_service = get_vault_service()
     for vid in vault_ids:
-        doc = await vault_service.get_document(vid)
+        doc = await vault_service.get_document(user.user_id, vid)
         if doc is None or doc.user_id != user.user_id:
             return None  # one generic failure — never echo which id failed (G5.8)
         docs.append({"id": vid, "name": doc.filename or doc.safe_filename})

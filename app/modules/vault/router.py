@@ -60,7 +60,7 @@ from app.core.vault_paths import (
     VAULT_CERTIFICATES,
     VAULT_DOCUMENTS,
 )
-from app.models.models import VaultIndexDB, VaultItem
+from app.models.models import VaultItem
 from app.modules.vault.envelopes import (
     get_vault_upload_page,
     vault_document_to_object_envelope,
@@ -391,16 +391,12 @@ async def copy_from_sync_to_vault(
             detail=f"File too large. Maximum: {settings.max_upload_size_mb}MB",
         )
 
-    # Generate IDs and hash
-    document_id = make_id("doc")
-    sha256_hash = compute_sha256(content)
+    if not HAS_VAULT_SERVICE:
+        raise HTTPException(status_code=503, detail="Vault service unavailable")
 
-    # Determine safe filename
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "bin"
-    safe_filename = f"{document_id}.{ext}"
-
-    # Detect mime type from extension
-    mime_types = {
+    provider_name = user.provider.value if hasattr(user.provider, "value") else str(user.provider)
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    mime_type = {
         "pdf": "application/pdf",
         "jpg": "image/jpeg",
         "jpeg": "image/jpeg",
@@ -409,103 +405,23 @@ async def copy_from_sync_to_vault(
         "doc": "application/msword",
         "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "txt": "text/plain",
-    }
-    mime_type = mime_types.get(ext, "application/octet-stream")
-
-    # Ensure vault folders exist and upload file
+    }.get(ext, "application/octet-stream")
     try:
-        await ensure_vault_folders(storage, user.provider)
-
-        # Upload file to user's vault
-        storage_path = f"{VAULT_DOCUMENTS}/{safe_filename}"
-        await storage.upload_file(
-            file_content=content,
-            destination_path=VAULT_DOCUMENTS,
-            filename=safe_filename,
+        vault_service = get_vault_service()
+        vault_doc = await vault_service.upload(
+            user_id=user.user_id,
+            filename=filename,
+            content=content,
             mime_type=mime_type,
+            document_type=document_type,
+            description=description,
+            tags=tags.split(",") if tags else [],
+            source_module="vault_copy_from_sync",
+            access_token=real_token,
+            storage_provider=provider_name,
         )
     except Exception as e:
-        raise_for_storage_error(e)
-
-    # Create certificate
-    certificate_id = make_id("cert")
-    certificate = {
-        "certificate_id": certificate_id,
-        "document_id": document_id,
-        "sha256": sha256_hash,
-        "original_filename": filename,
-        "file_size": file_size,
-        "mime_type": mime_type,
-        "document_type": document_type,
-        "description": description,
-        "tags": tags.split(",") if tags else [],
-        "certified_at": utc_now().isoformat(),
-        "request_id": make_id("req"),
-        "storage_path": storage_path,
-        "storage_provider": user.provider,
-        "user_id": user.user_id,
-        "version": "5.0",
-        "platform": "Semptify FastAPI Cloud Storage",
-        "source": "copy-from-sync",
-        "source_path": sync_path,
-    }
-
-    # Upload certificate to user's storage
-    cert_content = json.dumps(certificate, indent=2).encode("utf-8")
-    try:
-        await storage.upload_file(
-            file_content=cert_content,
-            destination_path=VAULT_CERTIFICATES,
-            filename=f"{certificate_id}.json",
-            mime_type="application/json",
-        )
-    except Exception as e:
-        logger.warning(f"Certificate upload failed for {document_id}: {e}")
-
-    # Create overlay for safe processing (original never touched)
-    overlay_id = None
-    try:
-        from app.core.overlay_types import OverlayType
-        from app.models.unified_overlay_models import CreateOverlayRequest
-        from app.services.unified_overlay_manager import UnifiedOverlayManager
-
-        overlay_mgr = UnifiedOverlayManager(storage, user.user_id)
-        overlay_resp = await overlay_mgr.create_overlay(
-            CreateOverlayRequest(
-                overlay_type=OverlayType.VAULT_UPLOAD_MANIFEST,
-                document_id=document_id,
-                vault_path=storage_path,
-                payload={
-                    "original_filename": filename,
-                    "mime_type": mime_type,
-                    "file_size_bytes": file_size,
-                    "content_hash": sha256_hash,
-                    "storage_provider": user.provider,
-                    "source_path": sync_path,
-                },
-            )
-        )
-        if overlay_resp.success:
-            overlay_id = overlay_resp.overlay_id
-        certificate["overlay_id"] = overlay_id
-
-        try:
-            from app.services.timeline_extraction import extract_timeline_from_upload
-
-            provider_name = user.provider.value if hasattr(user.provider, "value") else str(user.provider)
-            timeline_events = await extract_timeline_from_upload(
-                document_id=document_id,
-                overlay_id=overlay_id,
-                provider=provider_name,
-                access_token=real_token,  # Use resolved token
-            )
-            certificate["timeline_events_extracted"] = len(timeline_events)
-        except Exception as e:
-            logger.warning(f"Timeline extraction failed for {document_id} (copy-from-sync): {e}")
-            certificate["timeline_events_extracted"] = 0
-
-    except Exception as e:
-        logger.warning(f"Overlay creation failed for {document_id} (copy-from-sync): {e}")
+        raise_for_storage_error(e, default_detail="Vault copy failed")
 
     function_token = issue_function_access_token(
         user.user_id,
@@ -513,29 +429,28 @@ async def copy_from_sync_to_vault(
             "provider": user.provider,
             "reason": "vault_copy_from_sync",
             "scopes": ["overlay:read", "overlay:write"],
-            "document_ids": [document_id],
+            "document_ids": [vault_doc.vault_id],
         },
     )
 
     return DocumentResponse(
-        id=document_id,
-        filename=safe_filename,
-        original_filename=filename,
-        file_size=file_size,
-        mime_type=mime_type,
-        sha256_hash=sha256_hash,
-        certificate_id=certificate_id,
-        uploaded_at=utc_now().isoformat(),
-        event_date=None,
-        received_date=None,
-        document_type=document_type,
-        storage_provider=user.provider,
-        storage_path=storage_path,
+        id=vault_doc.vault_id,
+        filename=vault_doc.safe_filename,
+        original_filename=vault_doc.filename,
+        file_size=vault_doc.file_size,
+        mime_type=vault_doc.mime_type,
+        sha256_hash=vault_doc.sha256_hash,
+        certificate_id=vault_doc.certificate_id or "",
+        uploaded_at=vault_doc.uploaded_at or utc_now().isoformat(),
+        event_date=vault_doc.event_date,
+        received_date=vault_doc.received_date,
+        document_type=vault_doc.document_type,
+        storage_provider=provider_name,
+        storage_path=vault_doc.storage_path,
         function_token=function_token["token"],
         function_token_expires_at=function_token["expires_at"],
         function_token_reverify_in_seconds=function_token["reverify_in_seconds"],
     )
-
 
 @router.get("/", response_model=DocumentListResponse)
 async def list_documents(
@@ -552,107 +467,73 @@ async def list_documents(
     real_token = access_token or user.access_token
     if not real_token:
         raise HTTPException(status_code=400, detail="access_token required")
+    if not HAS_VAULT_SERVICE:
+        raise HTTPException(status_code=503, detail="Vault service unavailable")
 
-    try:
-        storage = get_provider(user.provider, access_token=real_token)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    provider_name = user.provider.value if hasattr(user.provider, "value") else str(user.provider)
+    vault_service = get_vault_service()
+    vault_docs = await vault_service.get_user_documents(
+        user.user_id,
+        document_type,
+        access_token=real_token,
+        storage_provider=provider_name,
+    )
 
-    documents = []
-
-    # List certificate files from user's storage
-    try:
-        cert_files = await storage.list_files(VAULT_CERTIFICATES)
-    except Exception:
-        # Folder might not exist yet
-        cert_files = []
-
-    for cert_file in cert_files:
-        if not cert_file.name.endswith(".json"):
-            continue
-
-        try:
-            cert_content = await storage.download_file(f"{VAULT_CERTIFICATES}/{cert_file.name}")
-            cert = json.loads(cert_content.decode("utf-8"))
-
-            # Filter by type if specified
-            if document_type and cert.get("document_type") != document_type:
-                continue
-
-            documents.append(
-                DocumentResponse(
-                    id=cert.get("document_id", ""),
-                    filename=f"{cert.get('document_id', '')}.{cert.get('original_filename', '').rsplit('.', 1)[-1]}",
-                    original_filename=cert.get("original_filename", ""),
-                    file_size=cert.get("file_size", 0),
-                    mime_type=cert.get("mime_type", "application/octet-stream"),
-                    sha256_hash=cert.get("sha256", ""),
-                    certificate_id=cert.get("certificate_id", ""),
-                    uploaded_at=cert.get("certified_at", ""),
-                    event_date=cert.get("event_date"),
-                    received_date=cert.get("received_date"),
-                    document_type=cert.get("document_type"),
-                    storage_provider=cert.get("storage_provider", user.provider),
-                    storage_path=cert.get("storage_path", ""),
-                )
-            )
-        except Exception:
-            continue
-
-    # Sort by upload date, newest first
-    documents.sort(key=lambda d: d.uploaded_at, reverse=True)
+    documents = [
+        DocumentResponse(
+            id=doc.vault_id,
+            filename=doc.safe_filename,
+            original_filename=doc.filename,
+            file_size=doc.file_size,
+            mime_type=doc.mime_type,
+            sha256_hash=doc.sha256_hash,
+            certificate_id=doc.certificate_id or "",
+            uploaded_at=doc.uploaded_at or "",
+            event_date=doc.event_date,
+            received_date=doc.received_date,
+            document_type=doc.document_type,
+            storage_provider=doc.storage_provider,
+            storage_path=doc.storage_path,
+        )
+        for doc in vault_docs
+    ]
 
     return DocumentListResponse(
         documents=documents,
         total=len(documents),
-        storage_provider=user.provider,
+        storage_provider=provider_name,
     )
-
 
 async def _fetch_document_content(
     document_id: str,
     access_token: str | None,
     user: StorageUser,
     db: AsyncSession,
-) -> tuple[VaultIndexDB, bytes]:
-    """Look up a vault document and download its bytes from the user's provider.
+):
+    """Look up a tenant-owned vault document and download its bytes.
 
-    Shared by the download and page-preview endpoints — one fetch path, one
-    set of errors. Raises HTTPException on missing document, token, provider,
-    or content.
+    Ownership is enforced by construction: the lookup happens only inside the
+    authenticated tenant's vault.db manifest. A foreign id returns the same
+    404 as an unknown id. ``db`` remains in the signature for the existing
+    endpoint shape but is no longer used for document metadata.
     """
+    if not HAS_VAULT_SERVICE:
+        raise HTTPException(status_code=404, detail="Vault service not available")
+
     real_token = access_token or user.access_token
     if not real_token:
         raise HTTPException(status_code=400, detail="access_token required")
 
-    # Look up the document in the vault index.
-    result = await db.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == document_id))
-    db_doc = result.scalar_one_or_none()
-    if not db_doc:
+    vault_service = get_vault_service()
+    doc = await vault_service.get_document(user.user_id, document_id, access_token=real_token)
+    if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    provider_name = user.provider.value if hasattr(user.provider, "value") else str(user.provider)
-    try:
-        storage = get_provider(provider_name, access_token=real_token)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    file_content = None
-    if db_doc.provider_file_id:
-        try:
-            file_content = await storage.download_file(f"id:{db_doc.provider_file_id}")
-        except Exception:
-            file_content = None
-
-    if not file_content:
-        if not db_doc.storage_path:
-            raise HTTPException(status_code=404, detail="Document path not found")
-        file_content = await storage.download_file(db_doc.storage_path)
-
+    file_content = await vault_service.get_document_content(user.user_id, document_id, access_token=real_token)
     if not file_content:
         raise HTTPException(status_code=404, detail="Document content not found")
 
-    return db_doc, file_content
+    return doc, file_content
 
 
 @router.get("/{document_id}/download")
@@ -752,16 +633,17 @@ async def preview_document_page(
     pages so the viewer can label "Page N of M". Documents that cannot be
     rendered (non-PDF, encrypted, corrupt) return 415.
     """
-    file_content = _preview_cached_bytes(document_id)
+    cache_key = f"{user.user_id}:{document_id}"
+    file_content = _preview_cached_bytes(cache_key)
     if file_content is None:
         db_doc, file_content = await _fetch_document_content(document_id, access_token, user, db)
-        _preview_store_bytes(document_id, file_content)
+        _preview_store_bytes(cache_key, file_content)
     else:
-        result = await db.execute(
-            select(VaultIndexDB).where(VaultIndexDB.vault_id == document_id)
-        )
-        db_doc = result.scalar_one_or_none()
+        if not HAS_VAULT_SERVICE:
+            raise HTTPException(status_code=404, detail="Vault service not available")
+        db_doc = await get_vault_service().get_document(user.user_id, document_id, access_token=access_token or user.access_token)
         if not db_doc:
+            _preview_bytes_cache.pop(cache_key, None)
             raise HTTPException(status_code=404, detail="Document not found")
 
     try:
@@ -800,12 +682,13 @@ async def get_certificate(
     """
     Get the certification details for a document.
     """
-    result = await db.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == document_id))
-    db_doc = result.scalar_one_or_none()
+    if not HAS_VAULT_SERVICE:
+        raise HTTPException(status_code=404, detail="Vault service not available")
+    real_token = access_token or user.access_token
+    db_doc = await get_vault_service().get_document(user.user_id, document_id, access_token=real_token)
     if not db_doc:
         raise HTTPException(status_code=404, detail="Certificate not found")
 
-    real_token = access_token or user.access_token
     if not real_token:
         raise HTTPException(status_code=400, detail="access_token required")
 
@@ -846,24 +729,23 @@ async def delete_document(
     Delete a document from the user's cloud storage vault.
     Note: Certificates are kept for audit trail.
     """
-    result = await db.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == document_id))
-    db_doc = result.scalar_one_or_none()
-    if not db_doc or not db_doc.storage_path:
-        raise HTTPException(status_code=404, detail="Document not found")
+    if not HAS_VAULT_SERVICE:
+        raise HTTPException(status_code=404, detail="Vault service not available")
 
     real_token = access_token or user.access_token
     if not real_token:
         raise HTTPException(status_code=400, detail="access_token required")
 
-    provider_name = user.provider.value if hasattr(user.provider, "value") else str(user.provider)
-    try:
-        storage = get_provider(provider_name, access_token=real_token)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    vault_service = get_vault_service()
+    doc = await vault_service.get_document(user.user_id, document_id, access_token=real_token)
+    if not doc or not doc.storage_path:
+        raise HTTPException(status_code=404, detail="Document not found")
 
-    await storage.delete_file(db_doc.storage_path)
-    await db.delete(db_doc)
-    await db.commit()
+    deleted = await vault_service.delete_document(user.user_id, document_id, access_token=real_token)
+    if not deleted:
+        # The manifest row is intentionally retained unless the provider file
+        # delete is verified; surface that as a retryable storage failure.
+        raise HTTPException(status_code=502, detail="Document storage delete could not be verified")
 
 
 # =============================================================================
@@ -964,7 +846,7 @@ async def get_vault_document_metadata(
         raise HTTPException(status_code=404, detail="Vault service not available")
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(user.user_id, vault_id)
 
     if not doc or doc.user_id != user.user_id:
         raise HTTPException(status_code=404, detail="Document not found")
@@ -994,7 +876,7 @@ async def update_vault_document_dates(
         raise HTTPException(status_code=404, detail="Vault service not available")
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(user.user_id, vault_id)
 
     if not doc or doc.user_id != user.user_id:
         raise HTTPException(status_code=404, detail="Document not found")
@@ -1017,12 +899,12 @@ async def update_vault_document_dates(
         return doc.to_dict()
 
     try:
-        await vault_service.index.update(vault_id, **updates)
+        await vault_service.update_document(user.user_id, vault_id, access_token=getattr(user, "access_token", None), **updates)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
     # Reload so the response reflects the persisted values.
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(user.user_id, vault_id)
     return doc.to_dict()
 
 
@@ -1042,12 +924,12 @@ async def get_vault_document_content(
         raise HTTPException(status_code=404, detail="Vault service not available")
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(user.user_id, vault_id)
 
     if not doc or doc.user_id != user.user_id:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    content = await vault_service.get_document_content(vault_id, access_token)
+    content = await vault_service.get_document_content(user.user_id, vault_id, access_token)
 
     if not content:
         raise HTTPException(status_code=404, detail="Document content not available")
@@ -1082,7 +964,7 @@ async def mark_vault_document_processed(
         raise HTTPException(status_code=404, detail="Vault service not available")
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(user.user_id, vault_id)
 
     if not doc or doc.user_id != user.user_id:
         raise HTTPException(status_code=404, detail="Document not found")
@@ -1090,14 +972,16 @@ async def mark_vault_document_processed(
     storage_provider = user.provider if hasattr(user, "provider") else "google_drive"
 
     await vault_service.mark_processed(
+        user.user_id,
         vault_id,
-        extracted_data,
+        extracted_data=extracted_data,
         access_token=access_token,
         storage_provider=storage_provider,
     )
 
     if document_type:
         await vault_service.update_document_type(
+            user.user_id,
             vault_id,
             document_type,
             access_token=access_token,
@@ -1207,12 +1091,11 @@ async def sidebar_upload(
                     )
                     continue
 
-                # Route through certified upload path so SHA-256, cert,
-                # overlay, timeline extraction, and mesh workflow all fire.
-                # Using already-read file_content (NOT re-reading from uploaded_file)
+                # Route through the one certified VaultUploadService path so
+                # SHA-256, certificate, overlays, timeline extraction, and the
+                # tenant-owned vault.db manifest all stay consistent.
                 access_token_val = metadata_dict.get("access_token") or getattr(user, "access_token", None)
 
-                # Resolve real access token with fallback chain
                 real_token = access_token_val
                 if not real_token or real_token == "auto":
                     real_token = getattr(user, "access_token", None)
@@ -1231,118 +1114,25 @@ async def sidebar_upload(
                         detail="Storage session expired. Please reconnect your storage.",
                     )
 
-                # Generate document ID and hash from already-read content
-                document_id = make_id("doc")
-                sha256_hash = compute_sha256(file_content)
-                ext = uploaded_file.filename.rsplit(".", 1)[-1].lower() if "." in uploaded_file.filename else "bin"
-                safe_filename = f"{document_id}.{ext}"
-
-                # Get storage provider
-                try:
-                    storage = get_provider(user.provider, access_token=real_token)
-                except ValueError as e:
-                    raise HTTPException(status_code=400, detail=str(e))
-
-                # Ensure vault folders and upload file
-                try:
-                    await ensure_vault_folders(storage, user.provider)
-                    storage_path = f"{VAULT_DOCUMENTS}/{safe_filename}"
-                    await storage.upload_file(
-                        file_content=file_content,
-                        destination_path=VAULT_DOCUMENTS,
-                        filename=safe_filename,
-                        mime_type=uploaded_file.content_type or "application/octet-stream",
-                    )
-                except Exception as e:
-                    raise_for_storage_error(e)
-
-                # Create and upload certificate
-                certificate_id = make_id("cert")
-                certificate = {
-                    "certificate_id": certificate_id,
-                    "document_id": document_id,
-                    "sha256": sha256_hash,
-                    "original_filename": uploaded_file.filename,
-                    "file_size": len(file_content),
-                    "mime_type": uploaded_file.content_type or "application/octet-stream",
-                    "document_type": metadata_dict.get("document_type"),
-                    "description": metadata_dict.get("description"),
-                    "tags": [],
-                    "certified_at": utc_now().isoformat(),
-                    "request_id": make_id("req"),
-                    "storage_path": storage_path,
-                    "storage_provider": user.provider,
-                    "user_id": user.user_id,
-                    "version": "5.0",
-                    "platform": "Semptify FastAPI Cloud Storage",
-                }
-
-                cert_content = json.dumps(certificate, indent=2).encode("utf-8")
-                try:
-                    await storage.upload_file(
-                        file_content=cert_content,
-                        destination_path=VAULT_CERTIFICATES,
-                        filename=f"{certificate_id}.json",
-                        mime_type="application/json",
-                    )
-                except Exception as e:
-                    logger.warning(f"Certificate upload failed for {document_id}: {e}")
-
-                # Create overlay
-                overlay_id = None
-                try:
-                    from app.core.overlay_types import OverlayType
-                    from app.models.unified_overlay_models import CreateOverlayRequest
-                    from app.services.unified_overlay_manager import UnifiedOverlayManager
-
-                    overlay_mgr = UnifiedOverlayManager(storage, user.user_id)
-                    overlay_resp = await overlay_mgr.create_overlay(
-                        CreateOverlayRequest(
-                            overlay_type=OverlayType.VAULT_UPLOAD_MANIFEST,
-                            document_id=document_id,
-                            vault_path=storage_path,
-                            payload={
-                                "original_filename": uploaded_file.filename,
-                                "mime_type": uploaded_file.content_type or "application/octet-stream",
-                                "file_size_bytes": len(file_content),
-                                "content_hash": sha256_hash,
-                                "storage_provider": user.provider,
-                            },
-                        )
-                    )
-                    if overlay_resp.success:
-                        overlay_id = overlay_resp.overlay_id
-                    certificate["overlay_id"] = overlay_id
-
-                    # Timeline extraction using resolved real_token (NOT access_token_val)
-                    try:
-                        from app.services.timeline_extraction import extract_timeline_from_upload
-
-                        provider_name = user.provider.value if hasattr(user.provider, "value") else str(user.provider)
-                        timeline_events = await extract_timeline_from_upload(
-                            document_id=document_id,
-                            overlay_id=overlay_id,
-                            provider=provider_name,
-                            access_token=real_token,
-                        )
-                        certificate["timeline_events_extracted"] = len(timeline_events)
-                    except Exception:
-                        certificate["timeline_events_extracted"] = 0
-                except Exception as e:
-                    logger.warning(f"Overlay creation failed for {document_id}: {e}")
-
-                # Issue function token
-                issue_function_access_token(
-                    user.user_id,
-                    context={
-                        "provider": user.provider,
-                        "reason": "vault_upload",
-                        "scopes": ["overlay:read", "overlay:write"],
-                        "document_ids": [document_id],
-                    },
+                provider_name = user.provider.value if hasattr(user.provider, "value") else str(user.provider)
+                raw_tags = metadata_dict.get("tags") or []
+                upload_tags = [t.strip() for t in raw_tags.split(",") if t.strip()] if isinstance(raw_tags, str) else raw_tags
+                vault_doc = await get_vault_service().upload(
+                    user_id=user.user_id,
+                    filename=uploaded_file.filename,
+                    content=file_content,
+                    mime_type=uploaded_file.content_type or "application/octet-stream",
+                    document_type=metadata_dict.get("document_type"),
+                    description=metadata_dict.get("description"),
+                    tags=upload_tags,
+                    source_module=source,
+                    access_token=real_token,
+                    storage_provider=provider_name,
                 )
-
-                vault_id = document_id
+                vault_id = vault_doc.vault_id
+                certificate_id = vault_doc.certificate_id or ""
+                sha256_hash = vault_doc.sha256_hash
+                storage_path = vault_doc.storage_path
 
                 # Log successful upload
                 from app.core.audit_logger import log_document_upload
@@ -1358,7 +1148,7 @@ async def sidebar_upload(
                 )
 
                 # Build file entry from inline upload results
-                uploaded_at = certificate["certified_at"]
+                uploaded_at = vault_doc.uploaded_at or utc_now().isoformat()
                 mime_type = uploaded_file.content_type or "application/octet-stream"
 
                 uploaded_files.append(
@@ -1747,49 +1537,31 @@ async def export_vault_zip(
             detail="Storage access token required. Reconnect your storage.",
         )
 
-    try:
-        storage = get_provider(user.provider, access_token=real_token)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    if not HAS_VAULT_SERVICE:
+        raise HTTPException(status_code=503, detail="Vault service unavailable")
 
-    # Gather all certificates to find document metadata + storage paths
-    try:
-        cert_files = await storage.list_files(VAULT_CERTIFICATES)
-    except Exception as e:
-        logger.error("export: failed to list certificates: %s", safe_exception_log_details(e))
-        raise HTTPException(status_code=500, detail="Could not list vault documents.")
-
-    certificates = []
-    for cert_file in cert_files:
-        if not cert_file.name.lower().endswith(".json"):
-            continue
-        try:
-            cert_content = await storage.download_file(f"{VAULT_CERTIFICATES}/{cert_file.name}")
-            cert = json.loads(cert_content.decode("utf-8"))
-            certificates.append(cert)
-        except Exception as e:
-            logger.warning("export: skipping certificate: %s", safe_exception_log_details(e))
-            continue
-
-    if not certificates:
+    vault_service = get_vault_service()
+    vault_docs = await vault_service.get_user_documents(
+        user.user_id,
+        access_token=real_token,
+    )
+    if not vault_docs:
         raise HTTPException(status_code=404, detail="No documents found in vault to export.")
 
-    # Sort by uploaded_at descending (newest first)
-    certificates.sort(key=lambda c: c.get("uploaded_at", ""), reverse=True)
-
-    # Build the ZIP in memory, then stream it
+    # Build the ZIP in memory, then stream it. The manifest rows come from
+    # the tenant's vault.db; certificate files are no longer a discovery index.
     buf = io.BytesIO()
     manifest = []
     used_names = {}
 
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for cert in certificates:
-            doc_id = cert.get("document_id", "unknown")
-            original_name = cert.get("original_filename") or cert.get("filename") or doc_id
-            storage_path = cert.get("storage_path", "")
-            mime_type = cert.get("mime_type", "application/octet-stream")
-            uploaded_at = cert.get("uploaded_at", "")
-            file_size = cert.get("file_size", 0)
+        for doc in vault_docs:
+            doc_id = doc.vault_id
+            original_name = doc.filename or doc_id
+            storage_path = doc.storage_path or ""
+            mime_type = doc.mime_type or "application/octet-stream"
+            uploaded_at = doc.uploaded_at or ""
+            file_size = doc.file_size or 0
 
             # De-duplicate filename inside the zip
             safe_name = original_name.replace("/", "_").replace("\\", "_")
@@ -1802,24 +1574,16 @@ async def export_vault_zip(
             else:
                 used_names[safe_name] = 0
 
-            # Download the file bytes
             file_bytes = None
-            provider_file_id = cert.get("provider_file_id")
-            if provider_file_id:
-                try:
-                    file_bytes = await storage.download_file(f"id:{provider_file_id}")
-                except Exception:
-                    file_bytes = None
-            if not file_bytes and storage_path:
-                try:
-                    file_bytes = await storage.download_file(storage_path)
-                except Exception as e:
-                    logger.warning(
-                        "export: could not download %s: %s",
-                        doc_id,
-                        safe_exception_log_details(e),
-                    )
-                    file_bytes = None
+            try:
+                file_bytes = await vault_service.get_document_content(
+                    user.user_id,
+                    doc_id,
+                    access_token=real_token,
+                )
+            except Exception as e:
+                logger.warning("export: could not download %s: %s", doc_id, e)
+                file_bytes = None
 
             if file_bytes:
                 zf.writestr(safe_name, file_bytes)
@@ -1828,6 +1592,7 @@ async def export_vault_zip(
                         "filename": safe_name,
                         "original_filename": original_name,
                         "document_id": doc_id,
+                        "document_type": doc.document_type,
                         "mime_type": mime_type,
                         "uploaded_at": uploaded_at,
                         "file_size": file_size if file_size else len(file_bytes),
@@ -1840,9 +1605,11 @@ async def export_vault_zip(
                         "filename": safe_name,
                         "original_filename": original_name,
                         "document_id": doc_id,
+                        "document_type": doc.document_type,
                         "mime_type": mime_type,
                         "uploaded_at": uploaded_at,
                         "file_size": file_size,
+                        "storage_path_present": bool(storage_path),
                         "status": "failed_to_download",
                     }
                 )
@@ -1851,7 +1618,7 @@ async def export_vault_zip(
             {
                 "exported_at": utc_now().isoformat(),
                 "user_id": user.user_id,
-                "total_documents": len(certificates),
+                "total_documents": len(vault_docs),
                 "included": sum(1 for m in manifest if m["status"] == "included"),
                 "failed": sum(1 for m in manifest if m["status"] == "failed_to_download"),
                 "documents": manifest,
@@ -1879,7 +1646,7 @@ async def export_vault_zip(
         headers={
             "Content-Disposition": f'attachment; filename="{zip_filename}"',
             "Content-Length": str(len(zip_bytes)),
-            "X-Export-Count": str(len(certificates)),
+            "X-Export-Count": str(len(vault_docs)),
         },
     )
 

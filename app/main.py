@@ -1790,7 +1790,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                 from app.services.vault_upload_service import VaultUploadService
 
                 vault_svc = VaultUploadService()
-                doc = await vault_svc.get_document(vault_id)
+                doc = await vault_svc.get_document(user_id, vault_id)
                 content = b""
                 access_token = None
                 if doc:
@@ -1803,7 +1803,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                             _, token_obj, _ = await ensure_valid_token(user_id, db)
                             access_token = token_obj.access_token if token_obj else None
                         if access_token:
-                            content = await vault_svc.get_document_content(vault_id, access_token=access_token) or b""
+                            content = await vault_svc.get_document_content(user_id, vault_id, access_token=access_token) or b""
                     except Exception:  # noqa: S110
                         # Token fetch failed, will continue without content
                         pass
@@ -5333,16 +5333,12 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
         """Suggest protected/adverse timeline candidates from recognized documents.
 
         Takes the tenant's documents that document_recognition has already
-        classified (Document.document_type) and maps them through
+        classified (vault manifest document_type) and maps them through
         ``suggest_from_documents`` — an eviction notice suggests an adverse
         action, a repair request a protected one. Documents already attached
         to a logged tracker event are skipped. Suggestions are candidates
         only; the user confirms before anything is logged.
         """
-        from sqlalchemy import select
-
-        from app.core.database import get_db_session
-        from app.models.models import Document
         from app.services.retaliation_tracker import (
             DOC_TYPE_TO_INDICATOR,
             EVENT_TYPE_ADVERSE,
@@ -5351,6 +5347,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
             suggest_from_documents,
         )
         from app.services.timeline_store import list_events_for_user_id
+        from app.services.vault_upload_service import get_vault_service
 
         guard_redirect = await _guard_role_page(request, {"tenant"})
         if guard_redirect:
@@ -5366,26 +5363,24 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
             if e.event_type in (EVENT_TYPE_PROTECTED, EVENT_TYPE_ADVERSE):
                 already_attached.update(parse_event_tags(getattr(e, "attached_document_ids", None)))
 
-        async with get_db_session() as db:
-            result = await db.execute(
-                select(Document).where(
-                    Document.user_id == user_id,
-                    Document.document_type.is_not(None),
-                )
-            )
-            documents = result.scalars().all()
+        # The tenant's vault.db is the only document manifest — no server copy.
+        try:
+            documents = await get_vault_service().get_user_documents(user_id)
+        except Exception as exc:
+            logger.warning("Retaliation doc-suggestions: vault list failed for %s: %s", user_id[:8], exc)
+            documents = []
 
         normalized = [
             {
-                "id": d.id,
+                "id": d.vault_id,
                 "doc_type": (d.document_type or "").lower(),
-                "title": d.original_filename or d.filename,
+                "title": d.filename or d.safe_filename,
                 "description": d.description,
-                "date": d.uploaded_at.isoformat() if d.uploaded_at else None,
+                "date": d.uploaded_at or None,
             }
             for d in documents
             if (d.document_type or "").lower() in DOC_TYPE_TO_INDICATOR
-            and d.id not in already_attached
+            and d.vault_id not in already_attached
         ]
 
         return {"suggestions": suggest_from_documents(normalized)}

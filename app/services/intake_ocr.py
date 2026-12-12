@@ -23,6 +23,7 @@ the file itself stay in the vault, so intake can simply be re-run.
 from __future__ import annotations
 
 import io
+import json
 import logging
 import re
 import time
@@ -588,7 +589,20 @@ async def finalize(session: IntakeSession, storage, doc_type: str | None = None)
     fields = session.fields
 
     def _write(conn):
+        row = conn.execute(
+            "SELECT verification_state, review_state_json FROM documents WHERE id = ?",
+            (session.vault_id,),
+        ).fetchone()
+        previous_state = row[0] if row else "unverified"
+        try:
+            review_state = json.loads((row[1] if row else None) or "{}")
+        except (json.JSONDecodeError, TypeError):
+            review_state = {}
+
         conn.execute("DELETE FROM document_fields WHERE document_id = ?", (session.vault_id,))
+        field_state = review_state.get("field_confirm_state", {})
+        if not isinstance(field_state, dict):
+            field_state = {}
         for f in fields:
             value = f.final_value if f.answer == "edit" else f.proposed_value
             confirm = "edited" if f.answer == "edit" else f.answer
@@ -599,15 +613,29 @@ async def finalize(session: IntakeSession, storage, doc_type: str | None = None)
                 (f.id, session.vault_id, f.name, value, 1 if f.required else 0,
                  confirm, f.source_span_key, now, now),
             )
+            if f.answer == "yes":
+                field_state[f.name] = "confirmed"
+            elif f.answer == "edit":
+                field_state[f.name] = "corrected"
+                field_state[f.name + "_value"] = f.final_value
+            elif f.answer == "no":
+                field_state[f.name] = "rejected"
+
+        # review_state_json and verification_state are two views of the same
+        # tenant-owned review outcome. They are written in this one vault.db
+        # transaction — there is intentionally no server-index mirror write.
+        review_state["field_confirm_state"] = field_state
+        review_state["manual_status"] = state
         conn.execute(
             "UPDATE documents SET verification_state = ?, doc_type = ?,"
-            " updated_at = ? WHERE id = ?",
-            (state, final_type, now, session.vault_id),
+            " processed = 1, review_state_json = ?, updated_at = ? WHERE id = ?",
+            (state, final_type, json.dumps(review_state), now, session.vault_id),
         )
-        conn.execute(
-            "UPDATE vault_meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
-            " WHERE key = 'processed_document_count'"
-        )
+        if previous_state == "unverified" and state != "unverified":
+            conn.execute(
+                "UPDATE vault_meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+                " WHERE key = 'processed_document_count'"
+            )
         return state
 
     written_state = await mutate_remote(storage, _write)

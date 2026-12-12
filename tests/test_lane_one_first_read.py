@@ -97,15 +97,16 @@ async def test_first_read_end_to_end(godmode_client, tmp_path, monkeypatch):
     user_id = client.test_uid
 
     # Upload a document the way onboarding does — through VaultUploadService.
-    # storage_provider="local" routes bytes to the isolated vault dir; overlay
-    # operations go through the god-mode LocalDiskProvider (separate root).
+    # Zero-possession: the manifest row lives in vault.db INSIDE the tenant's
+    # own vault, so the upload must use the user's own provider — with
+    # DEV_TOKEN every provider resolves to the god-mode LocalDiskProvider, and
+    # writes and reads land in the same SEMPTIFY_LOCAL_STORAGE_ROOT tree.
+    # (storage_provider="local" would write the manifest to the server-local
+    # root while reads resolve the god-mode root — never consistent.)
     import app.services.vault_upload_service as vus
-    from app.services.vault_upload_service import VaultDocumentIndex, VaultUploadService
+    from app.services.vault_upload_service import VaultUploadService
 
     service = VaultUploadService()
-    service.index = VaultDocumentIndex(data_dir=str(tmp_path / "vault_index"))
-    service._local_dir = tmp_path / "vault_storage"
-    service._local_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(vus, "_vault_service", service)
 
     from app.services.storage.local_disk import DEV_TOKEN
@@ -115,7 +116,7 @@ async def test_first_read_end_to_end(godmode_client, tmp_path, monkeypatch):
         filename="lease.txt",
         content=LEASE_TEXT.encode(),
         mime_type="text/plain",
-        storage_provider="local",
+        storage_provider="google_drive",
         access_token=DEV_TOKEN,
         source_module="test",
     )
@@ -204,12 +205,9 @@ async def test_first_read_attempt_cap_statuses(godmode_client, tmp_path, monkeyp
     user_id = client.test_uid
 
     import app.services.vault_upload_service as vus
-    from app.services.vault_upload_service import VaultDocumentIndex, VaultUploadService
+    from app.services.vault_upload_service import VaultUploadService
 
     service = VaultUploadService()
-    service.index = VaultDocumentIndex(data_dir=str(tmp_path / "vault_index"))
-    service._local_dir = tmp_path / "vault_storage"
-    service._local_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(vus, "_vault_service", service)
 
     from app.services.storage.local_disk import DEV_TOKEN
@@ -219,7 +217,7 @@ async def test_first_read_attempt_cap_statuses(godmode_client, tmp_path, monkeyp
         filename="scan.png",
         content=b"not-a-real-image",
         mime_type="image/png",
-        storage_provider="local",
+        storage_provider="google_drive",
         access_token=DEV_TOKEN,
         source_module="test",
     )

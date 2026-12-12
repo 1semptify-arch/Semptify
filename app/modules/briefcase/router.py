@@ -371,6 +371,7 @@ async def upload_document(
         "id": doc_id,
         "vault_id": vault_id,
         "vault_path": vault_path,
+        "owner_user_id": user_id,
         "name": filename,
         "folder_id": folder_id,
         "size": len(content),
@@ -465,6 +466,7 @@ async def download_document(
         try:
             vault_service = get_vault_service()
             content = await vault_service.get_document_content(
+                doc.get("owner_user_id"),
                 vault_id=doc["vault_id"],
                 access_token=access_token,
             )

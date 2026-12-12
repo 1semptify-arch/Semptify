@@ -126,46 +126,41 @@ async def get_available_features(user: StorageUser = Depends(yellow_access)):
 
 @router.get("/analysis/{doc_id}")
 async def get_analysis_summary(doc_id: str, user: StorageUser = Depends(yellow_access)):
-    """Get comprehensive analysis summary for a document"""
+    """Get comprehensive analysis summary for a document.
+
+    Zero-possession: metadata comes from the tenant's vault.db manifest and
+    extraction output from the tenant's own DOCUMENT_EXTRACTION overlays via
+    the Document Center public surface."""
     try:
-        from sqlalchemy import select
+        from app.services.vault_upload_service import get_vault_service
 
-        from app.core.database import get_db_session
-        from app.models.models import Document
-
-        async with get_db_session() as db:
-            result = await db.execute(
-                select(Document).where(
-                    Document.id == doc_id,
-                    Document.user_id == user.sub,
-                )
-            )
-            doc = result.scalar_one_or_none()
+        doc = await get_vault_service().get_document(user.user_id, doc_id)
         if doc is None:
             return {"status": "analysis_not_found", "message": "Document not found"}
 
         extraction = {}
-        if getattr(doc, "extracted_text", None):
-            extraction["has_text"] = True
-            extraction["text_length"] = len(doc.extracted_text)
-        if getattr(doc, "document_type", None):
-            extraction["document_type"] = doc.document_type
-        if getattr(doc, "key_dates", None):
-            extraction["key_dates"] = doc.key_dates
-        if getattr(doc, "parties", None):
-            extraction["parties"] = doc.parties
-        if getattr(doc, "amounts", None):
-            extraction["amounts"] = doc.amounts
-        if getattr(doc, "issues", None):
-            extraction["issues"] = doc.issues
-        if getattr(doc, "summary", None):
-            extraction["summary"] = doc.summary
+        try:
+            from app.modules.document_center.public import read_summary
 
-        status = "complete" if extraction else "pending"
+            summary = await read_summary(user.user_id, doc_id)
+        except Exception:
+            summary = None
+        if summary and summary.get("read"):
+            read = summary["read"]
+            if read.get("text"):
+                extraction["has_text"] = True
+                extraction["text_length"] = len(read["text"])
+            for key in ("dates", "parties", "amounts", "summary"):
+                if read.get(key):
+                    extraction["key_dates" if key == "dates" else key] = read[key]
+        if doc.document_type:
+            extraction.setdefault("document_type", doc.document_type)
+
+        status = "complete" if extraction.get("has_text") else "pending"
         return {
             "status": status,
             "doc_id": doc_id,
-            "filename": doc.original_filename or doc.filename,
+            "filename": doc.filename or doc.safe_filename,
             "analysis": extraction,
         }
     except Exception as exc:

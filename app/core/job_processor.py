@@ -741,18 +741,6 @@ def register_default_handlers(processor: JobProcessor):
                 row.updated_at = utc_now()
                 await db.commit()
 
-            # Also mirror status onto the canonical Document row if one exists.
-            try:
-                from app.models.models import Document
-
-                doc_result = await db.execute(select(Document).where(Document.id == doc_id))  # type: ignore[arg-type]
-                canonical = doc_result.scalar_one_or_none()
-                if canonical is not None:
-                    canonical.deep_ocr_status = pass2_status  # type: ignore[union-attr]
-                    await db.commit()
-            except Exception:
-                logger.debug("Could not mirror deep_ocr_status to Document %s", doc_id)
-
         return {
             "doc_id": doc_id,
             "vault_id": vault_id,

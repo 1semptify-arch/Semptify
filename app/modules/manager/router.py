@@ -29,7 +29,6 @@ from app.core.request_utils import require_request_user_id
 from app.core.user_context import UserRole, get_role_from_user_id
 from app.core.utc import utc_now
 from app.models.models import (
-    Document,
     RelationshipType,
     User,
     UserRelationship,
@@ -217,7 +216,10 @@ async def bulk_export(body: BulkExportRequest, request: Request):
             if not tenant:
                 rows.append({"tenant_id": tid, "error": "not_found"})
                 continue
-            doc_count = db.query(Document).filter_by(user_id=tid).count()
+            # Zero-possession: no server-side document manifest exists, and a
+            # manager export must not scan tenant vaults en masse — document
+            # visibility is consent-scoped per relationship, not positional.
+            doc_count = None
             event_count = await count_events_for_user_id(tid)
             rows.append(
                 {
@@ -274,7 +276,9 @@ async def case_report(request: Request):
         if not user_ids:
             return {"report": {"total_cases": 0, "by_status": {}, "by_intensity": {}}}
 
-        total_docs = db.query(Document).filter(Document.user_id.in_(user_ids)).count()
+        # Zero-possession: aggregate document counts would require scanning
+        # every tenant vault — the exact surveillance surface this architecture
+        # eliminates. Omitted rather than approximated.
         total_events = 0
         for uid in user_ids:
             total_events += await count_events_for_user_id(uid)
@@ -307,7 +311,6 @@ async def case_report(request: Request):
             "report": {
                 "organization_id": org_id,
                 "total_cases": len(user_ids),
-                "total_documents": total_docs,
                 "total_events": total_events,
                 "by_role": by_role,
                 "by_intensity": by_intensity,

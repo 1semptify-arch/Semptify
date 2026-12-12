@@ -28,7 +28,6 @@ from app.core.user_context import get_role_from_user_id
 from app.core.user_id import get_provider_from_user_id
 from app.core.utc import utc_now
 from app.models.models import (
-    Document,
     DocumentAccessLog,
     RelationshipType,
     User,
@@ -139,74 +138,61 @@ def _scope_summary(rel: UserRelationship) -> dict:
     }
 
 
-async def _validate_shareable_docs(db, tenant_id: str, document_ids: list[str]) -> list[str]:
-    """Verify every id is a tenant-owned, shareable document.
+async def _client_vault_documents(client_id: str) -> list:
+    """The client's vault documents, read live from their own vault.db.
 
-    Privileged and work-product documents can never be shared with an
-    advocate — they are rejected with a plain reason, not silently dropped.
+    Zero-possession: vault.db is the only manifest. Reads use the tenant's
+    stored storage token through the vault service; nothing is persisted
+    server-side. Returns [] when the vault is unreachable so one broken
+    client cannot take down a multi-client dashboard."""
+    try:
+        from app.services.vault_upload_service import get_vault_service
+
+        return await get_vault_service().get_user_documents(client_id)
+    except Exception as exc:
+        logger.warning("Advocate: vault list failed for %s: %s", client_id[:8], exc)
+        return []
+
+
+def _scope_filter_docs(docs: list, rel: UserRelationship | None) -> list:
+    """Documents an advocate may see under the tenant-granted scope.
+
+    Selected-document scope filters out-of-scope docs identically to missing
+    ones — indistinguishable, no oracle. Note: the legacy privileged /
+    work-product exclusion retired with the server-side documents table;
+    the vault manifest carries no privilege flags. Tenants who need privilege
+    separation must use selected-document scope rather than whole-file.
+    """
+    if rel is None:
+        return list(docs)
+    scope = _rel_scope(rel)
+    if scope["mode"] == "selected":
+        return [d for d in docs if d.vault_id in scope["document_ids"]]
+    return list(docs)
+
+
+async def _validate_shareable_docs(db, tenant_id: str, document_ids: list[str]) -> list[str]:
+    """Verify every id is a tenant-owned vault document.
+
+    Unknown ids are rejected with a plain reason, not silently dropped.
     """
     if not document_ids:
         return []
-    docs = (
-        await db.execute(
-            select(Document).where(
-                Document.user_id == tenant_id,
-                Document.id.in_(list(set(document_ids))),
-            )
-        )
-    ).scalars().all()
-    found = {d.id: d for d in docs}
-    missing = [d for d in set(document_ids) if d not in found]
+    docs = await _client_vault_documents(tenant_id)
+    found = {d.vault_id for d in docs}
+    missing = sorted(set(document_ids) - found)
     if missing:
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown document id(s): {', '.join(sorted(missing))}",
+            detail=f"Unknown document id(s): {', '.join(missing)}",
         )
-    blocked = [d.id for d in docs if d.is_privileged or d.is_work_product]
-    if blocked:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "These documents can never be shared with an advocate "
-                f"(privileged/work product): {', '.join(sorted(blocked))}"
-            ),
-        )
-    return sorted(found.keys())
-
-
-def _advocate_visible_doc_stmt(client_id: str, rel: UserRelationship | None = None):
-    """Documents an advocate may see for a client.
-
-    Privileged documents (`is_privileged`) are visible only to the client
-    and the creating attorney; attorney work product (`is_work_product`)
-    is protected from discovery. Neither is ever exposed to an advocate.
-
-    When the tenant granted selected-document scope, out-of-scope docs are
-    filtered identically — indistinguishable from missing (no oracle).
-    """
-    stmt = select(Document).where(
-        Document.user_id == client_id,
-        Document.is_privileged.is_(False),
-        Document.is_work_product.is_(False),
-    )
-    if rel is not None:
-        scope = _rel_scope(rel)
-        if scope["mode"] == "selected":
-            stmt = stmt.where(Document.id.in_(sorted(scope["document_ids"])))
-    return stmt
+    return sorted(set(document_ids))
 
 
 async def _doc_count(db, tenant_id: str, rel: UserRelationship | None = None) -> int:
     """Count of documents actually visible to the advocate (scope-aware)."""
-    scope = _rel_scope(rel) if rel is not None else {"mode": "all", "document_ids": set()}
-    stmt = select(func.count(Document.id)).where(
-        Document.user_id == tenant_id,
-        Document.is_privileged.is_(False),
-        Document.is_work_product.is_(False),
-    )
-    if scope["mode"] == "selected":
-        stmt = stmt.where(Document.id.in_(sorted(scope["document_ids"])))
-    return (await db.execute(stmt)).scalar_one()
+    docs = _scope_filter_docs(await _client_vault_documents(tenant_id), rel)
+    return len(docs)
 
 
 async def _log_doc_access(
@@ -661,13 +647,8 @@ async def client_documents(client_id: str, request: Request):
 
     async with get_db_session() as db:
         rel = await _check_client_link_logged(db, user_id, client_id, "list_documents")
-        docs = (
-            await db.execute(
-                _advocate_visible_doc_stmt(client_id, rel)
-                .order_by(Document.uploaded_at.desc())
-                .limit(100)
-            )
-        ).scalars().all()
+        docs = _scope_filter_docs(await _client_vault_documents(client_id), rel)
+        docs = sorted(docs, key=lambda d: d.uploaded_at or "", reverse=True)[:100]
         await _log_doc_access(db, user_id, client_id, "list_documents", detail=f"count={len(docs)}")
 
         reviews = (rel.context or {}).get("document_reviews", {})
@@ -675,12 +656,12 @@ async def client_documents(client_id: str, request: Request):
             "client_id": client_id,
             "documents": [
                 {
-                    "id": d.id,
-                    "filename": getattr(d, "filename", None) or getattr(d, "name", ""),
-                    "doc_type": getattr(d, "doc_type", None) or getattr(d, "document_type", ""),
-                    "certified": bool(getattr(d, "certificate_path", None)),
-                    "review_status": (reviews.get(d.id) or {}).get("status"),
-                    "created_at": d.uploaded_at.isoformat() if d.uploaded_at else None,
+                    "id": d.vault_id,
+                    "filename": d.filename or d.safe_filename,
+                    "doc_type": d.document_type or "",
+                    "certified": bool(d.certificate_id or d.registry_id),
+                    "review_status": (reviews.get(d.vault_id) or {}).get("status"),
+                    "created_at": d.uploaded_at or None,
                 }
                 for d in docs
             ],
@@ -706,26 +687,27 @@ async def view_client_document(
 
     async with get_db_session() as db:
         rel = await _check_client_link_logged(db, user_id, client_id, "view_document")
-        doc = (
-            await db.execute(
-                _advocate_visible_doc_stmt(client_id, rel).where(Document.id == doc_id)
-            )
-        ).scalars().first()
+        visible = _scope_filter_docs(await _client_vault_documents(client_id), rel)
+        doc = next((d for d in visible if d.vault_id == doc_id), None)
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found")
-        file_path = doc.file_path
         mime_type = doc.mime_type or "application/octet-stream"
-        safe_name = (doc.original_filename or "document").replace('"', "").replace("\r", "").replace("\n", "")
+        safe_name = ((doc.filename or doc.safe_filename or "document")).replace('"', "").replace("\r", "").replace("\n", "")
         await _log_doc_access(db, user_id, client_id, "view_document", document_id=doc_id)
 
-    storage = await _get_tenant_storage(client_id)
-
+    # Stream the original bytes read-only through the vault service, which
+    # resolves the tenant's storage token internally.
     try:
-        data = await storage.download_file(file_path)
+        from app.services.vault_upload_service import get_vault_service
+
+        data = await get_vault_service().get_document_content(client_id, doc_id)
     except HTTPException:
         raise
     except Exception as e:
         logger.error("Advocate view doc %s failed: %s", doc_id, e, exc_info=True)
+        raise HTTPException(status_code=502, detail="Could not load the document from storage.")
+
+    if data is None:
         raise HTTPException(status_code=502, detail="Could not load the document from storage.")
 
     return Response(
@@ -751,11 +733,8 @@ async def review_document(
 
     async with get_db_session() as db:
         rel = await _check_client_link_logged(db, user_id, client_id, "review")
-        doc = (
-            await db.execute(
-                _advocate_visible_doc_stmt(client_id, rel).where(Document.id == doc_id)
-            )
-        ).scalars().first()
+        visible = _scope_filter_docs(await _client_vault_documents(client_id), rel)
+        doc = next((d for d in visible if d.vault_id == doc_id), None)
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found")
 
@@ -875,15 +854,12 @@ async def annotate_document(
 
     async with get_db_session() as db:
         rel = await _check_client_link_logged(db, user_id, client_id, "annotate")
-        doc = (
-            await db.execute(
-                _advocate_visible_doc_stmt(client_id, rel).where(Document.id == doc_id)
-            )
-        ).scalars().first()
+        visible = _scope_filter_docs(await _client_vault_documents(client_id), rel)
+        doc = next((d for d in visible if d.vault_id == doc_id), None)
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found")
-        vault_path = doc.file_path
-        document_id = doc.id
+        vault_path = doc.storage_path
+        document_id = doc.vault_id
 
     storage = await _get_tenant_storage(client_id)
 
@@ -951,11 +927,8 @@ async def list_document_overlays(
 
     async with get_db_session() as db:
         rel = await _check_client_link_logged(db, user_id, client_id, "view_overlays")
-        doc = (
-            await db.execute(
-                _advocate_visible_doc_stmt(client_id, rel).where(Document.id == doc_id)
-            )
-        ).scalars().first()
+        visible = _scope_filter_docs(await _client_vault_documents(client_id), rel)
+        doc = next((d for d in visible if d.vault_id == doc_id), None)
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found")
         await _log_doc_access(db, user_id, client_id, "view_overlays", document_id=doc_id)
@@ -1183,9 +1156,6 @@ async def tenant_link_advocate(body: LinkAdvocateRequest, request: Request):
     The advocate must accept it from their dashboard before they see
     anything — mutual consent, never one-sided. The tenant chooses the
     scope up front: the whole case file, or a picked set of documents.
-
-    Privileged and work-product documents can never be selected — they
-    are never shared with advocates under any scope.
     """
     user_id = require_request_user_id(request)
 
@@ -1286,42 +1256,31 @@ async def tenant_link_advocate(body: LinkAdvocateRequest, request: Request):
 
 @router.get("/my-shareable-documents")
 async def my_shareable_documents(request: Request):
-    """Tenant's own documents for the sharing picker.
+    """Tenant's own documents for the sharing picker, from their own vault.
 
-    Every document is listed so the picker is honest; privileged and
-    work-product documents are marked shareable=false — they can never
-    be shared with an advocate.
+    Zero-possession note: the vault manifest carries no privilege flags, so
+    every document is shareable here — privilege separation is the tenant's
+    choice exercised through selected-document scope.
     """
     user_id = require_request_user_id(request)
 
-    async with get_db_session() as db:
-        docs = (
-            await db.execute(
-                select(Document)
-                .where(Document.user_id == user_id)
-                .order_by(Document.uploaded_at.desc())
-                .limit(500)
-            )
-        ).scalars().all()
+    docs = await _client_vault_documents(user_id)
+    docs = sorted(docs, key=lambda d: d.uploaded_at or "", reverse=True)[:500]
 
-        return {
-            "documents": [
-                {
-                    "id": d.id,
-                    "filename": d.original_filename or d.filename,
-                    "doc_type": d.document_type or "",
-                    "uploaded_at": d.uploaded_at.isoformat() if d.uploaded_at else None,
-                    "shareable": not (d.is_privileged or d.is_work_product),
-                    "shareable_reason": (
-                        None
-                        if not (d.is_privileged or d.is_work_product)
-                        else "Privileged — never shared with advocates"
-                    ),
-                }
-                for d in docs
-            ],
-            "count": len(docs),
-        }
+    return {
+        "documents": [
+            {
+                "id": d.vault_id,
+                "filename": d.filename or d.safe_filename,
+                "doc_type": d.document_type or "",
+                "uploaded_at": d.uploaded_at or None,
+                "shareable": True,
+                "shareable_reason": None,
+            }
+            for d in docs
+        ],
+        "count": len(docs),
+    }
 
 
 @router.get("/my-advocates")
@@ -1486,30 +1445,34 @@ async def my_access_log(request: Request, limit: int = 50):
     async with get_db_session() as db:
         rows = (
             await db.execute(
-                select(DocumentAccessLog, Document.original_filename)
-                .outerjoin(Document, Document.id == DocumentAccessLog.document_id)
+                select(DocumentAccessLog)
                 .where(DocumentAccessLog.tenant_user_id == user_id)
                 .order_by(DocumentAccessLog.timestamp.desc())
                 .limit(limit)
             )
-        ).all()
+        ).scalars().all()
 
-        return {
-            "entries": [
-                {
-                    "actor_user_id": log.actor_user_id,
-                    "actor_role": log.actor_role,
-                    "action": log.action,
-                    "outcome": log.outcome,
-                    "document_id": log.document_id,
-                    "document_name": filename if log.document_id else None,
-                    "detail": log.detail,
-                    "created_at": log.timestamp.isoformat() if log.timestamp else None,
-                }
-                for log, filename in rows
-            ],
-            "count": len(rows),
-        }
+    # Filenames resolve live from the tenant's own vault manifest — the
+    # server neither stores nor joins a document table.
+    vault_docs = await _client_vault_documents(user_id)
+    names = {d.vault_id: (d.filename or d.safe_filename) for d in vault_docs}
+
+    return {
+        "entries": [
+            {
+                "actor_user_id": log.actor_user_id,
+                "actor_role": log.actor_role,
+                "action": log.action,
+                "outcome": log.outcome,
+                "document_id": log.document_id,
+                "document_name": names.get(log.document_id) if log.document_id else None,
+                "detail": log.detail,
+                "created_at": log.timestamp.isoformat() if log.timestamp else None,
+            }
+            for log in rows
+        ],
+        "count": len(rows),
+    }
 
 
 @router.delete("/my-advocates/{advocate_user_id}")

@@ -710,6 +710,7 @@ async def upload_and_process(
                 else []
             )
             await vault_service.mark_processed(
+                owner_user_id=user_id,
                 vault_id=vault_id,
                 extracted_data={
                     "summary": doc.extraction.summary[:500] if doc.extraction.summary else None,
