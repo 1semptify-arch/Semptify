@@ -320,6 +320,10 @@ class CreateOverlayResponse(BaseModel):
     overlay_id: str | None = None
     overlay_type: OverlayType | None = None
     message: str
+    error_reference: str | None = Field(
+        default=None,
+        description="Non-sensitive correlation ID for operator logs when creation fails",
+    )
 
 
 class GetOverlaysRequest(BaseModel):
@@ -373,3 +377,7 @@ class DocumentViewResponse(BaseModel):
     view_url: str | None = None  # Ephemeral watermarked view URL
     applied_overlays: list[str] = Field(default_factory=list)
     message: str
+    error_reference: str | None = Field(
+        default=None,
+        description="Non-sensitive correlation ID for operator logs when composition fails",
+    )
