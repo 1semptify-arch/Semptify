@@ -1,28 +1,31 @@
 """
-Global Search API - Enhanced with Advanced Search Engine
+Global Search API - metadata-only zero-possession search
 ========================================================
 
-Searches across all Semptify data sources with advanced indexing:
-- Documents (full-text indexed)
+Searches across all Semptify data sources without server-side document-content
+possession:
+- Documents (metadata-only, read on demand from the tenant's own vault manifest)
 - Timeline events
 - Contacts
 - Law library
 
-Provides unified search results with BM25 relevance scoring, highlights, and suggestions.
+Document bytes, extracted text, and summaries are never copied into a server-side
+search index. Document matches are limited to tenant-owned metadata fields.
 """
 # Migrated from app/routers/search.py into the search SDK module.
 # All imports remain absolute since search is a CORE module.
 
 import logging
+import time
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.core.capabilities import require_capability
 from app.core.database import get_db_session
-from app.core.search_engine import SearchOperator, SearchType, get_search_engine
+from app.core.log_redaction import safe_exception_log_details
 from app.core.security import StorageUser, green_access
 
 logger = logging.getLogger(__name__)
@@ -220,6 +223,148 @@ def _search_law_library(query: str) -> list[SearchResult]:
 
 
 # =============================================================================
+# Tenant-owned document metadata search
+# =============================================================================
+
+
+def _storage_access_token(user: StorageUser) -> str | None:
+    """Return a usable storage token without treating placeholder strings as credentials."""
+    token = getattr(user, "access_token", None)
+    if token in (None, "", "auto", "no-token"):
+        return None
+    return token
+
+
+def _document_metadata_fields(doc: Any) -> dict[str, str]:
+    """Metadata fields that may be searched without reading document content."""
+    return {
+        "description": doc.description or "",
+        "tags": " ".join(doc.tags or []),
+        "document_type": doc.document_type or "",
+        "mime_type": doc.mime_type or "",
+        "registry_id": doc.registry_id or "",
+        "vault_id": doc.vault_id or "",
+        "filename": doc.filename or "",
+    }
+
+
+def _document_metadata_text(doc: Any) -> str:
+    """Build the searchable metadata text for one vault manifest row."""
+    return " ".join(value for value in _document_metadata_fields(doc).values() if value)
+
+
+def _best_metadata_snippet(doc: Any, query: str) -> str:
+    """Return a snippet from the metadata field that matched, never document text."""
+    phrase = query.lower().strip()
+    terms = [term for term in phrase.split() if term]
+    for value in _document_metadata_fields(doc).values():
+        value_lower = value.lower()
+        if phrase and phrase in value_lower:
+            return _snippet(value, query)
+        for term in terms:
+            if term in value_lower:
+                return _snippet(value, term)
+    return _snippet(doc.description or doc.filename or "", query)
+
+
+def _document_file_type_values(doc: Any) -> set[str]:
+    """Normalized type values exposed by the vault manifest."""
+    values = set()
+    if doc.document_type:
+        values.add(doc.document_type.lower())
+    if doc.mime_type:
+        mime = doc.mime_type.lower()
+        values.add(mime)
+        if "/" in mime:
+            values.add(mime.rsplit("/", 1)[-1])
+    if doc.filename and "." in doc.filename:
+        values.add(doc.filename.rsplit(".", 1)[-1].lower())
+    return values
+
+
+def _parse_manifest_datetime(value: Any) -> datetime | None:
+    """Parse a vault manifest datetime without assuming one exact serialization."""
+    if isinstance(value, datetime):
+        return value
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+async def _search_vault_document_metadata(
+    query: str,
+    user: StorageUser,
+    *,
+    limit: int,
+    offset: int = 0,
+    file_types: list[str] | None = None,
+    tags: list[str] | None = None,
+    date_range: tuple[datetime, datetime] | None = None,
+    operator: str = "and",
+) -> tuple[list[tuple[Any, float]], int]:
+    """Search tenant-owned vault manifest metadata on demand.
+
+    This intentionally reads only the tenant's vault.db manifest. It does not
+    read document bytes, extraction overlays, summaries, or any server-side
+    content index.
+    """
+    from app.services.vault_upload_service import get_vault_service
+
+    docs = await get_vault_service().get_user_documents(user.user_id, access_token=_storage_access_token(user))
+
+    phrase = query.lower().strip()
+    terms = [term for term in phrase.split() if term]
+    file_type_filter = {value.strip().lower() for value in (file_types or []) if value and value.strip()}
+    tag_filter = {value.strip().lower() for value in (tags or []) if value and value.strip()}
+
+    matches: list[tuple[Any, float]] = []
+    for doc in docs:
+        if file_type_filter and not (file_type_filter & _document_file_type_values(doc)):
+            continue
+
+        doc_tags = {str(tag).lower() for tag in (doc.tags or [])}
+        if tag_filter and not (tag_filter & doc_tags):
+            continue
+
+        if date_range:
+            uploaded_at = _parse_manifest_datetime(doc.uploaded_at)
+            if uploaded_at is None or not (date_range[0].date() <= uploaded_at.date() <= date_range[1].date()):
+                continue
+
+        searchable = _document_metadata_text(doc)
+        haystack = searchable.lower()
+        if not phrase:
+            continue
+
+        exact_phrase = phrase in haystack
+        if operator == "phrase":
+            matched = exact_phrase
+        elif operator == "or":
+            matched = exact_phrase or any(term in haystack for term in terms)
+        else:
+            matched = exact_phrase or all(term in haystack for term in terms)
+        if not matched:
+            continue
+
+        score = _score_match(searchable, query)
+        filename_lower = (doc.filename or "").lower()
+        if phrase in filename_lower:
+            score += 0.75
+        elif any(term in filename_lower for term in terms):
+            score += 0.25
+        if phrase in {str(tag).lower() for tag in (doc.tags or [])}:
+            score += 0.5
+        matches.append((doc, score))
+
+    matches.sort(key=lambda item: (-item[1], (item[0].filename or "").lower()))
+    total = len(matches)
+    return matches[offset : offset + limit], total
+
+
+# =============================================================================
 # Search Endpoint
 # =============================================================================
 
@@ -234,7 +379,7 @@ async def global_search(
     Search across all Semptify data sources.
 
     Returns results grouped by type:
-    - documents: Files in document vault (BM25 relevance scored)
+    - documents: tenant-owned vault metadata only (never extracted content)
     - timeline: Timeline events
     - contacts: Contact entries
     - law_library: Minnesota tenant law references
@@ -242,91 +387,45 @@ async def global_search(
     response = SearchResponse(query=q, total_results=0)
 
     # =========================================================================
-    # SEARCH DOCUMENTS (Advanced BM25 Search Engine)
+    # SEARCH DOCUMENTS (metadata-only, zero-possession)
     # =========================================================================
     try:
-        search_engine = get_search_engine()
+        document_matches, total_document_matches = await _search_vault_document_metadata(q, user, limit=limit)
 
-        # Build search query with filters
-        from app.core.search_engine import SearchQuery as EngineSearchQuery, SearchType
-
-        search_q = EngineSearchQuery(query=q, search_type=SearchType.HYBRID, user_id=user.user_id, limit=limit)
-
-        # Execute BM25 search
-        results = search_engine.search(search_q)
-
-        # Convert results to API format
-        for result in results:
-            doc = result.document
+        for doc, score in document_matches:
+            snippet = _best_metadata_snippet(doc, q)
             response.documents.append(
                 SearchResult(
-                    id=doc.document_id,
+                    id=doc.vault_id,
                     type="document",
-                    title=doc.title,
-                    snippet=result.highlights[0] if result.highlights else doc.content[:150] + "...",
-                    url=f"/documents?id={doc.document_id}",
-                    score=result.score,
+                    title=doc.filename or "Untitled Document",
+                    snippet=snippet,
+                    url=f"/documents?id={doc.vault_id}",
+                    score=score,
                     metadata={
-                        "document_type": doc.metadata.get("doc_type", "unknown"),
-                        "file_type": doc.file_type,
-                        "tags": doc.tags,
-                        "created_at": doc.created_at.isoformat() if doc.created_at else None,
-                        "highlights": result.highlights,
+                        "document_type": doc.document_type,
+                        "file_type": doc.mime_type,
+                        "tags": doc.tags or [],
+                        "created_at": doc.uploaded_at,
+                        "highlights": [snippet] if snippet else [],
+                        "metadata_only": True,
                     },
                 )
             )
 
-        logger.info(f"🔍 BM25 search found {len(results)} documents for query: {q}")
+        logger.info(
+            "Metadata-only document search returned %s of %s manifest matches",
+            len(document_matches),
+            total_document_matches,
+        )
 
     except Exception as e:
-        logger.warning(f"Advanced document search error: {e}")
-        # Fallback: search the tenant's own vault.db manifest. Zero-possession —
-        # the server holds no document table; vault.db is the only manifest and
-        # carries no extracted text, so matching covers metadata fields only.
-        try:
-            from app.services.vault_upload_service import get_vault_service
-
-            q_lower = q.lower()
-            docs = await get_vault_service().get_user_documents(user.user_id)
-
-            for doc in docs:
-                searchable = " ".join(
-                    part
-                    for part in (
-                        doc.filename or "",
-                        doc.document_type or "",
-                        doc.description or "",
-                        " ".join(doc.tags or []),
-                    )
-                    if part
-                )
-                if q_lower not in searchable.lower():
-                    continue
-                score = _score_match(searchable, q)
-
-                response.documents.append(
-                    SearchResult(
-                        id=doc.vault_id,
-                        type="document",
-                        title=doc.filename or "Untitled Document",
-                        snippet=_snippet(doc.description or doc.filename or "", q),
-                        url=f"/documents?id={doc.vault_id}",
-                        score=score,
-                        metadata={
-                            "document_type": doc.document_type,
-                            "created_at": doc.uploaded_at,
-                        },
-                    )
-                )
-                if len(response.documents) >= limit:
-                    break
-        except Exception as e2:
-            logger.warning(f"Fallback document search error: {e2}")
+        logger.warning("Metadata document search error: %s", safe_exception_log_details(e))
 
     # =========================================================================
     # SEARCH TIMELINE (SQL fallback for events)
     # =========================================================================
-    async with get_db_session() as session:
+    async with get_db_session():
         try:
             from app.services.timeline_store import list_events_for_user_id
 
@@ -357,7 +456,7 @@ async def global_search(
                     )
                 )
         except Exception as e:
-            logger.warning(f"Timeline search error: {e}")
+            logger.warning("Timeline search error: %s", safe_exception_log_details(e))
 
         # Search Contacts (vault overlays)
         try:
@@ -392,7 +491,7 @@ async def global_search(
                     )
                 )
         except Exception as e:
-            logger.warning(f"Contact search error: {e}")
+            logger.warning("Contact search error: %s", safe_exception_log_details(e))
 
     # Search Law Library (no DB, just local data)
     response.law_library = _search_law_library(q)
@@ -413,8 +512,8 @@ async def global_search(
 @router.get("/advanced")
 async def advanced_search(
     q: str = Query(..., min_length=1, description="Search query"),
-    search_type: str = Query("full_text", description="Search type: full_text, metadata, content, hybrid"),
-    operator: str = Query("and", description="Search operator: and, or, not"),
+    search_type: str = Query("metadata", description="Search type: metadata (document content search is disabled)"),
+    operator: str = Query("and", description="Search operator: and, or, phrase"),
     file_types: str | None = Query(None, description="Comma-separated file types to filter"),
     tags: str | None = Query(None, description="Comma-separated tags to filter"),
     date_from: str | None = Query(None, description="Start date (YYYY-MM-DD)"),
@@ -424,53 +523,134 @@ async def advanced_search(
     user: StorageUser = Depends(green_access),
 ):
     """
-    Advanced search with BM25 relevance scoring and filters.
+    Advanced metadata-only document search.
 
-    Features:
-    - Full-text search with BM25 scoring
-    - Multiple search operators (AND, OR, NOT)
-    - File type and tag filtering
-    - Date range filtering
-    - Search highlights
+    Document content search is disabled under the zero-possession boundary.
+    Only tenant-owned vault manifest metadata is searched: filename, document
+    type, description, tags, MIME type, and manifest identifiers.
     """
-    try:
-        # Parse search parameters
-        search_type_enum = SearchType(search_type)
-        operator_enum = SearchOperator(operator)
+    start_time = time.perf_counter()
+    normalized_search_type = search_type.lower().strip()
+    if normalized_search_type != "metadata":
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "content_search_disabled",
+                "message": (
+                    "Document content search is disabled under zero-possession. "
+                    "Use search_type=metadata; only vault manifest metadata is searched."
+                ),
+            },
+        )
 
+    normalized_operator = operator.lower().strip()
+    if normalized_operator not in {"and", "or", "phrase"}:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "unsupported_operator",
+                "message": "Metadata search supports the operators: and, or, phrase.",
+            },
+        )
+
+    if bool(date_from) != bool(date_to):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "incomplete_date_range",
+                "message": "Provide both date_from and date_to in YYYY-MM-DD format.",
+            },
+        )
+
+    date_range = None
+    if date_from and date_to:
+        try:
+            date_range = (
+                datetime.strptime(date_from, "%Y-%m-%d"),
+                datetime.strptime(date_to, "%Y-%m-%d"),
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "invalid_date_range",
+                    "message": "Dates must use YYYY-MM-DD format.",
+                },
+            )
+        if date_range[0] > date_range[1]:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "invalid_date_range",
+                    "message": "date_from must be on or before date_to.",
+                },
+            )
+
+    try:
         file_type_list = file_types.split(",") if file_types else None
         tag_list = tags.split(",") if tags else None
-
-        date_range = None
-        if date_from and date_to:
-            try:
-                start_date = datetime.strptime(date_from, "%Y-%m-%d")
-                end_date = datetime.strptime(date_to, "%Y-%m-%d")
-                date_range = (start_date, end_date)
-            except ValueError:
-                pass
-
-        # Perform advanced search
-        search_engine = get_search_engine()
-        results = search_engine.search(
-            query=q,
-            user_id=user.user_id,
-            search_type=search_type_enum,
-            operator=operator_enum,
+        document_matches, total = await _search_vault_document_metadata(
+            q,
+            user,
+            limit=limit,
+            offset=offset,
             file_types=file_type_list,
             tags=tag_list,
             date_range=date_range,
-            limit=limit,
-            offset=offset,
+            operator=normalized_operator,
         )
 
-        return results
+        results = []
+        for doc, score in document_matches:
+            snippet = _best_metadata_snippet(doc, q)
+            results.append(
+                {
+                    "document": {
+                        "document_id": doc.vault_id,
+                        "user_id": doc.user_id,
+                        "title": doc.filename or "Untitled Document",
+                        "metadata": {
+                            "filename": doc.filename,
+                            "document_type": doc.document_type,
+                            "description": doc.description,
+                            "mime_type": doc.mime_type,
+                            "registry_id": doc.registry_id,
+                            "vault_id": doc.vault_id,
+                            "uploaded_at": doc.uploaded_at,
+                            "processed": doc.processed,
+                        },
+                        "created_at": doc.uploaded_at,
+                        "updated_at": doc.uploaded_at,
+                        "file_type": doc.document_type or doc.mime_type or "unknown",
+                        "tags": doc.tags or [],
+                    },
+                    "score": score,
+                    "highlights": [snippet] if snippet else [],
+                    "match_type": "metadata",
+                }
+            )
 
-    except ValueError as e:
-        return {"error": f"Invalid search parameters: {str(e)}", "results": [], "total": 0}
+        return {
+            "results": results,
+            "total": total,
+            "query": {
+                "query": q,
+                "search_type": "metadata",
+                "operator": normalized_operator,
+                "file_types": file_type_list,
+                "tags": tag_list,
+                "date_range": [date_range[0].isoformat(), date_range[1].isoformat()] if date_range else None,
+                "limit": limit,
+                "offset": offset,
+            },
+            "search_time": time.perf_counter() - start_time,
+            "metadata_only": True,
+            "content_search": "disabled_zero_possession",
+        }
+
     except Exception as e:
-        logger.error(f"Advanced search error: {e}")
-        return {"error": "Search failed", "results": [], "total": 0}
+        logger.error("Advanced metadata search error: %s", safe_exception_log_details(e))
+        return {"error": "Search failed", "results": [], "total": 0, "metadata_only": True}
 
 
 @router.get("/suggestions")
@@ -480,105 +660,37 @@ async def search_suggestions(
     user: StorageUser = Depends(green_access),
 ):
     """
-    Get search suggestions based on partial query.
-    Uses popular queries and auto-completion.
+    Get metadata-derived search suggestions.
+
+    Suggestions come from the tenant's current filenames, document types, and
+    tags. Previous tenant queries are not stored server-side.
     """
     try:
-        search_engine = get_search_engine()
-        suggestions = search_engine.suggest_queries(q, user.user_id, limit)
-
-        return {"query": q, "suggestions": suggestions, "total": len(suggestions)}
-
-    except Exception as e:
-        logger.error(f"Search suggestions error: {e}")
-        return {"query": q, "suggestions": [], "total": 0}
-
-
-@router.get("/statistics")
-async def search_statistics(
-    user: StorageUser = Depends(green_access),
-):
-    """
-    Get search statistics and index information.
-    """
-    try:
-        search_engine = get_search_engine()
-        stats = search_engine.get_search_statistics()
-
-        return stats
-
-    except Exception as e:
-        logger.error(f"Search statistics error: {e}")
-        return {"error": "Failed to get statistics", "search_stats": {}, "index_stats": {}}
-
-
-@router.post("/index")
-async def index_document(
-    document_id: str = Query(..., description="Document ID to index"),
-    user: StorageUser = Depends(green_access),
-):
-    """
-    Manually index a document for search.
-    """
-    try:
-        # Get document metadata from the tenant's own vault.db (zero-possession:
-        # the server holds no document table). vault.db carries no extracted
-        # text, so indexable content is limited to manifest metadata.
         from app.services.vault_upload_service import get_vault_service
 
-        doc = await get_vault_service().get_document(user.user_id, document_id)
+        docs = await get_vault_service().get_user_documents(user.user_id, access_token=_storage_access_token(user))
+        needle = q.lower().strip()
+        candidates: dict[str, str] = {}
 
-        if not doc:
-            return {"error": "Document not found"}
+        for doc in docs:
+            values = [doc.filename, doc.document_type, *(doc.tags or [])]
+            for value in values:
+                if not value:
+                    continue
+                text = str(value).strip()
+                if text and needle in text.lower():
+                    candidates.setdefault(text.lower(), text)
 
-        # Index document
-        search_engine = get_search_engine()
-        success = search_engine.index_document(
-            document_id=doc.vault_id,
-            user_id=doc.user_id,
-            title=doc.filename or "Untitled",
-            content=doc.description or "",
-            metadata={
-                "document_type": doc.document_type,
-                "created_at": doc.uploaded_at,
-                "vault_id": doc.vault_id,
-            },
-            file_type=doc.document_type or "unknown",
-            tags=doc.tags or [],
-        )
+        suggestions = sorted(
+            candidates.values(),
+            key=lambda value: (not value.lower().startswith(needle), value.lower()),
+        )[:limit]
 
-        return {
-            "success": success,
-            "document_id": document_id,
-            "message": "Document indexed successfully" if success else "Indexing failed",
-        }
+        return {"query": q, "suggestions": suggestions, "total": len(suggestions), "metadata_only": True}
 
     except Exception as e:
-        logger.error(f"Document indexing error: {e}")
-        return {"error": f"Indexing failed: {str(e)}", "document_id": document_id}
-
-
-@router.delete("/index/{document_id}")
-async def remove_from_index(
-    document_id: str,
-    user: StorageUser = Depends(green_access),
-):
-    """
-    Remove a document from search index.
-    """
-    try:
-        search_engine = get_search_engine()
-        success = search_engine.remove_document(document_id)
-
-        return {
-            "success": success,
-            "document_id": document_id,
-            "message": "Document removed from index" if success else "Removal failed",
-        }
-
-    except Exception as e:
-        logger.error(f"Document removal error: {e}")
-        return {"error": f"Removal failed: {str(e)}", "document_id": document_id}
+        logger.error("Search suggestions error: %s", safe_exception_log_details(e))
+        return {"query": q, "suggestions": [], "total": 0, "metadata_only": True}
 
 
 @router.get("/quick")

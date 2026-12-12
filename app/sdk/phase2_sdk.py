@@ -247,7 +247,7 @@ class Phase2SDK:
     async def search_documents(
         self, query: str, filters: dict[str, Any] = None, sort_by: str = "relevance", limit: int = 20
     ) -> dict[str, Any]:
-        """Advanced search with BM25 scoring."""
+        """Advanced metadata-only document search."""
         import httpx
 
         async with httpx.AsyncClient(timeout=self.config.timeout) as client:
