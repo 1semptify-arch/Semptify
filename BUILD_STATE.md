@@ -22,6 +22,9 @@
 ## Session — 2026-12-11 — vault.db optimistic mutation versioning and conflict detection (crew-backend, task task-07f8a51c)
 
 ### Guardrail Engine Run — 2026-12-11T21:09:14+00:00
+## Session — 2026-12-11 — Tenant-only vault deletion enforced for professional roles (crew-backend, task task-2ccac0f5)
+
+### Guardrail Engine Run — 2026-12-11T23:47:35+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -310,6 +313,115 @@ pre-existing Ruff findings present in `HEAD` before this change.
 **Verified:** `py_compile` passed on both touched Python files; targeted Ruff passed (only pre-existing TCH remap warnings); focused pytest `3/3` passed in 233.87s (`tests/test_admin_console_audit_privacy.py` plus `tests/module_health/test_admin_console.py`); `CI=true python tools/guardrail_engine.py` passed all 10 checks in 25.47s. Live verification used the registered ad-hoc port 8025 with an isolated scratch SQLite DB: `/healthz` 200, authenticated `POST /admin-console/api/system/settings/audit_privacy_probe` 200, authenticated `GET /admin-console/api/audit` 200 with no client-identifier keys, and a read-only SQLite inspection found the new row with `ip_address=NULL` and `user_agent=NULL`. Server logs showed the audit write; the synthetic user-agent did not appear in the captured server log. IronBee backend protocol verification succeeded; its optional SQLite driver is not installed, so DB inspection used Python sqlite3 read-only instead.
 
 **Pending:** legacy `admin_audit_logs` client-identifier columns and any historical rows are untouched pending a production migration/data-retention decision (`intake-044288a6`). `_stealth_admin` still logs an IP when its separate admin-token rate limit trips; logged as `intake-86f209c3`. No current in-repo caller passes `request` into `_log_admin_action`, so the live path proves the current writer row shape while the direct regression test covers the removed extraction path. The parallel `app/core/audit.py` privacy fix exists on branch `crew-backend/task-f54be57e-stop-writing-ip` (`6f826a58`) but is not an ancestor of this worktree's base; no scope expansion was made here.
+**Changed:** `DELETE /api/vault/{document_id}` now enforces the canonical tenant-only vault deletion contract after RED authentication and before any provider delete or vault-index mutation. The stable role encoded in the authenticated user ID must be tenant/user; owner-scoped advocate, legal, and other non-tenant principals receive 403 `vault_delete_tenant_only`.
+
+**Lock impact:** additive authorization gate only — no route, schema, service signature, or successful tenant-deletion semantics changed. Open deletion follow-ons are not invalidated, but professional-role callers now fail closed before provider or index mutation.
+
+**Context:** The red-access deletion branch already made the destructive endpoint owner-scoped and provider-confirmed, but the contract's professional read-only language still had no enforcement. This task fast-forwarded onto that resolved dependency chain (`0013356d`, `5b7e6b52`, `56d42c7f`) rather than duplicating it.
+
+**Done:**
+- Added a positive tenant-role allowlist in the vault DELETE endpoint, keyed off the stable role letter in the authenticated user ID rather than a mutable session-role field.
+- Legal/advocate owner-scoped deletion attempts now return a fixed 403 response with no document metadata, no provider `delete_file` call, and no vault-index mutation; unknown/non-tenant roles fail closed by the same allowlist.
+- Updated `vault_delete_document` in `register.py` and the committed derived `app/modules/vault/module_contract.json` in the same commit so the contract states the stable-role rule and professional read-only behavior explicitly.
+- Extended `tests/test_vault_router_security.py` with owner-scoped advocate and legal deletion denial coverage, including no-delete/no-mutation/no-leak assertions, while preserving the existing tenant success and RED fail-closed coverage.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff lint clean on all touched Python files; `tests/test_red_access.py -q --no-cov` passed 4/4 in 0.37s; `tests/test_vault_router_security.py -q --no-cov` passed 12/12 in 755.11s. Runtime contract assertions confirmed both the live FunctionGroupContract and derived module contract contain the stable-role deletion rule. Live uvicorn verification used registered ad-hoc port 8025, an isolated pre-warmed SQLite database, controlled provider/validation doubles, and IronBee HTTP calls — never a real tenant cloud account: GET `/api/health` returned 200; tenant DELETE returned 204, invoked controlled `delete_file` for `doc-runtime-tenant-ok`, and removed that vault row; advocate and legal owner-scoped DELETEs returned 403 `vault_delete_tenant_only`, produced no provider `delete_file` call, and left both rows in `vault_index`. Independent Python `sqlite3` readback and `provider_calls.jsonl` matched those outcomes; evidence is in `E:/Semptify-logs/task-2ccac0f5-runtime/runtime-evidence.json`. Guardrail engine passed all 10 checks in 22.62s.
+
+**Caveat:** this was not a full-suite run and did not call a real cloud provider. Focused pytest used `--no-cov` because the repository-level coverage gate can make small passing subsets exit nonzero. The runtime provider double was necessary because real tenant credentials are outside scope. The branch intentionally carries the three resolved but unmerged dependency commits beneath this task's commit. `VaultUploadService.delete_document` remains role-agnostic because internal/GDPR erasure flows use it; the HTTP vault DELETE endpoint is the tenant-only enforcement boundary.
+
+**Pending:** no follow-on required for this task. Merge/ship sequencing remains orchestrator-controlled because the dependency chain is not yet on `origin/main`.
+
+## Session — 2026-12-11 — Vault deletion gated behind RED live storage confirmation (crew-backend, task task-65e4c25a)
+
+### Guardrail Engine Run — 2026-12-11T21:26:39+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** The vault document DELETE endpoint still accepted `yellow_access` even though the traffic-light model classifies destructive file deletion as RED. The dependency chain for ownership containment and service-backed deletion is resolved but not yet merged to `origin/main`, so this task was layered on `crew-backend/task-a718aa3d-data-deletion` as required by the queue dependency. While implementing the endpoint gate, the shared `red_access` dependency itself was found to fail open when provider-validation setup raised unexpectedly: it logged the error and returned the user. That made the new gate insufficient without a root-cause fix.
+
+**Done:**
+- `DELETE /api/vault/{document_id}` now depends on `red_access` instead of `yellow_access`. A session that is valid for ordinary yellow-level use but whose token is not live-confirmed with the storage provider cannot delete.
+- `red_access` now fails closed when live confirmation cannot be completed: provider rejection still returns 401 `token_expired`, while unexpected validation-setup/provider-construction errors return 503 `storage_validation_unavailable` instead of allowing the sensitive action.
+- Preserved local development god-mode by exempting `dev-godmode-token` only when `SECURITY_MODE=open`; enforced mode still requires live provider validation for that token.
+- Updated the traffic-light comment, the `vault_delete_document` FunctionGroupContract, the vault service deletion contract text, and the committed derived vault `module_contract.json` so they all state RED validation, confirmed storage deletion, owner scoping, and certificate retention consistently.
+- Added focused dependency-unit coverage for RED success, RED provider rejection, fail-closed validation setup errors, and the open-only dev bypass. Extended the vault router security regression file so a yellow-valid/red-invalid session cannot delete or mutate the index, validation setup failure returns 503 without a provider delete or index mutation, and a subsequent live-confirmed session can delete.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff lint clean on all touched Python files; `tests/test_red_access.py --no-cov` passed 4/4 in 0.59s; `tests/test_vault_router_security.py --no-cov` passed 11/11 in 659.39s. A contract-loader assertion confirmed both runtime FunctionGroupContract descriptions contain the RED-access deletion requirement, and the edited derived module contract parsed and validated against `ModuleContract`. Runtime verification used the registered ad-hoc port 8025, an isolated pre-warmed SQLite database, and controlled provider/validation doubles — never a real tenant cloud account: GET `/api/health` returned 200; DELETE with a live-confirmed synthetic token returned 204, invoked controlled `delete_file` for `doc-runtime-red-ok`, and removed only that vault row; DELETE with a provider-rejected synthetic token returned 401 `token_expired`/`level=red`, did not invoke `delete_file`, and left `doc-runtime-red-denied` in `vault_index`. Independent Python `sqlite3` readback and `provider_calls.jsonl` matched those outcomes; evidence is in `E:/Semptify-logs/task-65e4c25a-runtime/runtime-evidence.json`. Guardrail engine passed all 10 checks in 19.35s.
+
+**Caveat:** this was not a full-suite run and did not call a real cloud provider. Focused pytest used `--no-cov` because the repository-level 30% coverage gate makes small targeted subsets exit nonzero even when every selected test passes. The runtime provider double was necessary because live provider behavior and real tenant credentials are outside scope. The branch intentionally carries the two resolved but unmerged dependency commits (`task-98a5567c`, `task-a718aa3d`) beneath this task's commit. Adjacent out-of-scope findings were intake-logged as `intake-2507f566` (derived module contracts do not refresh existing process descriptions) and `intake-2566422f` (legal/advocate deletion language lacks a corresponding role check).
+
+
+## Session — 2026-12-11 — Tenant/GDPR document deletion made real (crew-backend, task task-a718aa3d)
+
+### Guardrail Engine Run — 2026-12-11T18:26:36+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** GDPR/tenant deletion requests were privacy-compliance theater: `data_deletion.py` awaited nothing, called a nonexistent `VaultUploadService.delete_document()`, and converted broad exceptions into apparent completion. The dependency vault-router task had already established the required owner-safe deletion shape; this task moved that shape into the canonical vault service so both HTTP deletion and erasure requests use it. The larger vault-index migration remained explicitly out of scope.
+
+**Done:**
+- `DataDeletionManager.execute_deletion()` and the module-level executor are now async end-to-end. Document listing is awaited, listing errors fail the request instead of masquerading as an empty vault, storage tokens resolve through the existing `ensure_valid_token()` path, and per-document outcomes retain exact machine-readable failure codes/messages.
+- Added `VaultUploadService.delete_document(vault_id, user_id, access_token=None, db=None)` plus `VaultDocumentDeletionResult`. It performs owner-scoped lookup before any provider access, treats false provider deletion as unconfirmed, preserves the index on provider/token failures, deletes local-provider files only inside the configured local vault root, and removes DB index rows only after confirmed storage deletion.
+- Vault index deletion is now real metadata deletion rather than cache-only removal: it clears `vault_index`, `vault_user_index`, `document_shares`, and either deletes or repoints `vault_hash_index` to a surviving same-hash document. The vault HTTP DELETE endpoint now delegates to the same service path while preserving owner/foreign indistinguishability and certificate retention.
+- Fixed the legacy JSON backup failure exposed by the first regression run: backup writes merge rather than replacing unseen entries, and deletion removes only the target entry instead of rewriting the entire backup from a possibly empty memory cache.
+- `process_data_request()` is async for GDPR deletion and dispatches the still-synchronous access/portability/rectification processors through `asyncio.to_thread()`.
+- Added focused deletion regression coverage for success, foreign IDs, missing tokens, unconfirmed/failed provider deletion, partial all-document erasure, shared-hash repointing, local-provider deletion, listing failure, GDPR chaining, and legacy-backup preservation.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff lint and format checks clean. Focused pytest passed `tests/test_data_deletion.py` 11/11 in 670.49s, vault-router deletion subset 4/4 in 212.03s (5 unrelated router tests deselected), and `tests/test_coverage_core_services.py::test_data_deletion_manager_lifecycle` 1/1 in 82.77s. Runtime verification used an isolated SQLite database and controlled fake provider, never a real tenant cloud account: two owner documents were attempted, the confirmed file/index/share/hash rows were removed, the unconfirmed file preserved exactly the `doc-runtime-fail` row in `vault_index`, `vault_user_index`, and `vault_hash_index`, provider calls matched both intended paths, and an independent sqlite3 readback confirmed the same final rows. Guardrail engine passed all 10 checks in 30.66s.
+
+**Caveat:** no real tenant cloud account or production data was used; provider behavior was verified with controlled fakes and an isolated SQLite runtime. IronBee's SQLite backend inspection could not be used because its optional `better-sqlite3` peer dependency is not installed, so the independent DB readback used Python `sqlite3` instead. This is not a full-suite pass. Adjacent out-of-scope findings were intake-logged as `intake-6fccc69c` (complete-account server-side user deletion is still fake), `intake-77c72235` (GDPR export helpers remain independently broken), and `intake-f7c2b5bc` (certificate retention needs an erasure/legal-hold design decision). During the first failing regression run, the pre-fix legacy-backup bug overwrote the ignored local `data/vault_index/vault_index.json` with an empty document map. The file is gitignored, so git could not restore it. I restored it from the 2026-09-05 backup copy containing the same `doc_F4EeAuPZhXlQZ2fL` record still present in the local DB; the restored file is semantically consistent with that DB row but is 1149 bytes versus the approximately 1161-byte pre-test file, so byte-perfect restoration is not claimed.
+
+
+## Session — 2026-12-11 — Vault router ownership containment and failure-safe deletion (crew-backend, task task-98a5567c)
+
+### Guardrail Engine Run — 2026-12-11T16:00:01+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** High-priority vault-index audit follow-up. The current server-side vault router allowed any authenticated user who knew a `vault_id` to download, preview, read certificate metadata for, or delete another tenant's document row, and `delete_document` removed the index row without checking whether cloud deletion succeeded. Scope was immediate containment in the existing router only: no zero-possession migration, no data migration, no onboarding change, and no provider-interface redesign.
+
+**Done:**
+- Added an owner-scoped vault-index lookup in `app/modules/vault/router.py`. Download, PDF page preview, certificate metadata, and deletion now resolve a `vault_id` only when `VaultIndexDB.user_id` matches the authenticated user; foreign and missing IDs both return 404 before any provider access or cloud mutation.
+- PDF preview now authorizes before reading its byte cache, and cache keys are scoped by user plus document ID as defense in depth.
+- Document deletion now treats provider `delete_file()` as unconfirmed unless it returns truthy. A false return produces 502 and preserves the vault index row; provider exceptions are translated through the existing storage-error helper without touching the row; only confirmed deletion removes the row and returns 204.
+- Added `tests/test_vault_router_security.py` covering owner happy paths, foreign download/preview/certificate/delete denial, cache-order regression, false deletion preservation, exception preservation, and successful deletion.
+
+**Verified:** `py_compile` clean on `app/modules/vault/router.py` and `tests/test_vault_router_security.py`; targeted Ruff clean on both files; focused pytest `tests/test_vault_router_security.py -q --no-cov` passed 9/9 in 440.17s. Runtime verification used the registered ad-hoc port 8025 with an isolated pre-warmed SQLite database and a file-controlled fake storage provider (no real cloud provider or tenant data): the real uvicorn app returned owner download/certificate 200, foreign download/preview/certificate/delete 404, owner delete false 502 with the row preserved, owner delete true 204 with the row removed, zero provider calls for the victim path, exactly two owner delete attempts, and the victim row still present at the end — 12/12 runtime checks passed. After final error-copy formatting, the deletion-failure regression test was rerun and passed 1/1 in 60.67s. Guardrail engine passed all 10 checks in 26.74s.
+
+**Caveat:** this was not a full-suite run and did not call a real cloud provider. The runtime provider double was required because live provider behavior is outside this task and real tenant/provider access must not be used for verification. Adjacent out-of-scope findings were logged as `intake-e5c733ec` (delete endpoint still uses yellow rather than red access) and `intake-09359402` (successful DB-row deletion does not invalidate the legacy in-memory vault metadata cache).
 
 
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
