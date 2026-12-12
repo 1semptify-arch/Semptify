@@ -41,6 +41,7 @@ import hashlib
 import json
 import logging
 
+from app.core.id_gen import make_id
 from app.core.overlay_types import OverlayType, get_overlay_category
 from app.core.utc import utc_now
 from app.core.vault_paths import (
@@ -174,11 +175,17 @@ class UnifiedOverlayManager:
                 message="Overlay created successfully",
             )
 
-        except Exception as e:
-            logger.error(f"Failed to create overlay: {e}", exc_info=True)
+        except Exception:
+            error_reference = make_id("err")
+            logger.error(
+                "Failed to create overlay (error_reference=%s)",
+                error_reference,
+                exc_info=True,
+            )
             return CreateOverlayResponse(
                 success=False,
-                message=f"Error creating overlay: {str(e)}",
+                message="Overlay could not be created.",
+                error_reference=error_reference,
             )
 
     async def get_overlays(
@@ -384,13 +391,19 @@ class UnifiedOverlayManager:
                 message="Document view composed successfully",
             )
 
-        except Exception as e:
-            logger.error(f"Failed to compose document view: {e}", exc_info=True)
+        except Exception:
+            error_reference = make_id("err")
+            logger.error(
+                "Failed to compose document view (error_reference=%s)",
+                error_reference,
+                exc_info=True,
+            )
             return DocumentViewResponse(
                 success=False,
                 document_id=document_id,
                 applied_overlays=[],
-                message=f"Error composing view: {str(e)}",
+                message="Document view could not be composed.",
+                error_reference=error_reference,
             )
 
     # ==========================================================================
@@ -630,7 +643,9 @@ try:
                 "Originals in vault are IMMUTABLE. Overlays stored in user's cloud storage. "
                 "No other service may write overlay JSON to cloud storage directly. "
                 "Required CreateOverlayRequest fields: overlay_type, document_id, vault_path, payload, metadata, ephemeral. "
-                "FORBIDDEN fields: vault_id, user_id, overlay_path, overlay_data (these do not exist on the model)."
+                "FORBIDDEN fields: vault_id, user_id, overlay_path, overlay_data (these do not exist on the model). "
+                "Failure responses use fixed client-safe messages; provider exception detail stays in operator logs "
+                "and is correlated by error_reference."
             ),
             inputs=(
                 "overlay_type",
@@ -642,7 +657,7 @@ try:
                 "user_id",
                 "storage_provider",
             ),
-            outputs=("overlay_id", "overlay_hash", "prev_overlay_hash"),
+            outputs=("overlay_id", "overlay_hash", "prev_overlay_hash", "error_reference?"),
             dependencies=(
                 "app.services.unified_overlay_manager.UnifiedOverlayManager",
                 "app.core.overlay_types.OverlayType",
@@ -721,10 +736,12 @@ try:
             description=(
                 "CANONICAL document view composer. Applies overlays to produce a render spec. "
                 "No file is created. Redactions applied last. Watermarks ephemeral. "
-                "Method signature: compose_document_view(document_id, overlay_ids, apply_redactions)."
+                "Method signature: compose_document_view(document_id, overlay_ids, apply_redactions). "
+                "Failure responses use fixed client-safe messages; provider exception detail stays in operator logs "
+                "and is correlated by error_reference."
             ),
             inputs=("document_id", "overlay_ids", "apply_redactions", "user_id"),
-            outputs=("view_spec", "applied_overlays", "success"),
+            outputs=("view_spec", "applied_overlays", "success", "error_reference?"),
             dependencies=("app.services.unified_overlay_manager.UnifiedOverlayManager",),
             deterministic=True,
         )

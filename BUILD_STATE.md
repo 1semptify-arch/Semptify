@@ -1,6 +1,9 @@
 ## Session — 2026-12-12 — Pretend-success batch delete contained (crew-backend, task task-017870c7)
 
 ### Guardrail Engine Run — 2026-12-12T10:55:37+00:00
+## Session — 2026-12-12 — Unified overlay failure responses sanitized (crew-backend, task task-62e360f4)
+
+### Guardrail Engine Run — 2026-12-12T08:12:45+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -80,6 +83,13 @@ All checks passed.
 **Verified:** py_compile PASS; focused pytest canonical 4/4 + neighboring 51/51 + legacy intake upload 3/3; ruff PASS; git diff --check PASS; live job artifact inspection showed exactly one `document_pipeline_index` row with payload `{"vault_id": ...}` and one tenant-owned extraction overlay. Full guardrail engine NOT_RUN (ruff + diff-check only).
 
 **Pending:** commit `2cea1a94` on `crew-backend/task-2cf11b5a-stop-deep-ocr-server` awaits the merge train; cleanup migration is prepared but unrun — running it against prod is a separate authorized step; sibling `DocumentPipeline` writer teardown (task-78f344e4) still open; explain-endpoint legacy fallback remains until that lands. Report: `handoffs/deep-ocr-zero-possession-report-2026-12-12.md`.
+**Changed:** commit `ed5487ad` changed the client-visible failure contract for unified-overlay creation and document-view composition. `CreateOverlayResponse` and `DocumentViewResponse` now return fixed safe failure messages — `Overlay could not be created.` and `Document view could not be composed.` — plus an optional random non-sensitive `error_reference`. Raw provider exception text remains server-side only in operator logs, correlated by that reference. The overlay `FunctionGroupContract` descriptions and outputs now include `error_reference?` and explicitly document the safe-failure behavior. This entry is the missing ship-log record for that commit, added in the reopened ledger-completion pass; the follow-up pass did not change implementation code.
+
+**Lock impact:** clients consuming unified-overlay create/compose failure responses must not parse `.message` for provider detail, filenames, cloud paths, tokens, hosts, or retry semantics. They can rely only on the stable safe message envelope and may surface `error_reference` as an operator-correlation artifact. Success responses, overlay persistence semantics, and the raw-document immutability model are unchanged. Queued overlay follow-ups `task-830cde66` (compose-view `view_spec` contract mismatch) and `task-a0c7851c` (external OverlayClient imports) are not invalidated, but must be rebased/interpreted against the updated response contract when worked.
+
+**Verified:** implementation-session verification recorded for `ed5487ad`: `py_compile` clean on `app/services/unified_overlay_manager.py`, `app/models/unified_overlay_models.py`, and `tests/test_unified_overlay_manager.py`; focused pytest `--noconftest tests/test_unified_overlay_manager.py -q --no-cov` passed 18/18; guardrail engine passed all checks in 49.72s; live uvicorn verification mounted the real unified-overlays router and `UnifiedOverlayManager`, forced create/compose failures, and found stable safe messages with `error_reference` while sentinel filename, cloud-path, token, and host material stayed out of client responses and matching references/tracebacks remained in server logs. Reopened ledger-entry verification re-ran `py_compile` on the same three Python files (pass) and the same focused pytest file (18/18 pass in 2.00s). The ledger edit itself is documentation-only and had no separate runtime surface to exercise.
+
+**Pending:** branch `crew-backend/task-62e360f4-sanitize-unified` is still local/ahead of `origin/main`; do not rewrite the implementation while completing this task. If parallel privacy or log-redaction branches land first, merge semantically rather than copying over their redaction behavior. The compose-view `view_spec` contract mismatch and external OverlayClient import mismatch remain separate queued work, not part of this sanitization fix.
 
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
