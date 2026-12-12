@@ -7,6 +7,9 @@
 ## Session — 2026-12-12 — Documents pipeline zero-possession boundary (crew-backend, task task-78f344e4)
 
 ### Guardrail Engine Run — 2026-12-12T05:42:32+00:00
+## Session — 2026-12-12 — Admin ops endpoints pass storage requirement middleware (crew-backend, task task-f5723e05)
+
+### Guardrail Engine Run — 2026-12-12T10:23:58+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -118,6 +121,52 @@ All checks passed.
 **Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean for `app/sdk/vault`, `app/sdk/__init__.py`, and the new tests. A no-`SECRET_KEY` subprocess imported `app.sdk.vault`, opened a temporary embedded vault.db at schema v3+, and showed `app.core.config`, cookie/key-derivation auth, navigation, FastAPI, and SQLAlchemy all absent from `sys.modules`. Focused pytest passed 48/48: `test_sdk_package_imports` 2/2, vault db/client/configs 25/25, and module SDK 21/21. Direct imports passed for `app.sdk.generate_module`, `app.sdk.plugin_manager`, `app.sdk.flask_converter`, and `app.modules.example_payment_tracking`. Final `app.main` import succeeded with 141 modules registered, 0 errors, 1219 contracts loaded, and route-audit coverage clean. Full guardrail not run for this scoped internal import/lint change.
 
 **Pending:** none. `app/sdk/vault/__init__.py` required no logic change; the isolation break was the parent package initializer.
+**Context:** Promoted from intake intake-2dd25cac (source: task-e372d43c). In enforced
+storage mode, `StorageRequirementMiddleware` runs before routing and therefore before
+route dependencies, so bearer-authenticated admin ops endpoints outside `/admin/api/`
+(system health, run modules, correspondence, user concerns, advanced, documentation,
+analytics, funding) were unreachable: the storage gate 401/redirected them before
+`require_admin` could ever run.
+
+**Done:**
+- `app/core/storage_middleware.py`: added a route-metadata-exact exemption.
+  `_is_admin_ops_route_request()` steps the storage gate aside only when BOTH (a) the
+  request carries an admin credential (X-Admin-Token header, Bearer, or admin_token/token
+  query param — the canonical transports `require_admin` itself accepts) AND (b) the first
+  fully-matching route's FastAPI dependant tree positively declares the canonical
+  `app.core.security.require_admin` by exact-object identity — role-based admin helpers
+  with the same name elsewhere do not qualify. The walk covers router-level,
+  decorator-level, and parameter dependencies, and sees through FastAPI >=0.141 lazy
+  `_IncludedRouter` proxies via `effective_route_contexts()`.
+- Fail-closed design: any resolution exception, missing credential, or unmatched route
+  keeps the normal storage gate in force. `require_admin` still performs the actual
+  authentication inside the route — an invalid token passes the middleware but is rejected
+  with 401 "Invalid admin token" by route auth. No prefix exemption: mixed routers like
+  `/api/registry` keep tenant endpoints storage-gated even for valid admin credentials.
+- Removed a pre-existing duplicate PUBLIC_PATHS block (ruff B033) in the same file —
+  zero behavior change; the entries were already set duplicates.
+- Added `tests/test_storage_middleware_admin_ops.py` (8 tests).
+
+**Verified:** `py_compile` clean on both files; targeted Ruff clean; focused pytest 8/8
+in 0.43s. Live uvicorn runtime verification in enforced mode (SECURITY_MODE=enforced,
+isolated scratch cwd + synthetic SQLite DB, port 8025, ADMIN_TOKEN env): valid bearer
+returned 200 on `/api/admin/system/health` (router-level), `/api/admin/run/modules`
+(router-level, second module), `/api/analytics/metrics` and `/api/docs/openapi.json`
+(endpoint-level); X-Admin-Token header transport returned 200. No credential returned
+401 `storage_required` on all of them. Invalid bearer returned 401 "Invalid admin token"
+from route auth, not the storage gate. Valid bearer + tenant-only
+`/api/registry/documents` (mixed router) returned 401 `storage_required`; valid bearer +
+nonexistent path returned 401 `storage_required`; valid bearer + gated tenant HTML
+`/vault` still redirected 302 to /preamble. Tenant cookie/redirect behavior unchanged.
+
+**Caveat:** this does not merge task-e372d43c's registry authorization branch
+(`cc7e1af8`, still unmerged): in this base the registry `/flagged`/`/quarantined`/`stats`
+endpoints do not yet declare `require_admin`, so they remain storage-gated here until
+that branch lands — the mechanism is verified against the require_admin modules present
+in this base and against the exact mixed-router shape in unit tests. Session/elevation-
+cookie admin surfaces (`admin_console` role-alias, `capabilities`, `context_engine`,
+`info_donation`, `resource_directory`) are intentionally NOT exempted — different
+callables, not bearer-ops targets. This entry does not claim a full-suite pass.
 
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
