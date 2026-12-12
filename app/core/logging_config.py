@@ -37,6 +37,8 @@ class JSONFormatter(logging.Formatter):
         # Add exception info if present
         if record.exc_info:
             log_data["exception"] = self.formatException(record.exc_info)
+        elif record.exc_text:
+            log_data["exception"] = record.exc_text
 
         # Add extra fields from record
         if self.include_extras:
@@ -120,6 +122,8 @@ class ColoredFormatter(logging.Formatter):
         # Add exception if present
         if record.exc_info:
             message += f"\n{self.formatException(record.exc_info)}"
+        elif record.exc_text:
+            message += f"\n{record.exc_text}"
 
         return message
 

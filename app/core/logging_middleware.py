@@ -13,7 +13,7 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.core.id_gen import make_id
-from app.core.log_redaction import redact_legal_share_tokens
+from app.core.log_redaction import redact_credential_material
 
 logger = logging.getLogger("semptify.requests")
 
@@ -56,7 +56,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         if raw_path in self.EXCLUDE_PATHS or raw_path.startswith(self.EXCLUDE_PREFIXES):
             return await call_next(request)
 
-        path = redact_legal_share_tokens(raw_path)
+        path = redact_credential_material(raw_path)
 
         # Generate or extract request ID
         request_id = request.headers.get("X-Request-Id", make_id("req"))
@@ -69,7 +69,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
             "request_id": request_id,
             "method": request.method,
             "path": path,
-            "query": str(request.query_params) if request.query_params else None,
+            "query": redact_credential_material(str(request.query_params)) if request.query_params else None,
             "client_ip": self._get_client_ip(request),
             "user_agent": request.headers.get("User-Agent", "")[:100],
         }
@@ -199,7 +199,7 @@ class SlowRequestMiddleware(BaseHTTPMiddleware):
         duration_ms = (time.perf_counter() - start_time) * 1000
 
         if duration_ms > self.threshold_ms:
-            path = redact_legal_share_tokens(request.url.path)
+            path = redact_credential_material(request.url.path)
             logger.warning(
                 "Slow request detected: %s %s took %.2fms (threshold: %.2fms)",
                 request.method,
