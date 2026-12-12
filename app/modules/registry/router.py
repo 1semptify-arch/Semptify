@@ -20,10 +20,11 @@ import contextlib
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
-from app.core.security import UserContext, green_access
+from app.core.security import UserContext, green_access, require_admin, yellow_access
 from app.core.utc import utc_now
 from app.services.document_registry import (
     CustodyAction,
+    DocumentRegistry,
     DocumentStatus,
     ForgeryIndicator,
     IntegrityStatus,
@@ -138,6 +139,18 @@ class RegistryStatsResponse(BaseModel):
     duplicate_count: int
 
 
+def _get_owned_document_or_raise(registry: DocumentRegistry, doc_id: str, user_id: str) -> RegisteredDocument:
+    """Return a registry document only when the authenticated user owns it."""
+    doc = registry.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+
+    if doc.user_id != user_id:
+        raise HTTPException(status_code=403, detail="Access denied - you do not own this document")
+
+    return doc
+
+
 # =============================================================================
 # REGISTRATION ENDPOINTS
 # =============================================================================
@@ -146,9 +159,10 @@ class RegistryStatsResponse(BaseModel):
 @router.post("/register", response_model=DocumentRegistrationResponse)
 async def register_document(
     file: UploadFile = File(...),
-    user_id: str = Form(..., description="User ID"),
+    user_id: str | None = Form(None, description="Legacy compatibility only; must match the authenticated user"),
     case_number: str | None = Form(None, description="Deprecated; server-side case association is disabled"),
     intake_document_id: str | None = Form(None, description="Deprecated; server-side intake links are not retained"),
+    user: UserContext = Depends(yellow_access),
 ):
     """
     Register a new document in the system.
@@ -162,6 +176,9 @@ async def register_document(
     """
     registry = get_document_registry()
 
+    if user_id and user_id != user.user_id:
+        raise HTTPException(status_code=403, detail="Access denied - user_id does not match the authenticated user")
+
     # Read file content
     content = await file.read()
 
@@ -174,7 +191,7 @@ async def register_document(
     # Register the document. Client IP/User-Agent are deliberately not copied
     # into registry or custody records, and case numbers are not retained.
     doc = registry.register_document(
-        user_id=user_id,
+        user_id=user.user_id,
         content=content,
         filename=file.filename or "unknown",
         mime_type=file.content_type or "application/octet-stream",
@@ -235,13 +252,7 @@ async def get_document(doc_id: str, user: UserContext = Depends(green_access)):
     """Get a registered document by its ID. User must own the document."""
     registry = get_document_registry()
 
-    doc = registry.get_document(doc_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
-
-    # SECURITY: Verify user owns this document
-    if doc.user_id != user.user_id:
-        raise HTTPException(status_code=403, detail="Access denied - you do not own this document")
+    doc = _get_owned_document_or_raise(registry, doc_id, user.user_id)
 
     # Record access without client IP/device data.
     registry.record_access(
@@ -287,13 +298,7 @@ async def delete_document(doc_id: str, user: UserContext = Depends(green_access)
     """Delete a single registered document. User must own the document."""
     registry = get_document_registry()
 
-    doc = registry.get_document(doc_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
-
-    # SECURITY: Verify user owns this document
-    if doc.user_id != user.user_id:
-        raise HTTPException(status_code=403, detail="Access denied - you do not own this document")
+    _get_owned_document_or_raise(registry, doc_id, user.user_id)
 
     removed = registry.remove_document(doc_id)
     if not removed:
@@ -326,13 +331,7 @@ async def get_duplicates(doc_id: str, user: UserContext = Depends(green_access))
     """Get all duplicates of a document. User must own the document."""
     registry = get_document_registry()
 
-    doc = registry.get_document(doc_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
-
-    # SECURITY: Verify user owns this document
-    if doc.user_id != user.user_id:
-        raise HTTPException(status_code=403, detail="Access denied - you do not own this document")
+    _get_owned_document_or_raise(registry, doc_id, user.user_id)
 
     duplicates = registry.get_duplicates(doc_id)
     # Also filter duplicates to only show user's own duplicates
@@ -346,13 +345,7 @@ async def get_custody_chain(doc_id: str, user: UserContext = Depends(green_acces
     registry = get_document_registry()
 
     # First check document exists and user owns it
-    doc = registry.get_document(doc_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
-
-    # SECURITY: Verify user owns this document
-    if doc.user_id != user.user_id:
-        raise HTTPException(status_code=403, detail="Access denied - you do not own this document")
+    _get_owned_document_or_raise(registry, doc_id, user.user_id)
 
     chain = registry.get_custody_chain(doc_id)
     if not chain:
@@ -380,6 +373,7 @@ async def get_custody_chain(doc_id: str, user: UserContext = Depends(green_acces
 async def verify_document(
     doc_id: str,
     file: UploadFile = File(..., description="File to verify against stored hash"),
+    user: UserContext = Depends(yellow_access),
 ):
     """
     Verify a document hasn't been tampered with.
@@ -389,9 +383,7 @@ async def verify_document(
     """
     registry = get_document_registry()
 
-    doc = registry.get_document(doc_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+    _get_owned_document_or_raise(registry, doc_id, user.user_id)
 
     content = await file.read()
     status = registry.verify_integrity(doc_id, content)
@@ -416,7 +408,7 @@ async def verify_document(
 
 
 @router.get("/documents/{doc_id}/verify")
-async def get_integrity_status(doc_id: str):
+async def get_integrity_status(doc_id: str, user: UserContext = Depends(green_access)):
     """
     Get the current integrity status of a document.
 
@@ -425,9 +417,7 @@ async def get_integrity_status(doc_id: str):
     """
     registry = get_document_registry()
 
-    doc = registry.get_document(doc_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+    doc = _get_owned_document_or_raise(registry, doc_id, user.user_id)
 
     messages = {
         IntegrityStatus.VERIFIED: "✅ Document integrity verified - no tampering detected",
@@ -448,13 +438,11 @@ async def get_integrity_status(doc_id: str):
 
 
 @router.get("/documents/{doc_id}/hash")
-async def get_document_hash(doc_id: str):
-    """Get the stored hashes for a document (for external verification)."""
+async def get_document_hash(doc_id: str, user: UserContext = Depends(green_access)):
+    """Get the stored hashes for a document owned by the authenticated user."""
     registry = get_document_registry()
 
-    doc = registry.get_document(doc_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+    doc = _get_owned_document_or_raise(registry, doc_id, user.user_id)
 
     return {
         "document_id": doc.document_id,
@@ -475,25 +463,22 @@ async def get_document_hash(doc_id: str):
 async def flag_document(
     doc_id: str,
     flag_request: FlagDocumentRequest,
+    user: UserContext = Depends(yellow_access),
 ):
-    """Flag a document for review (suspected forgery, alteration, etc.)."""
+    """Flag a document for review. User must own the document."""
     registry = get_document_registry()
 
-    doc = registry.get_document(doc_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+    _get_owned_document_or_raise(registry, doc_id, user.user_id)
 
     indicator = ForgeryIndicator.NONE
     if flag_request.indicator:
         with contextlib.suppress(ValueError):
             indicator = ForgeryIndicator(flag_request.indicator)
 
-    actor = "api_user"
-
     success = registry.flag_document(
         doc_id=doc_id,
         reason=flag_request.reason,
-        actor=actor,
+        actor=user.user_id,
         indicator=indicator,
     )
 
@@ -526,19 +511,19 @@ async def associate_case(
 # =============================================================================
 
 
-@router.get("/flagged", response_model=list[RegisteredDocumentResponse])
+@router.get("/flagged", response_model=list[RegisteredDocumentResponse], dependencies=[Depends(require_admin)])
 async def get_flagged_documents():
-    """Get all documents flagged for review."""
+    """Get all documents flagged for review. Admin ops credential required."""
     registry = get_document_registry()
     docs = registry.get_flagged_documents()
     return [_doc_to_response(d) for d in docs]
 
 
-@router.get("/quarantined")
+@router.get("/quarantined", dependencies=[Depends(require_admin)])
 async def get_quarantined_documents():
-    """Get all quarantined documents (high forgery risk)."""
+    """Get all quarantined documents. Admin ops credential required."""
     registry = get_document_registry()
-    docs = [d for d in registry._documents.values() if d.status == DocumentStatus.QUARANTINED]
+    docs = [d for d in registry.get_flagged_documents() if d.status == DocumentStatus.QUARANTINED]
     return {
         "count": len(docs),
         "documents": [_doc_to_response(d) for d in docs],
@@ -550,9 +535,9 @@ async def get_quarantined_documents():
 # =============================================================================
 
 
-@router.get("/stats", response_model=RegistryStatsResponse)
+@router.get("/stats", response_model=RegistryStatsResponse, dependencies=[Depends(require_admin)])
 async def get_registry_stats():
-    """Get registry statistics."""
+    """Get cross-tenant registry statistics. Admin ops credential required."""
     registry = get_document_registry()
     stats = registry.get_statistics()
     return RegistryStatsResponse(**stats)
