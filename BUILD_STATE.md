@@ -1,3 +1,67 @@
+## Session — 2026-12-12 — dead no-account deletion scaffold removed (crew-backend, task remove-dead-account-scaffold-20261212)
+
+### Guardrail Engine Run — 2026-12-12T11:45:08+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** Brad approved removal of the wrong-fit no-account machinery on
+2026-12-12. Settings rendered a "Delete account" control that posted to
+`/settings/delete-account`, but no such server route existed. The two core
+GDPR/data-deletion files were dormant scaffold: no production callers, no
+registered routes, and one was internally broken against the current vault
+contract. Certificate/keyed-row retention is explicitly not decided here and
+remains Brad's separate blocker `task-0c549cf7`.
+
+**Done:**
+- `app/templates/pages/settings.html` no longer renders the dead Delete-account
+  row, confirmation dialog, or client-side `POST /settings/delete-account` call.
+  The now-unused danger-button CSS went with it. The same user-facing section now
+  says Profile rather than Account; save, reset, storage-row, privacy, and
+  notification behavior are otherwise unchanged.
+- Removed `app/core/gdpr_compliance.py` and `app/core/data_deletion.py` with
+  `git rm` after a worktree-wide scan showed no live production imports or route
+  registration. No quarantine copy was retained because the scaffold itself was
+  the wrong-fit machinery Brad ordered removed.
+- Removed the direct lifecycle test for `DataDeletionManager` from
+  `tests/test_coverage_core_services.py` and added
+  `tests/test_no_account_erasure_scaffold.py`, a focused regression guard covering
+  the absent settings action, absent template route references, absent modules,
+  and absence of live Python references to the removed scaffold.
+- Onboarding, certificate retention, keyed-row erasure posture, storage-backed
+  settings persistence, and the existing save/reset endpoints were not changed.
+
+**Verified:** `py_compile` clean on `app/main.py`,
+`tests/test_coverage_core_services.py`, and `tests/test_no_account_erasure_scaffold.py`.
+Focused pytest passed 20/20: `tests/test_no_account_erasure_scaffold.py` 3/3 and
+`tests/test_coverage_core_services.py` 17/17. Jinja parsing of
+`pages/settings.html` passed. A live route-registry scan found only `/settings`
+and `/settings/reset`, with no delete-account route. Isolated uvicorn runtime
+verification on port 8027 returned 200 for `/settings` with a synthetic signed
+storage cookie; the rendered HTML had no delete-account button, copy, route call,
+or remaining lowercase `account` wording, while the save and reset client calls
+were still present. A real `POST /settings/delete-account` against that running
+app returned 404. IronBee browser verification against the same running app
+(using the dev-only seeded local tenant) showed the Settings page with Profile,
+Save changes, and Reset as the only danger-zone action; DOM assertions found no
+delete-account button, copy, route call, or visible `account` wording, confirmed
+Save before Reset in the eye path, captured bottom-of-page screenshot evidence,
+and found zero browser console errors. Targeted Ruff is clean on the new
+regression test; `tests/test_coverage_core_services.py` retains the same three
+pre-existing Ruff findings present in `HEAD` before this change.
+`git diff --check` is clean.
+
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00

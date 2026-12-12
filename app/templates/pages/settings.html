@@ -170,11 +170,6 @@
     color: var(--color-text-primary);
   }
 
-  .btn--danger {
-    background: var(--color-danger);
-    color: var(--color-text-on-accent);
-  }
-
   .settings-actions {
     display: flex;
     justify-content: flex-end;
@@ -304,12 +299,12 @@
   <!-- INFORMATION -->
   <header class="settings-header">
     <h1>Settings</h1>
-    <p>Manage your account, privacy, and notification preferences.</p>
+    <p>Manage your profile, privacy, and notification preferences.</p>
   </header>
 
-  <!-- INPUT/ACTION: Account -->
+  <!-- INPUT/ACTION: Profile -->
   <section class="settings-section">
-    <h2 class="settings-section__title">Account</h2>
+    <h2 class="settings-section__title">Profile</h2>
     <div class="settings-field">
       <label class="settings-field__label" for="setting-name">Display name</label>
       <input class="settings-field__input" type="text" id="setting-name" name="name" value="{{ user.name | default('') }}" autocomplete="name">
@@ -395,13 +390,6 @@
         <div class="danger-zone__hint">Restore all preferences to their defaults</div>
       </div>
       <button class="btn btn--secondary" id="reset-settings-btn">Reset</button>
-    </div>
-    <div class="danger-zone__item">
-      <div>
-        <div class="danger-zone__label">Delete account</div>
-        <div class="danger-zone__hint">Permanently remove your account and all data</div>
-      </div>
-      <button class="btn btn--danger" id="delete-account-btn">Delete</button>
     </div>
   </section>
 
@@ -492,16 +480,6 @@
         fetch('/settings/reset', { method: 'POST' })
           .then(function (res) {
             if (res.ok) window.location.reload();
-          });
-      }
-    });
-
-    // Delete account
-    document.getElementById('delete-account-btn').addEventListener('click', async function () {
-      if (await SemptifyFeedback.confirm('Permanently delete your account? This cannot be undone.', { title: 'Delete account', confirmLabel: 'Delete account', danger: true })) {
-        fetch('/settings/delete-account', { method: 'POST' })
-          .then(function (res) {
-            if (res.ok) window.location.href = '/';
           });
       }
     });
