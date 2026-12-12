@@ -1,3 +1,28 @@
+## Session — 2026-12-12 — Documents pipeline zero-possession boundary (crew-backend, task task-78f344e4)
+
+### Guardrail Engine Run — 2026-12-12T05:42:32+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Changed:** Removed legacy `POST /api/documents/upload/simple`; corrected the documents function contract to the already vault-first `vault_id` input; made `DocumentPipeline` ephemeral/process-local with no document-byte writes, `data/documents/index.json`, case auto-creation files, or `DocumentPipelineIndex` rows; `/api/documents/process` now reads vault bytes ephemerally and writes extraction output back only as user-owned vault overlays; document view/thumbnail/download/export read owned vault bytes in memory rather than server-side files; response content-disposition/media-type and export ZIP member names are header/path-safe.
+
+**Lock impact:** Any caller of `/api/documents/upload/simple` is invalidated (exact tree audit found no production caller — only the new 404 regression test; stale SDK/docs references to the never-registered `/api/documents/upload` were intake-logged). Direct `DocumentPipeline` users no longer receive server-side disk/database persistence or case auto-creation. `documents_process` contract metadata now says `vault_id` rather than `file` to match the live route. In-memory detail/reprocess/intelligence state still does not survive process restart; vault rehydration for those legacy endpoints is explicit follow-up scope, not claimed here. `task-e4f2b176` received a queue note because `DocumentPipelineIndex` no longer has a documents-pipeline writer.
+
+**Verified:** `py_compile` clean on touched Python files; targeted Ruff check/format clean. Final pytest evidence: `tests/test_documents_process_zero_possession.py` 4/4 passed; `tests/test_document_pipeline_zero_possession.py` 2/2 passed; `tests/test_security_isolation_gates.py` 7/7 passed; `tests/test_lane_one_first_read.py` 4/4 passed; `tests/test_documents.py::test_legacy_upload_simple_is_unmounted` 1/1 passed. Guardrail engine passed all 10 checks. Final live `DEPLOY_TARGET=render_mvp` probe on port 8027 used marker `UNIQUE_ZERO_POSSESSION_MARKER_78F344E4_FINAL2`: vault upload 201 (`doc_hsxSHNOO0Dvej1f6`), process 200 with extraction overlay `ovl_rQA1tyM1PAgO9KV6` in the response and user-owned overlay storage, `/api/documents/upload/simple` 404, zero marker hits anywhere under the server cwd or in the SQLite database bytes, `document_pipeline_index` count 0 before/after, and no `data/documents`, `data/cases`, or `data/documents/index.json`. IronBee backend verification also reproduced the authenticated legacy-upload 404 during the preceding live run.
+
+**Pending/caveats:** This proves zero persistence of tenant document bytes/extracted content/analysis payloads, not removal of pre-existing non-content vault metadata: `data/vault_index/vault_index.json`, `data/registry/registry.json`, request/IP logs, and the static `data/laws/laws.json` cache still exist server-side and must be assessed separately. The local provider response is labeled `google_drive` while backed by the dev local-disk provider, so the live result is a user-owned-storage simulation rather than a real Google Drive probe. The broad `tests/test_documents.py` file was not completed as a whole on this machine because its per-test database creation made the run exceed 20 minutes; the focused legacy-endpoint regression did pass. Out-of-scope findings were intake-logged: `intake-e77cc48a`, `intake-2cf0c78a`, `intake-7f0fca99`, `intake-0df3dd12`, `intake-a20a0eda`.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00

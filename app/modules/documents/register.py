@@ -15,31 +15,15 @@ register_function_group(
         group_name="documents_process",
         title="Documents Process (SSOT)",
         description=(
-            "CANONICAL unified document processing. Takes a file from the vault, "
-            "classifies it, extracts text/dates/amounts/parties, detects issues, "
-            "and returns a unified response with all extracted intelligence. "
-            "This is the main pipeline that turns a raw file into structured evidence."
+            "CANONICAL vault-first document processing. Takes a vault_id, reads "
+            "bytes ephemerally from the user's vault, classifies and extracts in "
+            "memory, and writes durable extraction output only back to user-owned "
+            "vault overlays. It does not write document bytes, extracted text, or "
+            "analysis payloads to server-side files or database tables."
         ),
-        inputs=("file", "user_id"),
-        outputs=("document_id", "document_type", "extracted_text", "dates", "amounts", "parties", "issues"),
-        dependencies=("app.modules.documents.router", "app.modules.intake.router"),
-        deterministic=False,
-    )
-)
-
-register_function_group(
-    FunctionGroupContract(
-        module="documents",
-        group_name="documents_upload_simple",
-        title="Documents Simple Upload (SSOT)",
-        description=(
-            "CANONICAL simple upload endpoint. Accepts a single file, stores it, "
-            "processes it, and returns the document record. Lighter than the full "
-            "unified process — used for quick captures."
-        ),
-        inputs=("file", "user_id"),
-        outputs=("document_id", "filename", "document_type", "status"),
-        dependencies=("app.modules.documents.router",),
+        inputs=("vault_id", "user_id"),
+        outputs=("document_id", "document_type", "dates", "amounts", "parties", "issues"),
+        dependencies=("app.modules.documents.router", "app.services.document_pipeline"),
         deterministic=False,
     )
 )
