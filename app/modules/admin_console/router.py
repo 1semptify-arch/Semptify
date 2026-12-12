@@ -671,17 +671,11 @@ async def _log_admin_action(
         target_user: Target user_id or resource identifier
         details: JSON-serializable details dict
         db: Optional DB session (if None, creates new session)
-        request: Optional FastAPI request for IP/UA logging
+        request: Optional FastAPI request retained for caller compatibility;
+            client identifiers are never persisted
     """
     from app.core.database import get_db_session
     from app.models.models import AdminAuditLog
-
-    # Extract client info if request provided
-    ip_address = None
-    user_agent = None
-    if request:
-        ip_address = request.client.host if request.client else None
-        user_agent = request.headers.get("user-agent") if request.headers else None
 
     entry = AdminAuditLog(
         admin_user_id=admin_user.user_id,
@@ -689,8 +683,6 @@ async def _log_admin_action(
         action=action,
         target_user=target_user if target_user else None,
         details=details,
-        ip_address=ip_address,
-        user_agent=user_agent,
         timestamp=utc_now(),
     )
 
@@ -764,7 +756,6 @@ async def get_audit_log(
             "action": e.action,
             "target_user": e.target_user,
             "details": e.details,
-            "ip_address": e.ip_address,
         }
         for e in entries
     ]
