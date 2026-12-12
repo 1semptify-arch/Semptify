@@ -1,3 +1,15 @@
+## Session — 2026-12-12 — Unique user capability rows enforced (crew-backend / task-bd4151bb)
+
+**Changed:** `UserCapability` now carries the database invariant `uq_user_capabilities_user_module` on `(user_id, module_name)`. Added merge/dedupe migration `20261212_unique_user_capability_rows`, which collapses the three post-merge-train Alembic heads, deduplicates legacy capability rows, and adds the constraint. `seed_capability_defaults` now uses dialect `ON CONFLICT DO NOTHING`; `grant_capability` now uses an upsert that reactivates and updates the single row.
+
+**Lock impact:** Shared DB schema and capability-write behavior moved. `task-ad451cee` (capability expiry) must derive from this shape: capability rows are unique, seed/grant writes are conflict-safe upserts, and expiry enforcement belongs in `get_user_capabilities` without relying on duplicate-row tolerance. A queue note was added to that task. Migration dedupe is fail-closed: inactive revocation tombstones beat newer `role_default` active rows, while a newer non-`role_default` active row is treated as evidence-backed explicit regrant and survives. Because the migration is also the three-head merge revision, applying it necessarily applies the destructive zero-possession teardown heads too; it has been exercised locally only and must not be applied to production without Brad's deployment approval.
+
+**Verified:** `py_compile` PASS on all scoped Python files; targeted Ruff PASS; focused pytest `tests/test_capability_identity.py tests/test_capability_revocation.py tests/test_capability_uniqueness.py tests/test_rehome_capability.py tests/module_health/test_capabilities.py -q --no-cov` -> 41 passed; `CI=true tools/guardrail_engine.py` PASS (all checks; generated registry index byte-restored after the engine's rewrite). Migration regression coverage verified all-active race dedupe, mixed active/inactive survivor semantics, named SQLite constraint DDL, and duplicate-insert rejection. IronBee SQLite inspection was unavailable because its `better-sqlite3` peer dependency is not installed; SQLAlchemy/SQLite runtime tests were the database evidence path.
+
+**Pending:** No production migration application. First production application needs normal deployment approval/backout planning. `expires_at` remains unenforced and stays scoped to `task-ad451cee`.
+
+---
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.

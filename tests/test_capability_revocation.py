@@ -29,22 +29,25 @@ TENANT_DEFAULTS = CAPABILITY_DEFAULTS["tenant"]
 
 @pytest.fixture(autouse=True)
 def isolate_capability_redis(monkeypatch):
-    async def empty_cache_get(user_id):
-        return None
+    capability_cache = {}
+    overlay_cache = {}
 
-    async def empty_cache_set(user_id, modules):
-        return None
+    async def fake_cache_get(user_id):
+        return capability_cache.get(user_id)
 
-    async def empty_cache_invalidate(user_id):
-        return None
+    async def fake_cache_set(user_id, modules):
+        capability_cache[user_id] = set(modules)
 
-    async def empty_overlay_get(user_id):
-        return None
+    async def fake_cache_invalidate(user_id):
+        capability_cache.pop(user_id, None)
 
-    monkeypatch.setattr(capabilities_module, "_cache_get", empty_cache_get)
-    monkeypatch.setattr(capabilities_module, "_cache_set", empty_cache_set)
-    monkeypatch.setattr(capabilities_module, "_cache_invalidate", empty_cache_invalidate)
-    monkeypatch.setattr(capabilities_module, "_overlay_get", empty_overlay_get)
+    async def fake_overlay_get(user_id):
+        return overlay_cache.get(user_id)
+
+    monkeypatch.setattr(capabilities_module, "_cache_get", fake_cache_get)
+    monkeypatch.setattr(capabilities_module, "_cache_set", fake_cache_set)
+    monkeypatch.setattr(capabilities_module, "_cache_invalidate", fake_cache_invalidate)
+    monkeypatch.setattr(capabilities_module, "_overlay_get", fake_overlay_get)
 
 
 async def _add_user(user_id: str, role: str = "tenant") -> None:
@@ -182,7 +185,7 @@ async def test_empty_active_capability_set_fails_closed():
     assert unseeded_response.json()["detail"]["error"] == "capability_required"
 
 
-async def test_explicit_grant_restores_access_and_duplicate_rows_revoke_fully():
+async def test_explicit_grant_restores_access_without_duplicate_rows():
     user_id = "GTgrant001"
     await _add_user(user_id)
     await _seed(user_id)
@@ -196,34 +199,12 @@ async def test_explicit_grant_restores_access_and_duplicate_rows_revoke_fully():
     assert target_rows[0]["source"] == "admin_grant"
     assert (await _protected_response(user_id)).status_code == 200
 
-    factory = get_session_factory()
-    async with factory() as session:
-        result = await session.execute(
-            select(UserCapability).where(
-                UserCapability.user_id == user_id,
-                UserCapability.module_name == TEST_MODULE,
-            )
-        )
-        original = result.scalars().one()
-        original.is_active = False
-        session.add(
-            UserCapability(
-                user_id=user_id,
-                module_name=TEST_MODULE,
-                is_active=True,
-                source="role_default",
-                granted_at=utc_now(),
-                updated_at=utc_now(),
-            )
-        )
-        await session.commit()
-
     await _revoke(user_id)
     inserted_on_relogin = await _seed(user_id)
 
-    duplicate_rows = await _rows(user_id, TEST_MODULE)
-    assert len(duplicate_rows) == 2
-    assert all(row["is_active"] is False for row in duplicate_rows)
+    target_rows = await _rows(user_id, TEST_MODULE)
+    assert len(target_rows) == 1
+    assert target_rows[0]["is_active"] is False
     assert inserted_on_relogin == 0
     assert (await _protected_response(user_id)).status_code == 403
 

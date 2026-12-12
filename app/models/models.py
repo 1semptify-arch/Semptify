@@ -40,7 +40,7 @@ from app.core.utc import utc_now
 logger = logging.getLogger(__name__)
 
 try:
-    from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+    from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text, UniqueConstraint
     from sqlalchemy.types import JSON, TypeDecorator
 
     JSONB = JSON  # Use generic JSON that works with both SQLite and PostgreSQL
@@ -97,7 +97,7 @@ except ImportError:
         def __init__(self, *args, **kwargs):
             pass  # Stub for test environment without SQLAlchemy
 
-    String = Text = Integer = ForeignKey = Boolean = Float = Enum = DummyColumnType
+    String = Text = Integer = ForeignKey = Boolean = Float = Enum = UniqueConstraint = DummyColumnType
 
     # JSONB fallback for SQLite/non-PostgreSQL environments
     class JSONB(DummyColumnType):
@@ -1672,6 +1672,9 @@ class UserCapability(Base):
     """
 
     __tablename__ = "user_capabilities"
+    __table_args__ = (
+        UniqueConstraint("user_id", "module_name", name="uq_user_capabilities_user_module"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
 
