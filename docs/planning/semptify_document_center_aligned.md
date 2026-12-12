@@ -45,6 +45,8 @@ Upload → VAULT (SHA-256 + certificate + SEM ID)
 
 ### Build order for this specific piece (one task per commit)
 
+> **2026-12-12 vault-first constraint:** any future Deep OCR lane must fetch vault bytes transiently, write overlays back to the tenant's vault, and avoid `data/intake` working copies, `documents.json`, and new pipeline rows containing document text. Do not revive the legacy disk-backed intake engine to satisfy this plan.
+
 1. Add `deep_ocr_status` field to the Document/DocumentPipelineIndex model.
 2. Build Deep OCR as its own decoupled service/queue — not a function call inside Intake's synchronous path.
 3. Queue prioritization logic keyed off the urgency flag from Light Intake.
@@ -58,7 +60,7 @@ Upload → VAULT (SHA-256 + certificate + SEM ID)
 
 | Old draft term | Real module | Status |
 |---|---|---|
-| Vault | `vault_upload_service.py`, upload via `POST /api/intake/upload/auto` (UI-facing) — vault's own `POST /upload` is internal | Core / stable |
+| Vault | `vault_upload_service.py`, upload via `POST /api/dc/intake/upload/auto` (UI-facing) — vault's own `POST /upload` is internal | Core / stable |
 | "Notarized" / integrity seal | SHA-256 + self-signed JSON certificate + DocumentRegistry SEM ID. **Not blockchain.** RFC 3161 TSA exists but only used by `legal_integrity.py` | Partial |
 | Docket (master record) | **Doesn't exist and shouldn't be built** — use `Document` + `DocumentPipelineIndex` + `DocumentRegistry`, which already do this job | Do not build |
 | Journal (free-form narrative) | **Doesn't exist yet.** Current "journal" (`JournalEntry`/`JournalSummary` in `tenant_briefcase.py`) is auto-generated from vault uploads, not user-editable. `/tenant/journal` redirects to `/tenant/home`. Listed in `ACTIVE_CONTEXT.md` as not yet built | Needs new module |

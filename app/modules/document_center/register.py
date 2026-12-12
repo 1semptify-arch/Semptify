@@ -4,7 +4,7 @@ Read these before calling any DC endpoint. If a method or field is not here,
 it does not exist. Do not invent signatures.
 """
 
-from app.core.module_contracts import FunctionGroupContract, register_function_group
+from app.core.module_contracts import ContractStage, FunctionGroupContract, register_function_group
 
 register_function_group(
     FunctionGroupContract(
@@ -155,5 +155,88 @@ register_function_group(
             "app.services.document_intake",
         ),
         deterministic=False,
+    )
+)
+
+register_function_group(
+    FunctionGroupContract(
+        module="document_center",
+        group_name="dc_vault_intake",
+        title="Document Center Vault Intake (SSOT)",
+        description=(
+            "CANONICAL production upload/process surface for browser document intake. "
+            "POST /api/dc/intake/upload/auto accepts multipart file bytes, stores the original "
+            "through VaultUploadService, analyzes those same bytes in memory with Pass 1 "
+            "classifier/extractor logic, writes only vault overlays/index state, and returns "
+            "the legacy-compatible id/vault_id/doc_type/issues_found/extracted_data response. "
+            "POST /api/dc/intake/process/vault/{vault_id} reprocesses bytes fetched transiently "
+            "from the tenant's vault. Neither endpoint creates data/intake files, "
+            "documents.json records, or DocumentPipelineIndex rows. overlay_record_ids is retained "
+            "for response-shape compatibility but is empty because mark_processed does not return "
+            "created overlay ids; no production browser caller consumes it. Detailed issue lists are "
+            "ephemeral response data; persisted extraction overlays remain descriptive-only "
+            "under the lane-one first-read boundary."
+        ),
+        inputs=(
+            "file",
+            "vault_id?",
+            "document_type?",
+            "description?",
+            "tags?",
+            "access_token?",
+            "storage_provider?",
+            "user_id",
+        ),
+        outputs=(
+            "id",
+            "vault_id",
+            "filename",
+            "status",
+            "doc_type",
+            "message",
+            "overlay_record_ids",
+            "extracted_data",
+            "segments",
+            "timeline_events",
+            "issues_found",
+        ),
+        dependencies=(
+            "app.modules.document_center.intake_router",
+            "app.modules.document_center.vault_intake",
+            "app.services.vault_upload_service",
+            "app.services.document_intake",
+        ),
+        deterministic=False,
+        stages=(
+            ContractStage(
+                id="upload_file",
+                label="Choose a document",
+                action="Add document",
+                requires=("file",),
+                subject="user",
+                verb="upload",
+                object="a document",
+                ui_component="pages/intake_upload_guide.html",
+                next_condition="file_selected == true",
+            ),
+            ContractStage(
+                id="read_document",
+                label="Semptify reads it",
+                action="Continue",
+                subject="system",
+                verb="reads",
+                object="the document",
+                next_condition="processing_complete == true",
+            ),
+            ContractStage(
+                id="check_record",
+                label="Check the record",
+                action="Done",
+                subject="user",
+                verb="check",
+                object="the saved record",
+                next_condition="record_reviewed == true",
+            ),
+        ),
     )
 )

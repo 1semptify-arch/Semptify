@@ -125,7 +125,9 @@ class DocumentClient(BaseClient):
         Args:
             file: File path, Path object, or file-like object
             filename: Override filename (optional)
-            auto_process: Whether to automatically process the document
+            auto_process: Whether to automatically process the document. The production
+                vault-first path always auto-processes; ``False`` uses the legacy
+                non-MVP intake endpoint and is not available under DEPLOY_TARGET=render_mvp.
 
         Returns:
             Intake document with extraction results
@@ -143,14 +145,14 @@ class DocumentClient(BaseClient):
         files = {"file": (filename, content)}
         data = {"user_id": self.user_id or ""}
 
-        endpoint = "/api/intake/upload/auto" if auto_process else "/api/intake/upload"
+        endpoint = "/api/dc/intake/upload/auto" if auto_process else "/api/intake/upload"
         response = self.post(endpoint, files=files, data=data)
 
         return IntakeDocument(
             id=response.get("id", ""),
             filename=response.get("filename", filename),
             status=response.get("status", "received"),
-            document_type=response.get("document_type"),
+            document_type=response.get("document_type") or response.get("doc_type"),
             extracted_dates=response.get("extracted_dates", []),
             extracted_amounts=response.get("extracted_amounts", []),
             extracted_parties=response.get("extracted_parties", []),

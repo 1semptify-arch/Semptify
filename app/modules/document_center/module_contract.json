@@ -55,7 +55,7 @@
   "output_how": "FastAPI endpoints return JSON to drive the 3-pane template; the main page is served by GET /dc (page_router + dedicated route). Sharing creates a DOCUMENT_SHARE overlay in the owner's vault and returns an owner-scoped token.",
   "output_where": "app/templates/pages/document_center.html in the browser; JSON from /api/dc/* endpoints; DOCUMENT_SHARE overlay (owner's vault) for shared access.",
   "output_why": "Gives the tenant a single, calm place to review, verify, annotate, and share their housing documents with full transparency and control over what Semptify extracts.",
-  "process_description": "Lists the tenant's vault documents, renders the selected file in the Semptify viewer, fetches real OCR overlays from cloud storage, lets the tenant confirm or correct extracted fields, tracks per-document-type required fields, computes verification status, unlocks downstream features as verified metadata accumulates, and supports scoped document sharing. Lane-one first read (2026-12-10): POST /api/dc/document/{id}/first-read is an idempotent step that extracts a descriptive-only read (type, plain summary, dates, amounts, names as written — never issues, recommendations, or urgency copy) from the vault bytes and stores it as a DOCUMENT_EXTRACTION overlay in the user's own vault; GET /api/dc/document/{id}/read returns it with the tenant's confirmation state; /dc/read/{vault_id} is the focused quick-read page. No intake JSON, no pipeline index, no Neon content.",
+  "process_description": "Lists the tenant's vault documents, renders the selected file in the Semptify viewer, fetches real OCR overlays from cloud storage, lets the tenant confirm or correct extracted fields, tracks per-document-type required fields, computes verification status, unlocks downstream features as verified metadata accumulates, and supports scoped document sharing. Lane-one first read (2026-12-10): POST /api/dc/document/{id}/first-read is an idempotent step that extracts a descriptive-only read (type, plain summary, dates, amounts, names as written — never issues, recommendations, or urgency copy) from the vault bytes and stores it as a DOCUMENT_EXTRACTION overlay in the user's own vault; GET /api/dc/document/{id}/read returns it with the tenant's confirmation state; /dc/read/{vault_id} is the focused quick-read page. No intake JSON, no pipeline index, no Neon content. Vault-first browser intake (2026-12-12): POST /api/dc/intake/upload/auto is the production upload door — it stores the original through VaultUploadService, analyzes bytes only in memory, writes vault overlays/index state, and returns the legacy-compatible upload response; POST /api/dc/intake/process/vault/{vault_id} reprocesses vault bytes transiently. Neither path creates data/intake files, documents.json records, or DocumentPipelineIndex rows. overlay_record_ids is retained for response-shape compatibility but is currently empty because mark_processed does not return created overlay ids; no production browser caller consumes it.",
   "process_context": "Runs whenever a tenant visits /dc or calls a /api/dc/* endpoint; requires an authenticated user with valid cloud storage.",
   "narrative_events": [
     {
@@ -97,6 +97,38 @@
       "verb": "is waiting for",
       "object": "the OCR pipeline",
       "context_clause": "while the document is still being processed in the background"
+    }
+  ],
+  "flow": [
+    {
+      "step": 1,
+      "id": "upload_file",
+      "subject": "user",
+      "verb": "upload",
+      "object": "a document",
+      "ui_component": "pages/intake_upload_guide.html",
+      "next_condition": "file_selected == true",
+      "group_name": "dc_vault_intake"
+    },
+    {
+      "step": 2,
+      "id": "read_document",
+      "subject": "system",
+      "verb": "reads",
+      "object": "the document",
+      "ui_component": null,
+      "next_condition": "processing_complete == true",
+      "group_name": "dc_vault_intake"
+    },
+    {
+      "step": 3,
+      "id": "check_record",
+      "subject": "user",
+      "verb": "check",
+      "object": "the saved record",
+      "ui_component": null,
+      "next_condition": "record_reviewed == true",
+      "group_name": "dc_vault_intake"
     }
   ]
 }

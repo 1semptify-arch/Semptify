@@ -593,7 +593,7 @@ class APITester:
 
     ENDPOINTS_TO_TEST = [
         ("GET", "/api/health", None, 200),
-        ("GET", "/api/intake/documents?user_id=test", None, [200, 401]),
+        ("GET", "/api/dc/list", None, [200, 401]),
         ("GET", "/api/registry/documents?user_id=test", None, [200, 401]),
         ("GET", "/api/vault/documents?user_id=test", None, [200, 401]),
         ("GET", "/api/timeline/events?user_id=test", None, [200, 401]),

@@ -46,7 +46,7 @@ change, no capability change, no new tier.
    player into the viewer surface instead of the dead iframe path.
 4. **Light edit.** "Edit" toggle on a rendered docx → `contenteditable` →
    "Download .docx" via vendored **html-docx-js** (MIT), and "Save copy to vault"
-   which posts the edited file through the existing `/api/intake/upload/auto`
+   which posts the edited file through the existing `/api/dc/intake/upload/auto`
    (creates a *new* document record named `…-edited.docx`, clearly labeled as a copy).
 5. **Standalone tool** `C:\master-repo\tools\docx-studio\index.html` — zero-server
    page (open in any browser): pick a file → media-player preview → edit →
@@ -74,13 +74,13 @@ None.
 
 ## New endpoints
 
-None in v1 (reuses `/api/dc/document/{id}/view` and `/api/intake/upload/auto`).
+None in v1 (reuses `/api/dc/document/{id}/view` and `/api/dc/intake/upload/auto`).
 
 ## Existing modules/services called
 
 - `document_center` viewer + upload modal (`static/js/document_center.js`,
   `app/templates/pages/document_center.html`, `static/css/document-center.css`).
-- `intake` upload endpoint (`/api/intake/upload/auto`) for "save copy to vault".
+- `document_center` upload endpoint (`/api/dc/intake/upload/auto`) for "save copy to vault".
 
 ## Files touched
 
