@@ -65,9 +65,9 @@ router = APIRouter(tags=["Document Center"])
 
 # The document-type vocabulary has exactly one owner: app.core.document_types.
 # Do not fork this list in routers, migrations, or UI code.
-from app.core.document_types import DOCUMENT_TYPES as _DOCUMENT_TYPES_SSOT
+from app.core.document_types import DOCUMENT_TYPE_KEYS
 
-ALLOWED_DOCUMENT_TYPES: frozenset[str] = frozenset(_DOCUMENT_TYPES_SSOT)
+ALLOWED_DOCUMENT_TYPES: frozenset[str] = frozenset(DOCUMENT_TYPE_KEYS)
 
 # Locked verification-state vocabulary — mirrors the vault.db
 # `documents.verification_state` CHECK constraint (schema handoff). Every DC

@@ -318,6 +318,25 @@ async def test_finalize_no_gives_mismatched():
     assert result["verification_state"] == "mismatched"
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("legacy_type", ["notice", "evidence"])
+async def test_finalize_legacy_freeform_type_lands_unclassified_not_other(legacy_type):
+    storage = FakeStorageProvider()
+    await _seed_vault(storage)
+    await _seed_doc_row(storage)
+    session = _fresh_session()
+    for f in session.fields:
+        intake_ocr.answer_field(session, f.id, "yes")
+
+    result = await intake_ocr.finalize(session, storage, doc_type=legacy_type)
+
+    assert result["success"] is True
+    conn = _open_remote(storage)
+    row = conn.execute("SELECT doc_type FROM documents WHERE id='doc1'").fetchone()
+    assert row == (None,)
+    vault_db.checkpoint_and_close(conn)
+
+
 # ---------------------------------------------------------------------------
 # Migration 0002 — doc-type union rebuild keeps child rows
 # ---------------------------------------------------------------------------

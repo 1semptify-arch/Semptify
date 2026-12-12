@@ -30,7 +30,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 
-from app.core.document_types import DOCUMENT_TYPES, FieldDef
+from app.core.document_types import DOCUMENT_TYPES, FieldDef, document_type_or_unclassified
 from app.core.id_gen import make_id
 from app.core.utc import utc_now_iso
 from app.sdk.vault.db import VaultDbError, mutate_remote
@@ -582,9 +582,7 @@ async def finalize(session: IntakeSession, storage, doc_type: str | None = None)
     else:
         state = _STATE_IN_REVIEW
 
-    final_type = doc_type or session.doc_type
-    if final_type not in DOCUMENT_TYPES:
-        final_type = "other"
+    final_type = document_type_or_unclassified(doc_type or session.doc_type)
     now = utc_now_iso()
     fields = session.fields
 

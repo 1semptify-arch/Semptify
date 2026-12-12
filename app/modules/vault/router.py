@@ -93,7 +93,13 @@ _TENANT_VAULT_DELETE_ROLES = frozenset({UserRole.TENANT.value, UserRole.USER.val
 class DocumentMetadata(BaseModel):
     """Document metadata for upload."""
 
-    document_type: str | None = Field(None, description="Type: lease, notice, photo, receipt, other")
+    document_type: str | None = Field(
+        None,
+        description=(
+            "Canonical tenant-vault type key from app.core.document_types; "
+            "unknown legacy values become unclassified"
+        ),
+    )
     description: str | None = Field(None, description="Description of the document")
     tags: str | None = Field(None, description="Comma-separated tags")
     event_date: str | None = Field(None, description="Date related to this document (ISO format)")
