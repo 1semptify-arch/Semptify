@@ -1,3 +1,19 @@
+## Session — 2026-12-12 — websocket cross-user broadcast and job-monitoring tenant isolation (crew-backend, task task-bdf0f9ff)
+
+**Context:** `POST /ws/broadcast` was behind only `auth_gate`, so any authenticated tenant could inject arbitrary websocket messages into every connected user's socket. The same distribution layer allowed tenant connections to subscribe to the global `job_monitoring` topic, and job-monitoring frames carried job result/error payloads; deep-OCR pass2 results can include raw tenant document text. The live queue also contains `job-monitor-ws-leak-20261212`, split after a dispatch race. Because this task's `done_means` still required job-monitoring safety and no other worker was active, containment was completed here; the follow-up should be revalidated rather than duplicated blindly.
+
+**Done:**
+- `POST /ws/broadcast` now requires `UserRole.ADMIN` through the existing `require_role` dependency; tenant calls receive 403 before any broadcast is attempted.
+- `job_monitoring` subscriptions are admin-only. `user_jobs:{user_id}` subscriptions must match the connected user unless the connection is admin.
+- Websocket `get_job_status` is owner-scoped. Cross-user admin views are metadata-only and exclude job results and error strings.
+- The `job_monitoring` broadcast payload is metadata-only (`has_result` / `has_error` instead of result/error bodies), while direct owner-directed job notifications still carry the owner's result.
+- Added `tests/test_websocket_tenant_isolation.py` regression coverage for endpoint denial/allowance, subscription scoping, owner-only job status, admin metadata minimization, and sensitive deep-OCR sentinel exclusion.
+- Logged adjacent out-of-scope cross-user `/ws/notify/{user_id}` and `/ws/connections/{user_id}` surfaces as `intake-1f8dea56` rather than redesigning them in this task.
+
+**Verified:** Python 3.11.9 `py_compile` clean on `app/modules/websocket/router.py`, `app/core/job_processor.py`, and the new test file; targeted Ruff clean. Focused pytest: `tests/test_websocket_tenant_isolation.py` 6/6 in 12.91s, plus four targeted pre-existing websocket regression tests 4/4 in 15.43s. Full `tools/guardrail_engine.py` passed all 10 checks in 20.92s. Live loopback uvicorn verification used real HTTP and websocket protocol clients: tenant `/ws/broadcast` returned 403, admin returned 200 with `success=true`, the owner received the admin system broadcast, tenant `job_monitoring` subscription was rejected, admin subscription was accepted, attacker job status was null with no raw-text sentinel, owner job status preserved the full result, and admin cross-user job status was metadata-only (`LIVE_VERIFY_JSON` all true).
+
+**Caveat:** not a full-suite run. The live verification harness seeded in-memory OAuth tokens in the same local test process; it proves the registered HTTP/websocket execution path under the test auth harness, not a production OAuth handshake. Existing websocket manager/job processor thread-loop architecture was intentionally not redesigned.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
