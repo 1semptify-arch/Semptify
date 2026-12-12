@@ -1080,22 +1080,27 @@ def _idle_gate(request: Request, semptify_idle: str | None, user_id: str, role_v
     return verdict
 
 
-async def get_current_user(
+def resolve_request_identity(
     request: Request,
-    semptify_session: str | None = Cookie(None),
-    semptify_uid: str | None = Cookie(None),
-    semptify_idle: str | None = Cookie(None),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security_bearer),
-    settings: Settings = Depends(get_settings),
+    semptify_session: str | None = None,
+    semptify_uid: str | None = None,
+    semptify_idle: str | None = None,
+    credentials: HTTPAuthorizationCredentials | None = None,
 ) -> UserContext | None:
     """
-    Get current user context from session.
+    Resolve the authenticated identity for a request without refreshing provider tokens.
 
     Authentication sources (priority order):
-    1. semptify_session cookie (OAuth session)
-    2. semptify_uid cookie (welcome sequence user ID)
-    3. Authorization: Bearer <session_id>
-    4. X-Session-Id header
+    1. semptify_session cookie (server-side session)
+    2. Authorization: Bearer <session_id>
+    3. X-Session-Id header
+    4. HMAC-signed semptify_uid cookie
+
+    Stored-session sources authenticate only when the server-side session exists,
+    is unexpired, and passes the idle-activity gate. The uid cookie must pass HMAC
+    verification before its raw user id is used. For the uid-cookie path the
+    returned context is identity-only: access_token stays empty until
+    get_current_user performs the provider-token refresh/enrichment step.
     """
     session_id = None
 
@@ -1166,47 +1171,82 @@ async def get_current_user(
             if _idle_gate(request, semptify_idle, raw_uid, role.value) not in ("ok", "missing"):
                 return None
 
-            # Get a valid access token, refreshing silently if expired.
-            # Use raw_uid (unsigned) — token manager and session DB key on raw user_id.
-            #
-            # ICE-CUBE TOKEN MODEL (same as storage_middleware):
-            #   1. Check in-memory cache (ice cube) — fastest, no DB/provider call.
-            #   2. Cache empty or melted (expired) → load refresh_token from DB (freezer)
-            #      and knock on provider's door to get a new access_token.
-            #   3. Provider says no → return "no-token" so yellow/red access redirects
-            #      to /storage/reconnect.
-            #
-            # CRITICAL: This must use auto_refresh.ensure_valid_token(), NOT
-            # get_session_from_db() alone. The latter returns the stored access_token
-            # without checking expiry or refreshing — which causes a reconnect loop
-            # after server restarts (Render free-tier spin-down) because the stored
-            # token is expired and the provider rejects it with 401.
-            # See: app.core.auto_refresh.ensure_valid_token()
-            # Tracking: RECONNECT-LOOP-001
-            real_token = None
-            reconnect_reason = None
-            try:
-                from app.core.auto_refresh import ensure_valid_token
-
-                _is_valid, _token_obj, _status = await ensure_valid_token(raw_uid)
-                if _is_valid and _token_obj:
-                    real_token = _token_obj.access_token
-                else:
-                    reconnect_reason = _status
-            except Exception as _e:
-                logger.warning("Token refresh failed for %s***: %s", raw_uid[:6], _e)
-
             return UserContext(
                 user_id=raw_uid,
                 provider=provider,
                 storage_user_id=raw_uid,
-                access_token=real_token or "no-token",
+                access_token="",
                 role=role,
-                reconnect_reason=reconnect_reason,
             )
 
     # No valid cookie - user needs to connect storage
     return None
+
+
+async def get_current_user(
+    request: Request,
+    semptify_session: str | None = Cookie(None),
+    semptify_uid: str | None = Cookie(None),
+    semptify_idle: str | None = Cookie(None),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security_bearer),
+    settings: Settings = Depends(get_settings),
+) -> UserContext | None:
+    """
+    Get current user context from session.
+
+    Identity resolution is shared with the capability gate through
+    resolve_request_identity(). This function adds the provider-token
+    refresh/enrichment step required for cookie-authenticated storage access.
+    """
+    user = resolve_request_identity(
+        request,
+        semptify_session=semptify_session,
+        semptify_uid=semptify_uid,
+        semptify_idle=semptify_idle,
+        credentials=credentials,
+    )
+    if user is None:
+        return None
+
+    # Stored sessions already carry their access token server-side.
+    if user.session_id:
+        return user
+
+    raw_uid = user.user_id
+
+    # Get a valid access token, refreshing silently if expired.
+    # Use raw_uid (unsigned) — token manager and session DB key on raw user_id.
+    #
+    # ICE-CUBE TOKEN MODEL (same as storage_middleware):
+    #   1. Check in-memory cache (ice cube) — fastest, no DB/provider call.
+    #   2. Cache empty or melted (expired) → load refresh_token from DB (freezer)
+    #      and knock on provider's door to get a new access_token.
+    #   3. Provider says no → return "no-token" so yellow/red access redirects
+    #      to /storage/reconnect.
+    #
+    # CRITICAL: This must use auto_refresh.ensure_valid_token(), NOT
+    # get_session_from_db() alone. The latter returns the stored access_token
+    # without checking expiry or refreshing — which causes a reconnect loop
+    # after server restarts (Render free-tier spin-down) because the stored
+    # token is expired and the provider rejects it with 401.
+    # See: app.core.auto_refresh.ensure_valid_token()
+    # Tracking: RECONNECT-LOOP-001
+    real_token = None
+    reconnect_reason = None
+    try:
+        from app.core.auto_refresh import ensure_valid_token
+
+        _is_valid, _token_obj, _status = await ensure_valid_token(raw_uid)
+        if _is_valid and _token_obj:
+            real_token = _token_obj.access_token
+        else:
+            reconnect_reason = _status
+    except Exception as _e:
+        logger.warning("Token refresh failed for %s***: %s", raw_uid[:6], _e)
+
+    user.access_token = real_token or "no-token"
+    user.reconnect_reason = reconnect_reason
+    return user
 
 
 def is_valid_user_storage(user_id: str) -> bool:
@@ -1764,6 +1804,7 @@ __all__ = [
     "get_token_from_request",
     "get_admin_token_from_request",
     # FastAPI dependencies
+    "resolve_request_identity",
     "get_current_user",
     "require_user",
     "require_tier",
