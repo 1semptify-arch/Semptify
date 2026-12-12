@@ -1,21 +1,69 @@
 """Regression tests for durable storage sessions and OAuth state."""
 
+import asyncio
 import importlib
-from datetime import timedelta
+from datetime import UTC, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.dialects import postgresql, sqlite
 
-from app.core.database import get_session_factory
+from app.core.database import get_engine, get_session_factory
 from app.core.utc import utc_now
 from app.models.models import OAuthState, Session as SessionModel
 
 storage_router = importlib.import_module("app.modules.storage.router")
 
 pytestmark = pytest.mark.asyncio
+
+
+def _session_upsert_values(user_id: str = "GUcompile1") -> dict:
+    now = utc_now()
+    return {
+        "user_id": user_id,
+        "provider": "google_drive",
+        "access_token_encrypted": "encrypted-access",
+        "refresh_token_encrypted": "encrypted-refresh",
+        "key_version": 0,
+        "authenticated_at": now,
+        "last_activity": now,
+        "expires_at": now + timedelta(hours=1),
+    }
+
+
+async def _save_numbered_session(factory, user_id: str, index: int) -> None:
+    async with factory() as session:
+        await storage_router.save_session_to_db(
+            session,
+            user_id=user_id,
+            provider="google_drive",
+            access_token=f"access-token-{index}",
+            refresh_token=f"refresh-token-{index}",
+            expires_at=utc_now() + timedelta(hours=1),
+        )
+
+
+async def test_session_upsert_uses_atomic_conflict_write_for_supported_dialects():
+    values = _session_upsert_values()
+
+    for dialect_name, dialect in (
+        ("postgresql", postgresql.dialect()),
+        ("sqlite", sqlite.dialect()),
+    ):
+        statement = storage_router._build_session_upsert(dialect_name, values)
+        compiled = str(statement.compile(dialect=dialect)).upper()
+
+        assert "ON CONFLICT" in compiled
+        assert "DO UPDATE" in compiled
+        assert "ROLE_AUTHORIZED_AT" not in compiled
+
+
+async def test_session_upsert_rejects_unsupported_database_dialects():
+    with pytest.raises(RuntimeError, match="Unsupported database dialect"):
+        storage_router._build_session_upsert("mysql", _session_upsert_values())
 
 
 async def test_storage_router_has_no_process_local_session_state():
@@ -50,6 +98,150 @@ async def test_session_round_trip_uses_database_across_connections(db_session):
     row = result.scalar_one()
     assert row.access_token_encrypted != "access-token-1"
     assert row.refresh_token_encrypted != "refresh-token-1"
+
+
+async def test_save_session_write_emits_atomic_upsert_statement(db_session):
+    statements = []
+
+    def capture_insert(conn, cursor, statement, parameters, context, executemany):
+        if "INSERT INTO SESSIONS" in statement.upper():
+            statements.append(statement.upper())
+
+    engine = get_engine()
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_insert)
+    try:
+        await storage_router.save_session_to_db(
+            db_session,
+            user_id="GUatomic00",
+            provider="google_drive",
+            access_token="access-token-upsert",
+            refresh_token="refresh-token-upsert",
+            expires_at=utc_now() + timedelta(hours=1),
+        )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_insert)
+
+    assert statements
+    assert all("ON CONFLICT" in statement and "DO UPDATE" in statement for statement in statements)
+
+
+async def test_concurrent_first_session_save_is_atomic_and_coherent():
+    user_id = "GUatomic01"
+    factory = get_session_factory()
+    writes = [(f"access-token-{index}", f"refresh-token-{index}") for index in range(8)]
+
+    results = await asyncio.gather(
+        *(_save_numbered_session(factory, user_id, index) for index in range(8)),
+        return_exceptions=True,
+    )
+    errors = [result for result in results if isinstance(result, Exception)]
+    assert not errors, [str(error) for error in errors]
+
+    async with factory() as verify_session:
+        result = await verify_session.execute(select(SessionModel).where(SessionModel.user_id == user_id))
+        rows = result.scalars().all()
+        loaded = await storage_router.get_session_from_db(verify_session, user_id)
+
+    assert len(rows) == 1
+    assert loaded is not None
+    assert (loaded["access_token"], loaded["refresh_token"]) in writes
+
+
+async def test_concurrent_session_updates_keep_token_pairs_coherent():
+    user_id = "GUatomic02"
+    factory = get_session_factory()
+
+    async with factory() as session:
+        await storage_router.save_session_to_db(
+            session,
+            user_id=user_id,
+            provider="google_drive",
+            access_token="access-token-initial",
+            refresh_token="refresh-token-initial",
+            expires_at=utc_now() + timedelta(hours=1),
+        )
+
+    writes = [(f"access-token-{index}", f"refresh-token-{index}") for index in range(8)]
+    results = await asyncio.gather(
+        *(_save_numbered_session(factory, user_id, index) for index in range(8)),
+        return_exceptions=True,
+    )
+    errors = [result for result in results if isinstance(result, Exception)]
+    assert not errors, [str(error) for error in errors]
+
+    async with factory() as verify_session:
+        loaded = await storage_router.get_session_from_db(verify_session, user_id)
+
+    assert loaded is not None
+    assert (loaded["access_token"], loaded["refresh_token"]) in writes
+
+
+async def test_save_session_upsert_is_visible_when_row_is_already_in_identity_map(db_session):
+    user_id = "GUatomic03"
+
+    await storage_router.save_session_to_db(
+        db_session,
+        user_id=user_id,
+        provider="google_drive",
+        access_token="access-token-old",
+        refresh_token="refresh-token-old",
+        expires_at=utc_now() + timedelta(hours=1),
+    )
+    first = await storage_router.get_session_from_db(db_session, user_id)
+    assert first is not None
+    assert first["access_token"] == "access-token-old"
+
+    await storage_router.save_session_to_db(
+        db_session,
+        user_id=user_id,
+        provider="google_drive",
+        access_token="access-token-new",
+        refresh_token="refresh-token-new",
+        expires_at=utc_now() + timedelta(hours=2),
+    )
+    loaded = await storage_router.get_session_from_db(db_session, user_id)
+
+    assert loaded is not None
+    assert loaded["access_token"] == "access-token-new"
+    assert loaded["refresh_token"] == "refresh-token-new"
+
+
+async def test_save_session_upsert_preserves_role_authorization_timestamp(db_session):
+    user_id = "GUatomic04"
+
+    await storage_router.save_session_to_db(
+        db_session,
+        user_id=user_id,
+        provider="google_drive",
+        access_token="access-token-initial",
+        refresh_token="refresh-token-initial",
+        expires_at=utc_now() + timedelta(hours=1),
+    )
+    result = await db_session.execute(select(SessionModel).where(SessionModel.user_id == user_id))
+    row = result.scalar_one()
+    expected_role_authorized_at = utc_now()
+    row.role_authorized_at = expected_role_authorized_at
+    await db_session.commit()
+
+    await storage_router.save_session_to_db(
+        db_session,
+        user_id=user_id,
+        provider="google_drive",
+        access_token="access-token-updated",
+        refresh_token="refresh-token-updated",
+        expires_at=utc_now() + timedelta(hours=2),
+    )
+
+    factory = get_session_factory()
+    async with factory() as verify_session:
+        result = await verify_session.execute(select(SessionModel).where(SessionModel.user_id == user_id))
+        stored = result.scalar_one()
+
+    assert stored.role_authorized_at is not None
+    stored_role_authorized_at = stored.role_authorized_at
+    if stored_role_authorized_at.tzinfo is None:
+        stored_role_authorized_at = stored_role_authorized_at.replace(tzinfo=UTC)
+    assert stored_role_authorized_at == expected_role_authorized_at
 
 
 async def test_get_session_ignores_legacy_inmemory_session(db_session, monkeypatch):
