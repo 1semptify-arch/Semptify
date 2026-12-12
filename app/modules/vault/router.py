@@ -864,6 +864,9 @@ async def delete_document(
     await db.delete(db_doc)
     await db.commit()
 
+    if HAS_VAULT_SERVICE:
+        get_vault_service().index.delete(document_id)
+
 
 # =============================================================================
 # Vault Service Endpoints - For modules to access documents

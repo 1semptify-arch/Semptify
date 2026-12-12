@@ -1,3 +1,35 @@
+## Session — 2026-12-12 — Vault deletion invalidates VaultDocumentIndex memory cache (crew-backend, task task-a82f4a52)
+
+### Guardrail Engine Run — 2026-12-12T03:20:08+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+
+**Context:** task-a82f4a52 (promoted from intake-09359402). The vault router's `delete_document` deleted the `VaultIndexDB` row without invalidating `VaultDocumentIndex`'s process-local memory cache, so metadata endpoints kept serving deleted documents until process restart. The intake caution was to verify cache ownership first; the class docstring already declared the database the source of truth, but `get()` trusted the cache first, contradicting it.
+
+**Done:**
+- `VaultDocumentIndex.get()` is now DB-authoritative read-through: every read validates against the database; a hit refreshes the memory cache, a miss evicts it. Deleted rows can no longer be served from memory even when the deletion happens in another process or directly in the DB.
+- `delete_document` (`app/modules/vault/router.py`) evicts the document from the vault service index cache immediately after the row deletion commits.
+- `VaultDocumentIndex.delete()` stays cache-only eviction (never touched DB/storage) but is now failure-tolerant: the redundant legacy disk backup write is best-effort, so a backup I/O error cannot turn a committed deletion into a 500.
+- Added `tests/test_vault_delete_cache_invalidation.py` (3 tests): out-of-band row deletion drops the cached entry, cache eviction survives backup-write failure, and the live endpoint flow (prime cache via metadata GET -> DELETE -> cache empty + metadata 404 without restart).
+
+**Verified:** failing test reproduced the stale read before the fix (`index.get()` returned the deleted document). After the fix: `py_compile` clean on `app/services/vault_upload_service.py`, `app/modules/vault/router.py`, and the test file; focused pytest 7/7 passed (`tests/test_vault_delete_cache_invalidation.py` 3/3 + `tests/test_vault_upload_overlay.py` 4/4, `--no-cov`); guardrail engine all 10 checks passed. The endpoint regression exercises the real path: FastAPI app via ASGI transport, real sqlite harness, real service singleton, mocked storage provider only at the provider boundary.
+
+**Caveat:** `get_by_hash()` still scans the memory cache before the DB for upload dedup; left unchanged because its only consumer (`upload()`) re-verifies storage presence via `_verify_existing_document` before trusting a hit, so the stale path self-corrects. Read-through adds one primary-key SELECT per metadata `get()` — same cost profile as the existing list endpoints, which already query the DB per request. Out-of-scope findings intake-logged: batch delete is pretend-success machinery that never deletes anything (intake-82599259); `gdpr_compliance.py` calls `get_user_documents` without `await` (intake-909c9906). A zero-byte `nul` device-name artifact from an errant shell redirect was removed with a `\\?\`-prefixed literal path; the phantom CRLF-only `docs/registry/module_contracts_index.json` diff was left out of the commit.
+
+**Lock impact:** `VaultDocumentIndex.get()` no longer trusts the memory cache — any in-flight work relying on cache-only visibility (populating `_documents` without a DB row) must go through `index.add()`/`update()`. No route, schema, contract, or signature changes; the `vault_delete_document` contract text is unchanged (module_contract_check passes).
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00

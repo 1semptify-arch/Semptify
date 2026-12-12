@@ -355,15 +355,21 @@ class VaultDocumentIndex:
         self._legacy_save()  # Redundant backup
 
     async def get(self, vault_id: str) -> VaultDocument | None:
-        """Get document by vault ID (from cache or DB)."""
-        # Check cache first
-        if vault_id in self._documents:
-            return self._documents[vault_id]
-        # Load from DB
+        """Get document by vault ID.
+
+        The database is the source of truth: every read is validated against
+        it, so a deleted row can never be served from the process-local memory
+        cache — including rows deleted by another process or directly, which
+        this process can never be notified about. The cache is a write-through
+        reflection of the DB, never an authority.
+        """
         doc = await self._get_from_db(vault_id)
         if doc:
             self._documents[vault_id] = doc
             self._loaded_from_db.add(vault_id)
+        else:
+            self._documents.pop(vault_id, None)
+            self._loaded_from_db.discard(vault_id)
         return doc
 
     async def get_by_hash(self, sha256_hash: str) -> VaultDocument | None:
@@ -409,11 +415,20 @@ class VaultDocumentIndex:
         return doc
 
     def delete(self, vault_id: str) -> bool:
-        """Remove document from index (does not delete from storage)."""
+        """Evict a document from the process-local memory cache.
+
+        Cache-only bookkeeping — this never deletes the DB row or the storage
+        object; callers run it after the authoritative deletion has committed.
+        The eviction itself cannot fail: the redundant disk backup is
+        best-effort and its errors are logged, not raised.
+        """
         doc = self._documents.pop(vault_id, None)
         if doc:
             self._loaded_from_db.discard(vault_id)
-            self._legacy_save()
+            try:
+                self._legacy_save()
+            except Exception as e:
+                logger.warning("Legacy vault index backup write failed while evicting %s: %s", vault_id, e)
             return True
         return False
 
