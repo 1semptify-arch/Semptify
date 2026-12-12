@@ -451,21 +451,19 @@ async def process_document(
 
     try:
         vault_service = get_vault_service()
-        vault_doc = await vault_service.get_document(vault_id, user_id=user_id)
+        vault_doc = await vault_service.get_document(user_id, vault_id)
 
         if not vault_doc:
             raise HTTPException(status_code=404, detail="Vault document not found")
 
-        # Download content from vault for processing
-        from app.services.storage import get_storage_provider
-
-        storage = get_storage_provider(user.provider.value if hasattr(user.provider, "value") else str(user.provider))
+        # Download content through the owner-scoped vault service. Provider
+        # selection and file-id/path fallback live there now.
         session_token = getattr(user, "access_token", None)
         if not session_token or session_token in ("auto", "no-token"):
             _, token_obj, _ = await ensure_valid_token(user_id, db)
             session_token = token_obj.access_token if token_obj else None
 
-        content = await storage.download_file(vault_doc.storage_path, session_token)
+        content = await vault_service.get_document_content(user_id, vault_id, access_token=session_token)
         mime_type = vault_doc.mime_type or "application/octet-stream"
         filename = vault_doc.filename
 

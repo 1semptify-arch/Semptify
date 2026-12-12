@@ -475,21 +475,19 @@ def assess(correlation_result: dict[str, Any], *, jurisdiction: str | None = Non
 # the user decides).
 
 DOC_TYPE_TO_INDICATOR: dict[str, tuple[str, str]] = {
+    # Keys are the locked vault.db document-type vocabulary
+    # (app/core/document_types.py — D4 single source). Types the vocabulary
+    # cannot distinguish (rent increase, non-renewal, entry notice, …) all
+    # land in correspondence/other and are intentionally not suggested on:
+    # the user confirms every suggestion, but suggesting on generic mail
+    # would be noise, not signal.
     # protected — things the law protects
     "repair_request": ("protected", "repair_request"),
-    "inspection": ("protected", "agency_complaint"),
-    "condition_report": ("protected", "code_violation_report"),
-    "work_order": ("protected", "repair_request"),
+    "inspection_report": ("protected", "code_violation_report"),
     # adverse — things the landlord does after
     "eviction_notice": ("adverse", "eviction_notice"),
-    "eviction_filing": ("adverse", "eviction_notice"),
-    "summons": ("adverse", "eviction_notice"),
-    "notice_to_quit": ("adverse", "eviction_notice"),
-    "rent_increase": ("adverse", "rent_increase"),
-    "non_renewal": ("adverse", "lease_nonrenewal"),
-    "entry_notice": ("adverse", "entry_without_notice"),
-    "lease_violation": ("adverse", "other"),
-    "late_notice": ("adverse", "other"),
+    "notice_to_vacate": ("adverse", "eviction_notice"),
+    "court_summons": ("adverse", "eviction_notice"),
 }
 
 

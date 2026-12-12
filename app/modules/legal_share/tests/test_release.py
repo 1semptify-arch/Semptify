@@ -1,9 +1,10 @@
 """Legal Share — gated release + custody tests (matrix G9.1–G9.6).
 
 Exercises release_service end-to-end against a real (in-memory sqlite) DB
-for documents/document_access_logs/user_relationships, a FakeStorageProvider
+for document_access_logs/user_relationships, a FakeStorageProvider
 for the tenant vault (overlays + artifact writes + original bytes), a fake
-vault service for the vault_index identity space, and a stubbed TSA so the
+vault service for the vault.db identity space (the only one left after the
+vault-index teardown), and a stubbed TSA so the
 run stays offline (the real stamp_document_hash falls back to HMAC the same
 way when the TSA is unreachable).
 
@@ -76,13 +77,17 @@ class FakeVaultService:
         self._docs = {d.vault_id: d for d in docs}
         self._contents = dict(contents or {})
 
-    async def get_document(self, vault_id):
-        return self._docs.get(vault_id)
+    async def get_document(self, owner_user_id, vault_id, access_token=None, storage_provider=None):
+        doc = self._docs.get(vault_id)
+        return doc if doc is not None and doc.user_id == owner_user_id else None
 
     async def get_user_documents(self, user_id, document_type=None):
         return [d for d in self._docs.values() if d.user_id == user_id]
 
-    async def get_document_content(self, vault_id, access_token=None):
+    async def get_document_content(self, owner_user_id, vault_id, access_token=None, storage_provider=None):
+        doc = self._docs.get(vault_id)
+        if doc is None or doc.user_id != owner_user_id:
+            return None
         return self._contents.get(vault_id)
 
 
@@ -136,15 +141,26 @@ async def db_session(tmp_path, monkeypatch):
         "DATABASE_URL", f"sqlite+aiosqlite:///{(tmp_path / 'test.db').as_posix()}"
     )
     from app.core.config import get_settings
-    from app.core.database import Base, close_db, get_db_session, get_engine
+    from app.core.database import Base, close_db, get_db_session
 
     get_settings.cache_clear()
     await close_db()
     from app.models import models  # noqa: F401 — register tables
 
-    engine = get_engine()
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    # Schema through the sync driver, not aiosqlite: create_all emits dozens of
+    # DDL statements and aiosqlite pays a thread handoff per statement, which
+    # starves to multi-minute wall time per test on a loaded machine (measured
+    # 526s for one create_all under CPU contention). Plain sqlite DDL is
+    # single-threaded and seconds-or-less; identical schema, identical async
+    # data path — only the DDL mechanism differs.
+    from sqlalchemy import create_engine as create_sync_engine
+
+    sync_engine = create_sync_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+    try:
+        Base.metadata.create_all(sync_engine)
+    finally:
+        sync_engine.dispose()
+
     async with get_db_session() as session:
         yield session
     await close_db()
@@ -160,27 +176,13 @@ def _user(user_id: str):
     )
 
 
-async def _seed_owner_and_doc(db_session, user_id=OWNER_ID):
-    from app.models.models import Document
-
+async def _seed_owner(db_session, user_id=OWNER_ID):
     db_session.add(_user(user_id))
-    db_session.add(
-        Document(
-            id=DOC_TABLE_ID,
-            user_id=user_id,
-            filename="TEST-SL6-lease001.pdf",
-            original_filename="lease.pdf",
-            file_path=FILE_PATH,
-            file_size=len(ORIGINAL),
-            mime_type="application/pdf",
-            sha256_hash=ORIG_SHA,
-        )
-    )
     await db_session.commit()
 
 
 # =============================================================================
-# DocRef resolution — both identity spaces
+# DocRef resolution — the single vault identity space
 # =============================================================================
 
 
@@ -195,15 +197,21 @@ async def test_resolve_vault_document(storage, vault, db_session):
 
 
 @pytest.mark.anyio
-async def test_resolve_documents_table_correlates_vault(storage, vault, db_session):
-    """A documents.id resolves AND picks up the vault identity via file_path."""
-    await _seed_owner_and_doc(db_session)
-    ref = await release_service.resolve_document(_ctx(), DOC_TABLE_ID, db_session)
+async def test_resolve_is_vault_only_single_identity(storage, vault, db_session):
+    """Zero-possession: vault_id is the only identity space — there is no
+    server-side documents table to correlate, so non-vault ids never resolve
+    and documents_id is always None. storage_path/safe_filename stay in
+    all_doc_ids so overlays anchored to them still match."""
+    await _seed_owner(db_session)
+    assert await release_service.resolve_document(_ctx(), DOC_TABLE_ID, db_session) is None
+
+    ref = await release_service.resolve_document(_ctx(), VAULT_ID, db_session)
     assert ref is not None
-    assert ref.canonical_id == VAULT_ID  # vault doc wins — matched on file_path
-    assert ref.documents_id == DOC_TABLE_ID
-    assert VAULT_ID in release_service.all_doc_ids(ref)
-    assert DOC_TABLE_ID in release_service.all_doc_ids(ref)
+    assert ref.documents_id is None
+    ids = release_service.all_doc_ids(ref)
+    assert VAULT_ID in ids
+    assert FILE_PATH in ids
+    assert "TEST-SL6-lease001.pdf" in ids
 
 
 @pytest.mark.anyio
@@ -324,7 +332,7 @@ async def test_custody_log_chronological_and_covers_events(storage, vault, db_se
     """Intake → access rows → release, in order, all in one exportable list."""
     from app.models.models import DocumentAccessLog
 
-    await _seed_owner_and_doc(db_session)
+    await _seed_owner(db_session)
     db_session.add(
         DocumentAccessLog(
             actor_user_id=ADVOCATE_ID,
@@ -341,7 +349,7 @@ async def test_custody_log_chronological_and_covers_events(storage, vault, db_se
             actor_user_id=ADVOCATE_ID,
             actor_role="advocate",
             tenant_user_id=OWNER_ID,
-            document_id=DOC_TABLE_ID,  # other identity space — must still match
+            document_id="TEST-SL6-lease001.pdf",  # safe_filename anchor — must still match
             action="annotate",
             outcome="ok",
         )

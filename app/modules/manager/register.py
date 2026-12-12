@@ -32,7 +32,7 @@ register_function_group(
         description="Exports case summary data for a set of tenant user_ids as JSON (or CSV via accept header).",
         inputs=("manager_user_id", "tenant_user_ids"),
         outputs=("export_data", "format"),
-        dependencies=("app.models.models.User", "app.models.models.Document", "app.models.models.TimelineEvent"),
+        dependencies=("app.models.models.User", "app.models.models.TimelineEvent"),
         deterministic=True,
     )
 )
@@ -45,7 +45,7 @@ register_function_group(
         description="Generates an aggregate report of all cases in the manager's organization.",
         inputs=("manager_user_id",),
         outputs=("report",),
-        dependencies=("app.models.models.User", "app.models.models.Document"),
+        dependencies=("app.models.models.User",),
         deterministic=True,
     )
 )
@@ -58,7 +58,7 @@ register_function_group(
         description="Generates per-staff productivity metrics (cases handled, docs reviewed, events created).",
         inputs=("manager_user_id",),
         outputs=("report",),
-        dependencies=("app.models.models.User", "app.models.models.UserRelationship", "app.models.models.Document"),
+        dependencies=("app.models.models.User", "app.models.models.UserRelationship"),
         deterministic=True,
     )
 )

@@ -9,12 +9,11 @@ and the custody log to date. The original document is never modified —
 that invariant is enforced by writing only under ``VAULT_RELEASES`` and
 verifying the original's sha256 before and after.
 
-Custody model: both document identity spaces resolve to one DocRef —
-``vault_index`` rows (canonical uploads, keyed by vault_id) and
-``documents`` rows (setup intake / advocate surfaces, keyed by id),
-correlated on ``documents.file_path == vault_index.storage_path``.
-Release records are RELEASE_RECORD overlays anchored to the canonical id
-(vault_id when present). The chronological custody log merges intake,
+Custody model: zero-possession — the tenant's vault.db is the only document
+manifest, so there is exactly one identity space: vault_id. (The legacy
+server-side ``documents`` table correlation was retired with the vault-index
+teardown.) Release records are RELEASE_RECORD overlays anchored to the
+vault_id. The chronological custody log merges intake,
 document_access_logs events, DOCUMENT_SHARE / CASE_SHARE grant overlays,
 and RELEASE_RECORD releases — every recorded view/share/annotate/release
 event, exportable per document (FRE 902(13)/(14) posture: platform keeps
@@ -83,83 +82,54 @@ def _parse_dt(value) -> datetime | None:
         return None
 
 
-async def _find_db_document(db, doc_id: str):
-    from app.models.models import Document
-
-    result = await db.execute(select(Document).where(Document.id == doc_id))
-    return result.scalars().first()
-
-
-async def _find_vault_doc(vault_id: str):
+async def _find_vault_doc(user_id: str, vault_id: str):
     try:
         from app.services.vault_upload_service import get_vault_service
 
-        return await get_vault_service().get_document(vault_id)
+        return await get_vault_service().get_document(user_id, vault_id)
     except Exception as exc:
         logger.warning("Release: vault doc lookup failed for %s: %s", vault_id, exc)
         return None
 
 
-async def _find_vault_doc_by_path(user_id: str, storage_path: str):
-    try:
-        from app.services.vault_upload_service import get_vault_service
+async def resolve_document_for_owner(owner_user_id: str, doc_id: str) -> SimpleNamespace | None:
+    """Resolve a vault_id inside one specific owner's vault.
 
-        for doc in await get_vault_service().get_user_documents(user_id):
-            if doc.storage_path == storage_path:
-                return doc
-    except Exception as exc:
-        logger.warning("Release: vault list failed for %s: %s", user_id[:8], exc)
-    return None
+    This is the only resolution primitive: there is no server-side manifest,
+    so every lookup must name the owner whose vault is opened. Callers decide
+    which owner(s) are legitimate to try — the owner themselves, or a linked
+    owner an advocacy relationship points at for explicit deny-logging.
+    """
+    vault_doc = await _find_vault_doc(owner_user_id, doc_id)
+    if vault_doc is None:
+        return None
 
-
-async def _find_db_document_by_path(user_id: str, storage_path: str, db):
-    from app.models.models import Document
-
-    result = await db.execute(
-        select(Document).where(Document.user_id == user_id, Document.file_path == storage_path)
+    return SimpleNamespace(
+        canonical_id=vault_doc.vault_id,
+        vault_id=vault_doc.vault_id,
+        documents_id=None,
+        owner_user_id=vault_doc.user_id,
+        storage_path=vault_doc.storage_path,
+        filename=vault_doc.filename or vault_doc.safe_filename,
+        safe_filename=vault_doc.safe_filename,
+        mime_type=vault_doc.mime_type,
+        sha256_recorded=vault_doc.sha256_hash or None,
+        file_size=vault_doc.file_size,
+        uploaded_at=_parse_dt(vault_doc.uploaded_at),
+        registry_id=getattr(vault_doc, "registry_id", None),
     )
-    return result.scalars().first()
 
 
 async def resolve_document(user: UserContext, doc_id: str, db) -> SimpleNamespace | None:
-    """Resolve a document id from either identity space into one DocRef.
+    """Resolve a vault_id into one DocRef.
 
-    Returns a ref carrying every known identifier for the document, or
-    None when nothing resolves. The ref is NOT owner-checked — callers
-    enforce ownership so the deny path can log attempts explicitly.
+    Zero-possession: vault_id is the only document identity space — the
+    legacy server-side ``documents`` table no longer exists to correlate.
+    Returns None when nothing resolves. The ref is NOT owner-checked —
+    callers enforce ownership so the deny path can log attempts explicitly.
     """
-    vault_doc = await _find_vault_doc(doc_id)
-    db_doc = None
-    if vault_doc is not None:
-        db_doc = await _find_db_document_by_path(vault_doc.user_id, vault_doc.storage_path, db)
-    else:
-        db_doc = await _find_db_document(db, doc_id)
-        if db_doc is not None:
-            vault_doc = await _find_vault_doc_by_path(db_doc.user_id, db_doc.file_path)
-
-    if vault_doc is None and db_doc is None:
-        return None
-
-    owner_user_id = (vault_doc.user_id if vault_doc is not None else db_doc.user_id)
-    canonical_id = vault_doc.vault_id if vault_doc is not None else db_doc.id
-    return SimpleNamespace(
-        canonical_id=canonical_id,
-        vault_id=vault_doc.vault_id if vault_doc is not None else None,
-        documents_id=db_doc.id if db_doc is not None else None,
-        owner_user_id=owner_user_id,
-        storage_path=vault_doc.storage_path if vault_doc is not None else db_doc.file_path,
-        filename=(
-            (vault_doc.filename or vault_doc.safe_filename)
-            if vault_doc is not None
-            else (db_doc.original_filename or db_doc.filename)
-        ),
-        safe_filename=vault_doc.safe_filename if vault_doc is not None else (db_doc.filename or ""),
-        mime_type=vault_doc.mime_type if vault_doc is not None else db_doc.mime_type,
-        sha256_recorded=(vault_doc.sha256_hash if vault_doc is not None else db_doc.sha256_hash) or None,
-        file_size=vault_doc.file_size if vault_doc is not None else db_doc.file_size,
-        uploaded_at=_parse_dt(vault_doc.uploaded_at if vault_doc is not None else db_doc.uploaded_at),
-        registry_id=getattr(vault_doc, "registry_id", None) if vault_doc is not None else None,
-    )
+    _ = db  # legacy correlation hook — retained for signature compatibility
+    return await resolve_document_for_owner(user.user_id, doc_id)
 
 
 def all_doc_ids(ref: SimpleNamespace) -> set[str]:
@@ -173,7 +143,8 @@ def all_doc_ids(ref: SimpleNamespace) -> set[str]:
 
 
 async def list_owner_documents(user: UserContext, db) -> list[SimpleNamespace]:
-    """Union of the owner's vault docs and documents rows for pickers."""
+    """The owner's vault documents for pickers — vault.db is the only manifest."""
+    _ = db  # legacy correlation hook — retained for signature compatibility
     refs: dict[str, SimpleNamespace] = {}
     try:
         from app.services.vault_upload_service import get_vault_service
@@ -197,30 +168,6 @@ async def list_owner_documents(user: UserContext, db) -> list[SimpleNamespace]:
     except Exception as exc:
         logger.warning("Release: vault list failed for %s: %s", user.user_id[:8], exc)
 
-    from app.models.models import Document
-
-    result = await db.execute(select(Document).where(Document.user_id == user.user_id))
-    for db_doc in result.scalars().all():
-        matched = next((r for r in refs.values() if r.storage_path == db_doc.file_path), None)
-        if matched is not None:
-            matched.documents_id = db_doc.id
-            if not matched.sha256_recorded:
-                matched.sha256_recorded = db_doc.sha256_hash
-        else:
-            refs[db_doc.id] = SimpleNamespace(
-                canonical_id=db_doc.id,
-                vault_id=None,
-                documents_id=db_doc.id,
-                owner_user_id=db_doc.user_id,
-                storage_path=db_doc.file_path,
-                filename=db_doc.original_filename or db_doc.filename,
-                safe_filename=db_doc.filename or "",
-                mime_type=db_doc.mime_type,
-                sha256_recorded=db_doc.sha256_hash or None,
-                file_size=db_doc.file_size,
-                uploaded_at=_parse_dt(db_doc.uploaded_at),
-                registry_id=None,
-            )
     return sorted(refs.values(), key=lambda r: r.uploaded_at or datetime.min, reverse=True)
 
 
@@ -245,7 +192,7 @@ async def fetch_document_bytes(user: UserContext, ref: SimpleNamespace) -> bytes
             from app.services.vault_upload_service import get_vault_service
 
             content = await get_vault_service().get_document_content(
-                ref.vault_id, access_token=user.access_token
+                user.user_id, ref.vault_id, access_token=user.access_token
             )
             if content:
                 return content

@@ -1,6 +1,10 @@
 """
 Populate a realistic eviction case for court presentation.
-Run this to set up a complete case with documents, timeline, and defenses.
+Run this to set up a complete case with timeline and defenses.
+
+NOTE (vault-index teardown, 2026-12-12): document seeding was removed — the
+server-side documents table no longer exists. Demo documents must go through
+the real vault upload flow (VaultUploadService) into the user's own vault.
 """
 
 import asyncio
@@ -11,12 +15,11 @@ from pathlib import Path
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import hashlib
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.models.models import Base, CalendarEvent, Document, TimelineEvent
+from app.models.models import Base, CalendarEvent, TimelineEvent
 
 DATABASE_URL = "sqlite+aiosqlite:///data/semptify.db"
 
@@ -129,154 +132,6 @@ CALENDAR_EVENTS = [
     },
 ]
 
-DOCUMENTS = [
-    {
-        "filename": "lease_agreement.pdf",
-        "document_type": "lease",
-        "description": "Original lease agreement signed June 2023",
-        "extracted_text": f"""RESIDENTIAL LEASE AGREEMENT
-
-PARTIES: This lease is between {CASE_DATA["landlord_name"]} ("Landlord") and {CASE_DATA["tenant_name"]} ("Tenant").
-
-PROPERTY: {CASE_DATA["property_address"]}
-
-TERM: 12 months beginning June 1, 2023
-
-RENT: ${CASE_DATA["monthly_rent"]}/month, due on the 1st
-
-LANDLORD OBLIGATIONS:
-- Maintain premises in habitable condition
-- Comply with housing codes
-- Make necessary repairs within reasonable time
-
-TENANT RIGHTS:
-- Right to habitable premises
-- Right to repair and deduct under MN law
-- Protection from retaliation
-""",
-    },
-    {
-        "filename": "maintenance_request_oct15.pdf",
-        "document_type": "correspondence",
-        "description": "First maintenance request for broken heating",
-        "extracted_text": """MAINTENANCE REQUEST
-
-Date: October 15, 2024
-
-To: ABC Property Management
-From: Demo Tenant
-Re: Urgent - Heating System Not Working
-
-The heating system in my unit has stopped working. The temperature inside has dropped to 55°F and continues to fall. This is a health and safety emergency.
-
-I am requesting immediate repair as required under Minnesota Statute 504B.161 (Landlord's duty to maintain).
-
-Please respond within 24 hours.
-
-[Signature]
-Demo Tenant
-""",
-    },
-    {
-        "filename": "14_day_notice.pdf",
-        "document_type": "notice",
-        "description": "Defective 14-day notice from landlord",
-        "extracted_text": """NOTICE TO PAY RENT OR QUIT
-
-TO: Demo Tenant
-PROPERTY: 1234 Main Street, Apt 5B
-
-You are hereby notified that you owe $200.00 in unpaid rent.
-
-You must pay this amount within 14 days or vacate the premises.
-
-Dated: November 5, 2024
-
-ABC Property Management
-
----
-DEFECTS IN THIS NOTICE:
-1. Missing required language about tenant's right to contest
-2. Missing information about legal aid resources
-3. Does not specify rental period for claimed arrearage
-""",
-    },
-    {
-        "filename": "eviction_complaint.pdf",
-        "document_type": "legal",
-        "description": "Eviction complaint filed by landlord",
-        "extracted_text": f"""STATE OF MINNESOTA
-COUNTY OF HENNEPIN
-DISTRICT COURT - HOUSING COURT
-
-Case No: {CASE_DATA["case_number"]}
-
-ABC Property Management,
-    Plaintiff,
-vs.
-Demo Tenant,
-    Defendant.
-
-COMPLAINT FOR EVICTION
-
-Plaintiff alleges:
-1. Plaintiff is owner of property at 1234 Main Street, Apt 5B
-2. Defendant is tenant under written lease
-3. Defendant owes $200 in unpaid rent
-4. Plaintiff served 14-day notice on November 5, 2024
-5. Defendant failed to pay or vacate
-
-WHEREFORE, Plaintiff requests:
-- Judgment for possession
-- Past due rent of $200
-- Costs and disbursements
-""",
-    },
-    {
-        "filename": "answer_and_defenses.pdf",
-        "document_type": "legal",
-        "description": "Answer with affirmative defenses filed by tenant",
-        "extracted_text": f"""STATE OF MINNESOTA
-COUNTY OF HENNEPIN
-DISTRICT COURT - HOUSING COURT
-
-Case No: {CASE_DATA["case_number"]}
-
-DEFENDANT'S ANSWER AND AFFIRMATIVE DEFENSES
-
-Defendant Demo Tenant answers as follows:
-
-ANSWER:
-1. Admitted
-2. Admitted
-3. DENIED - Rent was lawfully reduced under MN Stat 504B.385
-4. Admitted notice was served; DENIED it was legally sufficient
-5. DENIED
-
-AFFIRMATIVE DEFENSES:
-
-FIRST DEFENSE - Defective Notice
-The 14-day notice failed to include required statutory language under MN Stat 504B.321.
-
-SECOND DEFENSE - Habitability/Repair and Deduct
-Landlord failed to maintain habitable premises (broken heating). Tenant lawfully exercised repair-and-deduct remedy under MN Stat 504B.385.
-
-THIRD DEFENSE - Retaliation
-This eviction was filed within 90 days of tenant's protected maintenance complaints, creating presumption of retaliation under MN Stat 504B.441.
-
-COUNTERCLAIM:
-Defendant counterclaims for:
-- Return of improperly withheld rent deduction
-- Damages for breach of habitability covenant
-- Attorney fees if represented
-
-Dated: November 22, 2024
-
-[Signature]
-Demo Tenant, Pro Se Defendant
-""",
-    },
-]
 
 
 async def populate_database():
@@ -290,25 +145,6 @@ async def populate_database():
 
     async with async_session() as session:
         user_id = "open-mode-user"
-
-        # Add documents
-        print("📄 Adding documents...")
-        for doc_data in DOCUMENTS:
-            doc_id = str(uuid.uuid4())
-            content = doc_data["extracted_text"]
-            doc = Document(
-                id=doc_id,
-                user_id=user_id,
-                filename=doc_data["filename"],
-                original_filename=doc_data["filename"],
-                file_path=f"uploads/vault/{doc_data['filename']}",
-                document_type=doc_data["document_type"],
-                description=doc_data.get("description", ""),
-                file_size=len(content),
-                mime_type="application/pdf",
-                sha256_hash=hashlib.sha256(content.encode()).hexdigest(),
-            )
-            session.add(doc)
 
         # Add timeline events
         print("📅 Adding timeline events...")
@@ -343,7 +179,6 @@ async def populate_database():
 
         await session.commit()
         print("\n✅ Court case populated successfully!")
-        print(f"   📄 {len(DOCUMENTS)} documents")
         print(f"   📅 {len(TIMELINE_EVENTS)} timeline events")
         print(f"   📆 {len(CALENDAR_EVENTS)} calendar events")
         print(f"\n🏛️ Case Number: {CASE_DATA['case_number']}")

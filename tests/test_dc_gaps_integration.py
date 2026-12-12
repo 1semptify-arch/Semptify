@@ -4,48 +4,119 @@ Verifies:
 - Review state persistence (GET/POST /api/dc/document/{id}/review-state)
 - Manual verification status drives /api/dc/list
 - Real share creation and listing
+
+Zero-possession rewrite (2026-12-12): the server-side vault_index table is
+gone, so documents are seeded the way they really arrive — uploaded through
+VaultUploadService into the god-mode local-disk vault. Every provider call
+resolves to SEMPTIFY_LOCAL_STORAGE_ROOT via DEV_TOKEN, so writes and reads
+share one tree.
 """
 
-import hashlib
-
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 from app.core.cookie_auth import sign_user_id
-from app.core.utc import utc_now
+
+TEST_UID = "GUtest1234"
+
+LEASE_TEXT = (
+    "LEASE AGREEMENT\n\n"
+    "This lease is entered into on January 15, 2026 between landlord "
+    "John Smith and tenant Jane Doe for the property at 123 Main Street.\n"
+    "Monthly rent: $950.00 due on the first of each month.\n"
+)
+
+
+@pytest.fixture
+async def godmode_client(tmp_path, monkeypatch):
+    """Authenticated client whose vault lives in the god-mode local-disk root."""
+    monkeypatch.setenv("SEMPTIFY_LOCAL_STORAGE_ROOT", str(tmp_path / "local_cloud"))
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.core.database import get_engine
+    from app.core.key_derivation import encrypt_value as _encrypt_string
+    from app.core.oauth_token_manager import OAuthToken, token_manager
+    from app.core.utc import utc_now
+    from app.main import app
+    from app.models.models import Session as SessionModel, StorageConfig, User
+    from app.services.storage.local_disk import DEV_TOKEN
+
+    engine = get_engine()
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        session.add(
+            User(
+                id=TEST_UID,
+                primary_provider="google_drive",
+                storage_user_id=TEST_UID,
+                default_role="user",
+            )
+        )
+        session.add(
+            SessionModel(
+                user_id=TEST_UID,
+                provider="google_drive",
+                access_token_encrypted=_encrypt_string(DEV_TOKEN, TEST_UID),
+                refresh_token_encrypted=_encrypt_string("mock_refresh", TEST_UID),
+                authenticated_at=utc_now(),
+                last_activity=utc_now(),
+            )
+        )
+        session.add(
+            StorageConfig(
+                user_id=TEST_UID,
+                primary_provider="google_drive",
+                connected_providers="google_drive",
+            )
+        )
+        await session.commit()
+
+    token_manager.store_token(
+        TEST_UID,
+        OAuthToken(
+            access_token=DEV_TOKEN,
+            refresh_token="mock_refresh",
+            expires_at=None,
+            provider="google_drive",
+        ),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        cookies={"semptify_uid": sign_user_id(TEST_UID)},
+    ) as ac:
+        yield ac
+        token_manager.tokens.pop(TEST_UID, None)
+
+
+async def _upload_lease(monkeypatch) -> str:
+    """Upload the lease through the real service; return the vault_id."""
+    import app.services.vault_upload_service as vus
+    from app.services.storage.local_disk import DEV_TOKEN
+    from app.services.vault_upload_service import VaultUploadService
+
+    service = VaultUploadService()
+    monkeypatch.setattr(vus, "_vault_service", service)
+    doc = await service.upload(
+        user_id=TEST_UID,
+        filename="lease.txt",
+        content=LEASE_TEXT.encode(),
+        mime_type="text/plain",
+        storage_provider="google_drive",
+        access_token=DEV_TOKEN,
+        source_module="test",
+    )
+    return doc.vault_id
 
 
 @pytest.mark.anyio
-async def test_dc_review_state_and_share(client, db_session):
-    """Persist field confirm/correct state, manual status, and real shares."""
-    from app.models.models import User, VaultIndexDB
-
-    user_id = "GUtest1234"
-    user = User(
-        id=user_id,
-        primary_provider="local",
-        storage_user_id=user_id,
-        default_role="user",
-    )
-    db_session.add(user)
-
-    vault_id = "doc_test1234"
-    doc = VaultIndexDB(
-        vault_id=vault_id,
-        user_id=user_id,
-        filename="lease.pdf",
-        safe_filename="lease.pdf",
-        sha256_hash=hashlib.sha256(b"mock").hexdigest(),
-        file_size=100,
-        mime_type="application/pdf",
-        storage_path="data/vault/test/lease.pdf",
-        storage_provider="local",
-        uploaded_at=utc_now(),
-    )
-    db_session.add(doc)
-    await db_session.commit()
-
-    signed = sign_user_id(user_id)
-    client.cookies.update({"semptify_uid": signed})
+async def test_dc_review_state_and_share(godmode_client, monkeypatch):
+    """Persist field confirm/correct state, manual status, and read it back."""
+    client = godmode_client
+    vault_id = await _upload_lease(monkeypatch)
 
     # List shows the stored file in the pending lane — its required fields
     # have not been answered, so it is not a filed document yet (F1.4).
@@ -92,53 +163,17 @@ async def test_dc_review_state_and_share(client, db_session):
 
 
 @pytest.mark.anyio
-@pytest.mark.xfail(
-    reason=(
-        "Share endpoints require a provisioned cloud vault — since #280 shares "
-        "persist as DOCUMENT_SHARE overlays in the owner's vault, and this "
-        "fixture's user has no session/token (build_context_for_user_id -> "
-        "503). Share behavior is covered by tests/test_document_share_vault.py."
-    ),
-    strict=False,
-)
-async def test_dc_share_requires_cloud_vault(client, db_session):
-    """Create and list a real share — needs a tokened cloud-vault user."""
-    from app.models.models import User, VaultIndexDB
-
-    user_id = "GUtest1234"
-    user = User(
-        id=user_id,
-        primary_provider="local",
-        storage_user_id=user_id,
-        default_role="user",
-    )
-    db_session.add(user)
-
-    vault_id = "doc_test1234"
-    doc = VaultIndexDB(
-        vault_id=vault_id,
-        user_id=user_id,
-        filename="lease.pdf",
-        safe_filename="lease.pdf",
-        sha256_hash=hashlib.sha256(b"mock").hexdigest(),
-        file_size=100,
-        mime_type="application/pdf",
-        storage_path="data/vault/test/lease.pdf",
-        storage_provider="local",
-        uploaded_at=utc_now(),
-    )
-    db_session.add(doc)
-    await db_session.commit()
-
-    signed = sign_user_id(user_id)
-    client.cookies.update({"semptify_uid": signed})
+async def test_dc_share_create_and_list(godmode_client, monkeypatch):
+    """Create and list a real share — DOCUMENT_SHARE overlays in the god-mode vault."""
+    client = godmode_client
+    vault_id = await _upload_lease(monkeypatch)
 
     # Create a real share
     r = await client.post(
         f"/api/dc/document/{vault_id}/share",
         json={"recipient": "advocate@example.com", "scope": "view"},
     )
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
     token = r.json()["share_token"]
     assert token
 

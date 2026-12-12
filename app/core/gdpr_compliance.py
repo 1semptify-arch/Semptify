@@ -176,7 +176,7 @@ class GDPRComplianceManager:
 
         return request_id
 
-    def process_data_request(self, request_id: str) -> bool:
+    async def process_data_request(self, request_id: str) -> bool:
         """Process a data subject request."""
         request = self.data_requests.get(request_id)
         if not request:
@@ -187,13 +187,13 @@ class GDPRComplianceManager:
 
         try:
             if request.request_type == "access":
-                success = self._process_access_request(request)
+                success = await self._process_access_request(request)
             elif request.request_type == "portability":
-                success = self._process_portability_request(request)
+                success = await self._process_portability_request(request)
             elif request.request_type == "deletion":
-                success = self._process_deletion_request(request)
+                success = await self._process_deletion_request(request)
             elif request.request_type == "rectification":
-                success = self._process_rectification_request(request)
+                success = await self._process_rectification_request(request)
             else:
                 raise ValueError(f"Unknown request type: {request.request_type}")
 
@@ -213,11 +213,11 @@ class GDPRComplianceManager:
             logger.error(f"Error processing data request {request_id}: {e}")
             return False
 
-    def _process_access_request(self, request: DataSubjectRequest) -> bool:
+    async def _process_access_request(self, request: DataSubjectRequest) -> bool:
         """Process data access request."""
         try:
             # Collect all user data
-            user_data = self._collect_user_data(request.user_id)
+            user_data = await self._collect_user_data(request.user_id)
 
             # Create JSON export
             export_data = {
@@ -242,11 +242,11 @@ class GDPRComplianceManager:
             logger.error(f"Error processing access request: {e}")
             return False
 
-    def _process_portability_request(self, request: DataSubjectRequest) -> bool:
+    async def _process_portability_request(self, request: DataSubjectRequest) -> bool:
         """Process data portability request."""
         try:
             # Collect user data
-            user_data = self._collect_user_data(request.user_id)
+            user_data = await self._collect_user_data(request.user_id)
 
             # Create ZIP file with structured data
             zip_buffer = io.BytesIO()
@@ -257,10 +257,10 @@ class GDPRComplianceManager:
                 zip_file.writestr("user_data.json", json_data)
 
                 # Add documents if available
-                documents = self._get_user_documents(request.user_id)
+                documents = await self._get_user_documents(request.user_id)
                 for doc in documents:
                     try:
-                        doc_content = self._get_document_content(doc["id"])
+                        doc_content = await self._get_document_content(request.user_id, doc["id"])
                         if doc_content:
                             zip_file.writestr(f"documents/{doc['filename']}", doc_content)
                     except Exception as e:
@@ -286,7 +286,7 @@ class GDPRComplianceManager:
             logger.error(f"Error processing portability request: {e}")
             return False
 
-    def _process_deletion_request(self, request: DataSubjectRequest) -> bool:
+    async def _process_deletion_request(self, request: DataSubjectRequest) -> bool:
         """Process data deletion request."""
         try:
             from app.core.data_deletion import execute_deletion_request, request_account_deletion
@@ -295,7 +295,7 @@ class GDPRComplianceManager:
             deletion_request_id = request_account_deletion(user_id=request.user_id, reason="GDPR deletion request")
 
             # Execute deletion
-            success = execute_deletion_request(deletion_request_id)
+            success = await execute_deletion_request(deletion_request_id)
 
             if success:
                 # Remove consent records
@@ -310,43 +310,43 @@ class GDPRComplianceManager:
             logger.error(f"Error processing deletion request: {e}")
             return False
 
-    def _process_rectification_request(self, request: DataSubjectRequest) -> bool:
+    async def _process_rectification_request(self, request: DataSubjectRequest) -> bool:
         """Process data rectification request."""
         # This would typically require manual review
         # For now, just mark as completed with a note
         logger.info(f"Rectification request {request.request_id} requires manual review")
         return True
 
-    def _collect_user_data(self, user_id: str) -> dict[str, Any]:
+    async def _collect_user_data(self, user_id: str) -> dict[str, Any]:
         """Collect all user data for export."""
         user_data = {
             "user_id": user_id,
             "consent_records": [consent.to_dict() for consent in self.get_user_consents(user_id)],
-            "documents": self._get_user_documents(user_id),
+            "documents": await self._get_user_documents(user_id),
             "audit_events": self._get_user_audit_events(user_id),
-            "storage_info": self._get_user_storage_info(user_id),
+            "storage_info": await self._get_user_storage_info(user_id),
             "account_info": self._get_user_account_info(user_id),
         }
 
         return user_data
 
-    def _get_user_documents(self, user_id: str) -> list[dict[str, Any]]:
+    async def _get_user_documents(self, user_id: str) -> list[dict[str, Any]]:
         """Get user documents metadata."""
         try:
             from app.services.vault_upload_service import get_vault_service
 
             vault_service = get_vault_service()
-            documents = vault_service.get_user_documents(user_id)
+            documents = await vault_service.get_user_documents(user_id)
 
             return [
                 {
                     "id": doc.vault_id,
                     "filename": doc.filename,
-                    "size": doc.size,
+                    "size": doc.file_size,
                     "mime_type": doc.mime_type,
-                    "created_at": doc.created_at.isoformat() if doc.created_at else None,
+                    "created_at": doc.uploaded_at or None,
                     "tags": doc.tags or [],
-                    "provider": doc.provider,
+                    "provider": doc.storage_provider,
                 }
                 for doc in documents
             ]
@@ -367,22 +367,22 @@ class GDPRComplianceManager:
             logger.error(f"Error getting user audit events: {e}")
             return []
 
-    def _get_user_storage_info(self, user_id: str) -> dict[str, Any]:
+    async def _get_user_storage_info(self, user_id: str) -> dict[str, Any]:
         """Get user storage information."""
         try:
             from app.services.vault_upload_service import get_vault_service
 
             vault_service = get_vault_service()
 
-            documents = vault_service.get_user_documents(user_id)
-            total_size = sum(doc.size for doc in documents)
+            documents = await vault_service.get_user_documents(user_id)
+            total_size = sum(doc.file_size for doc in documents)
 
             return {
                 "total_documents": len(documents),
                 "total_size_bytes": total_size,
-                "storage_provider": vault_service.get_user_provider(user_id),
+                "storage_providers": sorted({doc.storage_provider for doc in documents}),
                 "storage_quota_used": total_size / (1024 * 1024 * 1024),  # GB
-                "last_upload": max([doc.created_at for doc in documents]).isoformat() if documents else None,
+                "last_upload": max([d.uploaded_at for d in documents if d.uploaded_at], default=None),
             }
         except Exception as e:
             logger.error(f"Error getting user storage info: {e}")
@@ -434,13 +434,13 @@ class GDPRComplianceManager:
             logger.error(f"Error getting user account info: {e}")
             return fallback
 
-    def _get_document_content(self, document_id: str) -> bytes | None:
-        """Get document content for export."""
+    async def _get_document_content(self, user_id: str, document_id: str) -> bytes | None:
+        """Get document content for export (owner-scoped)."""
         try:
             from app.services.vault_upload_service import get_vault_service
 
             vault_service = get_vault_service()
-            return vault_service.get_document_content(document_id)
+            return await vault_service.get_document_content(user_id, document_id)
         except Exception as e:
             logger.error(f"Error getting document content {document_id}: {e}")
             return None

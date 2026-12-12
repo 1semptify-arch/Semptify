@@ -95,13 +95,13 @@ async def process_documents(
         for vault_id in vault_ids:
             try:
                 # Get document metadata (get_document takes only vault_id)
-                doc = await vault_service.get_document(vault_id)
+                doc = await vault_service.get_document(user.user_id, vault_id)
                 if not doc:
                     errors.append(f"Document {vault_id} not found")
                     continue
 
                 # Fetch content from cloud storage
-                content = await vault_service.get_document_content(vault_id, access_token=access_token) or b""
+                content = await vault_service.get_document_content(user.user_id, vault_id, access_token=access_token) or b""
 
                 # Process through filedored (pass overlay_manager — required)
                 result = await process_uploaded_document(

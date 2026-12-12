@@ -14,7 +14,7 @@ import os
 import tempfile
 import zipfile
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import Any
 
@@ -229,61 +229,70 @@ class DataExportImportManager:
         }
 
     async def _export_documents(self, user_id: str, filters: dict[str, Any]) -> dict[str, Any]:
-        """Export user documents."""
+        """Export user documents from the tenant's own vault.db manifest.
+
+        Zero-possession: there is no server-side document table. Metadata is
+        read live from the tenant's vault and exported straight into the
+        download bundle."""
         try:
-            from sqlalchemy import select
+            from app.services.vault_upload_service import get_vault_service
 
-            from app.core.database import get_db_session
-            from app.models.models import Document as DocumentModel
+            documents = await get_vault_service().get_user_documents(user_id)
 
-            async with get_db_session() as session:
-                # Build query with filters
-                query = select(DocumentModel).where(DocumentModel.user_id == user_id)
+            def _parse_iso(value) -> datetime | None:
+                try:
+                    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                except (ValueError, TypeError):
+                    return None
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=UTC)
+                return parsed
 
-                # Apply filters
-                if "date_from" in filters:
-                    date_from = datetime.fromisoformat(filters["date_from"])
-                    query = query.where(DocumentModel.created_at >= date_from)
+            # Apply filters
+            if "date_from" in filters:
+                date_from = _parse_iso(filters["date_from"])
+                if date_from is not None:
+                    documents = [
+                        d for d in documents
+                        if (_parse_iso(d.uploaded_at) or datetime.min.replace(tzinfo=UTC)) >= date_from
+                    ]
 
-                if "date_to" in filters:
-                    date_to = datetime.fromisoformat(filters["date_to"])
-                    query = query.where(DocumentModel.created_at <= date_to)
+            if "date_to" in filters:
+                date_to = _parse_iso(filters["date_to"])
+                if date_to is not None:
+                    documents = [
+                        d for d in documents
+                        if (_parse_iso(d.uploaded_at) or datetime.min.replace(tzinfo=UTC)) <= date_to
+                    ]
 
-                if "document_types" in filters:
-                    doc_types = filters["document_types"]
-                    query = query.where(DocumentModel.document_type.in_(doc_types))
+            if "document_types" in filters:
+                doc_types = set(filters["document_types"])
+                documents = [d for d in documents if (d.document_type or "") in doc_types]
 
-                if "tags" in filters:
-                    # This would require proper tag filtering implementation
-                    pass
+            # Convert to export format
+            export_documents = []
+            for doc in documents:
+                export_documents.append(
+                    {
+                        "id": doc.vault_id,
+                        "filename": doc.filename or doc.safe_filename,
+                        "document_type": doc.document_type,
+                        "file_size": doc.file_size,
+                        "sha256_hash": doc.sha256_hash,
+                        "created_at": doc.uploaded_at or None,
+                        "updated_at": None,
+                        "metadata": {"storage_provider": doc.storage_provider, "storage_path": doc.storage_path},
+                    }
+                )
 
-                result = await session.execute(query)
-                documents = result.scalars().all()
-
-                # Convert to export format
-                export_documents = []
-                for doc in documents:
-                    export_documents.append(
-                        {
-                            "id": doc.id,
-                            "filename": doc.filename,
-                            "document_type": doc.document_type,
-                            "file_size": doc.file_size,
-                            "sha256_hash": doc.sha256_hash,
-                            "created_at": doc.created_at.isoformat() if doc.created_at else None,
-                            "updated_at": doc.updated_at.isoformat() if doc.updated_at else None,
-                            "metadata": {"storage_provider": doc.storage_provider, "storage_path": doc.storage_path},
-                        }
-                    )
-
-                return {
-                    "export_type": "documents",
-                    "user_id": user_id,
-                    "exported_at": utc_now().isoformat(),
-                    "documents": export_documents,
-                    "total_count": len(export_documents),
-                    "filters": filters,
-                }
+            return {
+                "export_type": "documents",
+                "user_id": user_id,
+                "exported_at": utc_now().isoformat(),
+                "documents": export_documents,
+                "total_count": len(export_documents),
+                "filters": filters,
+            }
 
         except Exception as e:
             logger.error(f"Document export failed: {e}")

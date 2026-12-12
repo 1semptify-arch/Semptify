@@ -267,28 +267,9 @@ async def handle_capture_input(
         logger.info(f"Capture input event from {event.component_id}: {event.input_type}")
 
         input_id = f"input_{utc_now().timestamp()}"
-        if user_id and event.content:
-            try:
-                from app.core.database import get_db_session
-                from app.core.id_gen import make_id
-                from app.models.models import Document as DocumentModel
-
-                async with get_db_session() as _db:
-                    _db.add(
-                        DocumentModel(
-                            id=make_id("note"),
-                            user_id=user_id,
-                            filename=f"note_{utc_now().strftime('%Y%m%d_%H%M%S')}.txt",
-                            original_filename=f"note_{utc_now().strftime('%Y%m%d_%H%M%S')}.txt",
-                            document_type="note",
-                            extracted_text=event.content,
-                            description=event.input_type,
-                            uploaded_at=utc_now(),
-                        )
-                    )
-                    await _db.commit()
-            except Exception as e:
-                logger.warning(f"Optional DB save for capture input failed: {e}")
+        # Zero-possession: there is no server-side document table to mirror
+        # quick-capture text into. Capture persistence belongs in the tenant's
+        # own vault (timeline/journal overlay), not a server write.
 
         return JSONResponse(
             {
@@ -314,28 +295,8 @@ async def handle_capture_voice(
         logger.info(f"Capture voice event from {event.component_id}: {event.duration}s")
 
         recording_id = f"voice_{utc_now().timestamp()}"
-        if user_id and event.transcript:
-            try:
-                from app.core.database import get_db_session
-                from app.core.id_gen import make_id
-                from app.models.models import Document as DocumentModel
-
-                async with get_db_session() as _db:
-                    _db.add(
-                        DocumentModel(
-                            id=make_id("note"),
-                            user_id=user_id,
-                            filename=f"voice_{utc_now().strftime('%Y%m%d_%H%M%S')}.txt",
-                            original_filename=f"voice_{utc_now().strftime('%Y%m%d_%H%M%S')}.txt",
-                            document_type="voice_transcript",
-                            extracted_text=event.transcript,
-                            description=f"Voice recording {event.duration}s",
-                            uploaded_at=utc_now(),
-                        )
-                    )
-                    await _db.commit()
-            except Exception as e:
-                logger.warning(f"Optional DB save for voice recording failed: {e}")
+        # Zero-possession: no server-side document table — transcript persistence
+        # belongs in the tenant's own vault overlays, not a server write.
 
         return JSONResponse(
             {
@@ -633,22 +594,14 @@ async def handle_legal_review(
         docs_summary = []
         if user_id:
             try:
-                from sqlalchemy import select as _select
+                from app.services.vault_upload_service import get_vault_service
 
-                from app.core.database import get_db_session
-                from app.models.models import Document as DocumentModel
-
-                async with get_db_session() as _db:
-                    q = await _db.execute(
-                        _select(DocumentModel)
-                        .where(DocumentModel.user_id == user_id)
-                        .order_by(DocumentModel.uploaded_at.desc())
-                        .limit(5)
-                    )
-                    docs_summary = [
-                        {"id": d.id, "filename": d.original_filename or d.filename, "type": d.document_type}
-                        for d in q.scalars().all()
-                    ]
+                vault_docs = await get_vault_service().get_user_documents(user_id)
+                vault_docs = sorted(vault_docs, key=lambda d: d.uploaded_at or "", reverse=True)[:5]
+                docs_summary = [
+                    {"id": d.vault_id, "filename": d.filename or d.safe_filename, "type": d.document_type}
+                    for d in vault_docs
+                ]
             except Exception as e:
                 logger.warning(f"Optional document query for legal review failed: {e}")
 

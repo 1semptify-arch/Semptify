@@ -11,12 +11,8 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import select
-
-from app.core.database import get_db_session
 from app.core.event_bus import EventType, event_bus
 from app.core.utc import parse_iso, utc_now
-from app.models.models import Document
 
 logger = logging.getLogger(__name__)
 
@@ -157,29 +153,59 @@ class FormDataService:
         return True
 
     async def _load_from_documents(self):
-        """Extract data from user's vault documents"""
-        async with get_db_session() as session:
-            query = select(Document).where(Document.user_id == self.user_id)
-            result = await session.execute(query)
-            documents = result.scalars().all()
+        """Extract data from user's vault documents.
 
-            for doc in documents:
-                doc_data = {
-                    "id": doc.id,
-                    "filename": doc.original_filename or doc.filename,
-                    "type": doc.document_type,
-                    "uploaded": doc.uploaded_at.isoformat() if doc.uploaded_at else "",
-                    "description": doc.description or "",
-                }
-                self.form_data.documents.append(doc_data)
+        Zero-possession: the manifest is the tenant's own vault.db; extracted
+        text comes from the tenant's DOCUMENT_EXTRACTION overlays through the
+        Document Center public surface. Each vault document is adapted into
+        the attribute shape the extract helpers were written against."""
+        from types import SimpleNamespace
 
-                # Extract data based on document type
-                if doc.document_type == "notice":
-                    await self._extract_notice_data(doc)
-                elif doc.document_type == "lease":
-                    await self._extract_lease_data(doc)
-                elif doc.document_type == "legal":
-                    await self._extract_legal_data(doc)
+        from app.services.vault_upload_service import get_vault_service
+
+        try:
+            documents = await get_vault_service().get_user_documents(self.user_id)
+        except Exception as exc:
+            logger.warning("form_data: vault list failed for %s: %s", self.user_id[:8], exc)
+            documents = []
+
+        for vault_doc in documents:
+            extracted_text = ""
+            try:
+                from app.modules.document_center.public import read_summary
+
+                summary = await read_summary(self.user_id, vault_doc.vault_id)
+                if summary and summary.get("read"):
+                    extracted_text = str(summary["read"].get("text") or "")
+            except Exception:
+                pass
+
+            uploaded_dt = parse_iso(vault_doc.uploaded_at) if vault_doc.uploaded_at else None
+            doc = SimpleNamespace(
+                id=vault_doc.vault_id,
+                filename=vault_doc.safe_filename,
+                original_filename=vault_doc.filename or vault_doc.safe_filename,
+                document_type=vault_doc.document_type,
+                uploaded_at=uploaded_dt,
+                description=vault_doc.description or "",
+                extracted_text=extracted_text,
+            )
+            doc_data = {
+                "id": doc.id,
+                "filename": doc.original_filename,
+                "type": doc.document_type,
+                "uploaded": vault_doc.uploaded_at or "",
+                "description": doc.description,
+            }
+            self.form_data.documents.append(doc_data)
+
+            # Extract data based on document type — canonical 12-type vocabulary.
+            if doc.document_type in ("eviction_notice", "notice_to_vacate"):
+                await self._extract_notice_data(doc)
+            elif doc.document_type == "lease":
+                await self._extract_lease_data(doc)
+            elif doc.document_type == "court_summons":
+                await self._extract_legal_data(doc)
 
     async def _load_from_timeline(self):
         """Load timeline events from the tenant's vault."""
@@ -247,7 +273,7 @@ class FormDataService:
         # Determine case stage
         self._determine_case_stage()
 
-    async def _extract_notice_data(self, doc: Document):
+    async def _extract_notice_data(self, doc):
         """Extract data from notice documents"""
         self.form_data.extracted_dates.append(
             {
@@ -266,7 +292,7 @@ class FormDataService:
         elif "pay" in filename and "quit" in filename:
             self.form_data.case.notice_type = "pay-or-quit"
 
-    async def _extract_lease_data(self, doc: Document):
+    async def _extract_lease_data(self, doc):
         """Extract data from lease documents"""
         (doc.original_filename or doc.filename or "").lower()
         text = (doc.extracted_text or "").lower()
@@ -367,7 +393,7 @@ class FormDataService:
             if addr_m:
                 self.form_data.case.property_address = addr_m.group(1).strip().title()
 
-    async def _extract_legal_data(self, doc: Document):
+    async def _extract_legal_data(self, doc):
         """Extract data from legal documents (complaints, summons, etc.)"""
         filename = (doc.original_filename or doc.filename).lower()
 
