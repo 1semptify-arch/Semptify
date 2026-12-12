@@ -1,5 +1,20 @@
 ## Session — 2026-12-12 — Unified overlay failure responses sanitized (crew-backend, task task-62e360f4)
 
+### Guardrail Engine Run — 2026-12-12T08:12:45+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
 **Changed:** commit `ed5487ad` changed the client-visible failure contract for unified-overlay creation and document-view composition. `CreateOverlayResponse` and `DocumentViewResponse` now return fixed safe failure messages — `Overlay could not be created.` and `Document view could not be composed.` — plus an optional random non-sensitive `error_reference`. Raw provider exception text remains server-side only in operator logs, correlated by that reference. The overlay `FunctionGroupContract` descriptions and outputs now include `error_reference?` and explicitly document the safe-failure behavior. This entry is the missing ship-log record for that commit, added in the reopened ledger-completion pass; the follow-up pass did not change implementation code.
 
 **Lock impact:** clients consuming unified-overlay create/compose failure responses must not parse `.message` for provider detail, filenames, cloud paths, tokens, hosts, or retry semantics. They can rely only on the stable safe message envelope and may surface `error_reference` as an operator-correlation artifact. Success responses, overlay persistence semantics, and the raw-document immutability model are unchanged. Queued overlay follow-ups `task-830cde66` (compose-view `view_spec` contract mismatch) and `task-a0c7851c` (external OverlayClient imports) are not invalidated, but must be rebased/interpreted against the updated response contract when worked.
