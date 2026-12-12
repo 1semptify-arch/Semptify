@@ -1,3 +1,15 @@
+## Session — 2026-12-12 — Admin token throttle warning no longer persists client IP (crew-backend, task task-82233471)
+
+**Changed:** `_stealth_admin` still keys its five-per-minute throttle by the transient in-memory client IP, but the persistent warning log is now `Admin token rate limit exceeded` with no client identifier. `tests/test_admin_console_audit_privacy.py` now proves six same-IP attempts produce exactly five token validations, one throttle warning, and no synthetic client IP in captured log output.
+
+**Lock impact:** log-message-only privacy change. No route, schema, contract, port, env var, function signature, throttle window, throttle key, or stealth 404 behavior changed. Operators can no longer correlate this warning by client IP by design.
+
+**Verified:** `py_compile` passed on the touched Python files; targeted Ruff passed (only the pre-existing TCH remap warnings); focused pytest `tests/test_admin_console_audit_privacy.py tests/module_health/test_admin_console.py -q --no-cov` passed 4/4 in 9.82s; `CI=true python tools/guardrail_engine.py` passed all 11 checks in 85.46s. Runtime verification used a clearly labeled test-auth uvicorn harness on registered ad-hoc port 8025 that included the real `admin_console` router with `lifespan="off"` and a synthetic process-local `MASTER_KEY`: IronBee HTTP calls to `/admin-console/health` returned 200 for attempts 1-5 and 404 on attempt 6 (trace ids `5c41bc5903425cf8dae7e62230d54472`, `49c62ebc7390acd119a8552fc55d0011`, `27051bf243e665c9323e23e9e102afad`, `30bcd4d8ebd181d55f64381159352bc7`, `f710f3b7e05bf66216cb8111fa0ea869`, `175bd850ac7fd8560f65555050c30b11`). The captured server log contained exactly one `Admin token rate limit exceeded` line and no IP address on that line; port 8025 was free afterward. The guardrail rewrote `docs/registry/module_contracts_index.json` under this pre-task-afc584ee base, so the generated registry blob was restored byte-equal to `HEAD` before commit.
+
+**Pending:** none for the scoped behavior. Other IP-adjacent logging surfaces remain separate intake/task scope.
+
+---
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.

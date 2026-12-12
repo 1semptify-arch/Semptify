@@ -1,12 +1,18 @@
 """Privacy regression coverage for admin-console database audit rows."""
 
+import logging
 from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
 
 from app.core.user_context import StorageProvider, UserContext, UserRole
 from app.models.models import AdminAuditLog
-from app.modules.admin_console.router import _log_admin_action, get_audit_log
+from app.modules.admin_console.router import _log_admin_action, _stealth_admin, get_audit_log
 
 SYNTHETIC_IP = "203.0.113.99"
+SYNTHETIC_RATE_LIMIT_IP = "198.51.100.77"
 SYNTHETIC_USER_AGENT = "SyntheticAdminAuditProbe/1.0"
 
 
@@ -127,3 +133,51 @@ async def test_audit_api_response_preserves_audit_metadata_without_client_identi
     assert "user_agent" not in row
     assert SYNTHETIC_IP not in str(response)
     assert SYNTHETIC_USER_AGENT not in str(response)
+
+
+def _admin_token_request() -> Request:
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/admin-console/health",
+        "headers": [(b"x-admin-token", b"synthetically-invalid-admin-token")],
+        "client": (SYNTHETIC_RATE_LIMIT_IP, 12345),
+        "query_string": b"",
+        "server": ("testserver", 80),
+        "scheme": "http",
+    }
+    return Request(scope)
+
+
+async def test_stealth_admin_rate_limit_warning_omits_client_ip_and_throttle_still_works(monkeypatch, caplog):
+    class InvalidAdminTokenStore:
+        def __init__(self):
+            self.calls = 0
+
+        def validate_admin_token(self, _token):
+            self.calls += 1
+            return None
+
+    async def no_current_user(_request):
+        raise HTTPException(status_code=401, detail="synthetic unauthenticated request")
+
+    store = InvalidAdminTokenStore()
+    monkeypatch.setattr("app.core.security.get_admin_token_store", lambda: store)
+    monkeypatch.setattr("app.core.security.get_current_user", no_current_user)
+    _stealth_admin._rate_limit_cache = {}
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="app.modules.admin_console.router"):
+            for _attempt in range(6):
+                with pytest.raises(HTTPException) as exc_info:
+                    await _stealth_admin(_admin_token_request())
+                assert exc_info.value.status_code == 404
+    finally:
+        _stealth_admin._rate_limit_cache = {}
+
+    assert store.calls == 5
+    rate_limit_messages = [
+        record.getMessage() for record in caplog.records if "Admin token rate limit exceeded" in record.getMessage()
+    ]
+    assert len(rate_limit_messages) == 1
+    assert SYNTHETIC_RATE_LIMIT_IP not in caplog.text
