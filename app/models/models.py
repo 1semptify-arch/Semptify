@@ -33,7 +33,6 @@ document — it belongs in their vault, not here.
 import enum
 import logging
 from datetime import datetime, timezone
-from typing import Optional
 
 from app.core.utc import utc_now
 
@@ -1135,110 +1134,17 @@ class DocumentAnnotation(Base):
 
 
 # =============================================================================
-# ALL-IN-ONE UNIFIED EVIDENCE VAULT (Semptify 5.0)
+# TRANSITIONAL CASE GROUPING
 # =============================================================================
-# Following the ALL-IN-ONE specification for unified evidence vault architecture
-# with three-timestamp model and comprehensive metadata preservation.
+# The server-side unified evidence-item tables were retired in the
+# zero-possession teardown. Incident rows remain only for legacy overlay
+# migration compatibility and are tracked separately for final retirement.
 # =============================================================================
-
-
-class VaultItem(Base):
-    """
-    Unified evidence vault item following ALL-IN-ONE specification.
-
-    Three-Timestamp Model (NON-NEGOTIABLE):
-    - event_time: Factual time of event occurrence
-    - record_time: When evidence was created/recorded
-    - semptify_entry_time: When added to Semptify system
-
-    Data Contract Rules:
-    - Never discard metadata
-    - Never flatten metadata
-    - Never overwrite timestamps
-    - Preserve nested JSON
-    - If unknown → set null
-    """
-
-    __tablename__ = "vault_items"
-
-    # Primary key
-    item_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.id"), index=True)
-
-    # ==========================================================================
-    # THREE TIMESTAMPS (NON-NEGOTIABLE)
-    # ==========================================================================
-    event_time: Mapped[datetime] = mapped_column(
-        DateTimeTZ, nullable=False, index=True, comment="Factual time of event occurrence"
-    )
-    record_time: Mapped[datetime] = mapped_column(
-        DateTimeTZ, nullable=False, index=True, comment="When evidence was created/recorded"
-    )
-    semptify_entry_time: Mapped[datetime] = mapped_column(
-        DateTimeTZ, nullable=False, default=utc_now, index=True, comment="When added to Semptify system"
-    )
-
-    # ==========================================================================
-    # CLASSIFICATION & ORGANIZATION
-    # ==========================================================================
-    item_type: Mapped[str] = mapped_column(
-        String(50), nullable=False, index=True, comment="Document type: lease, notice, photo, email, audio, etc."
-    )
-    folder: Mapped[str | None] = mapped_column(String(255), nullable=True, comment="Virtual folder path within vault")
-    tags: Mapped[list[str] | None] = mapped_column(
-        JSONB,  # Will use JSONB type from PostgreSQL
-        nullable=True,
-        comment="Array of searchable tags",
-    )
-
-    # ==========================================================================
-    # RELATIONSHIPS & CONTEXT
-    # ==========================================================================
-    related_incident_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("incidents.incident_id"), nullable=True, index=True
-    )
-    source: Mapped[str | None] = mapped_column(
-        String(100), nullable=True, comment="Source of evidence: upload, email, portal, extraction, etc."
-    )
-    severity: Mapped[str | None] = mapped_column(String(20), nullable=True, comment="critical, high, normal, low")
-    status: Mapped[str | None] = mapped_column(
-        String(20), nullable=True, comment="pending, verified, disputed, archived"
-    )
-
-    # ==========================================================================
-    # RICH METADATA (JSONB - Deep Searchable)
-    # ==========================================================================
-    location_data: Mapped[dict | None] = mapped_column(
-        JSONB, nullable=True, comment="GPS, address, coordinates, location context"
-    )
-    item_metadata: Mapped[dict] = mapped_column(
-        JSONB, nullable=False, default=dict, comment="Complete preserved metadata (EXIF, headers, extracted fields)"
-    )
-
-    # ==========================================================================
-    # CONTENT REFERENCES
-    # ==========================================================================
-    file_path: Mapped[str | None] = mapped_column(
-        String(500), nullable=True, comment="Path to stored file in cloud storage"
-    )
-    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    summary: Mapped[str | None] = mapped_column(Text, nullable=True, comment="AI-generated or user-provided summary")
-
-    # ==========================================================================
-    # RELATIONSHIPS
-    # ==========================================================================
-    user: Mapped["User"] = relationship(back_populates="vault_items")
-    incident: Mapped[Optional["Incident"]] = relationship(back_populates="vault_items")
-    audit_logs: Mapped[list["VaultAuditLog"]] = relationship(back_populates="vault_item", cascade="all, delete-orphan")
-
-    # Timestamps
-    created_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
-    updated_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now, onupdate=utc_now)
 
 
 class Incident(Base):
     """
-    Incident/Case grouping for organizing related vault items.
+    Incident/Case grouping for organizing related case activity.
 
     Incidents group related evidence, timeline events, and activities
     into coherent case narratives.
@@ -1284,43 +1190,10 @@ class Incident(Base):
 
     # Relationships
     user: Mapped["User"] = relationship(back_populates="incidents")
-    vault_items: Mapped[list["VaultItem"]] = relationship(back_populates="incident")
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now, onupdate=utc_now)
-
-
-class VaultAuditLog(Base):
-    """
-    Comprehensive audit trail for all vault item operations.
-
-    Records before/after states for complete change tracking.
-    """
-
-    __tablename__ = "vault_audit_logs"
-
-    log_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    item_id: Mapped[int] = mapped_column(Integer, ForeignKey("vault_items.item_id"), nullable=False, index=True)
-    user_id: Mapped[str | None] = mapped_column(String(24), nullable=True, index=True)
-
-    # Action details
-    action: Mapped[str] = mapped_column(
-        String(50), nullable=False, comment="create, update, delete, view, export, verify"
-    )
-    action_context: Mapped[str | None] = mapped_column(
-        String(100), nullable=True, comment="API endpoint, background job, etc."
-    )
-
-    # Change tracking (JSONB for flexibility)
-    before_state: Mapped[dict | None] = mapped_column(JSONB, nullable=True, comment="Complete state before change")
-    after_state: Mapped[dict | None] = mapped_column(JSONB, nullable=True, comment="Complete state after change")
-
-    # Timestamp
-    timestamp: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now, index=True)
-
-    # Relationship
-    vault_item: Mapped["VaultItem"] = relationship(back_populates="audit_logs")
 
 
 class DocumentAccessLog(Base):
@@ -1329,8 +1202,8 @@ class DocumentAccessLog(Base):
 
     Records every time a non-owner (advocate, legal sub-role, admin) lists,
     views, annotates, reviews, or deletes an overlay on a tenant's document.
-    Covers the `documents` table (string ids) which `VaultAuditLog` cannot
-    reference — VaultAuditLog is keyed to `vault_items.item_id`.
+    Covers document access records that predate the overlay-era audit design
+    and could not be represented in the retired per-item vault audit table.
 
     Rows are append-only: no API exposes update or delete.
     """
@@ -1439,7 +1312,6 @@ class InviteCode(Base):
 
 
 # Update User model to include new relationships
-User.vault_items = relationship("VaultItem", back_populates="user", cascade="all, delete-orphan")
 User.incidents = relationship("Incident", back_populates="user", cascade="all, delete-orphan")
 
 
