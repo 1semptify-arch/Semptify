@@ -1,3 +1,13 @@
+## Session — 2026-12-12 — derive tool refreshes module contract descriptions (crew-backend, task task-23ebc30b)
+
+**Changed:** `tools/derive_module_contracts.py` normal derive mode now refreshes only `process_description` in existing `module_contract.json` files from the registered `FunctionGroupContract` descriptions; missing contracts still derive as before, onboarding remains excluded, and hand-maintained non-description fields are preserved. Added focused regression coverage in `tests/test_derive_module_contracts.py`.
+
+**Lock impact:** none — internal derivation tooling; no runtime route, schema, env var, port, file-format, or callable signature changed. Operators should expect `--write` to update stale derived descriptions instead of skipping every existing contract file.
+
+**Verified:** `py_compile` clean; targeted Ruff clean; `pytest tests/test_derive_module_contracts.py -q --no-cov` 3/3 through canonical conftest; `pytest tests/test_module_contracts.py -q --no-cov --noconftest` 26/26; real dry-run over the live registry reported 18 stale descriptions plus the same 3 missing contracts and preserved the onboarding exclusion; scratch real-registry write mode refreshed vault's description while preserving every non-description field; non-mutating module-contract/index check passed 132 entries; full `CI=true` guardrail engine passed all 10 checks.
+
+**Pending:** the 18 currently stale committed `module_contract.json` descriptions were intentionally not mass-rewritten in this mechanism task. Related out-of-scope drift/defects are intake-logged separately: non-description derivation drift (`intake-ead35526`), the `--sync-flow` onboarding gap (`intake-1e3e0335`), the canonical vault path typo (`intake-39a044bb`), and the self-invalidating module-contract index guardrail (`intake-9893aaf6`).
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
