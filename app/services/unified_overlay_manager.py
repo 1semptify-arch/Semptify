@@ -41,6 +41,7 @@ import hashlib
 import json
 import logging
 
+from app.core.log_redaction import safe_exception_log_details
 from app.core.overlay_types import OverlayType, get_overlay_category
 from app.core.utc import utc_now
 from app.core.vault_paths import (
@@ -175,7 +176,7 @@ class UnifiedOverlayManager:
             )
 
         except Exception as e:
-            logger.error(f"Failed to create overlay: {e}", exc_info=True)
+            logger.error("Failed to create overlay: %s", safe_exception_log_details(e))
             return CreateOverlayResponse(
                 success=False,
                 message=f"Error creating overlay: {str(e)}",
@@ -210,7 +211,7 @@ class UnifiedOverlayManager:
                 try:
                     overlay = UnifiedOverlay(**overlay_data)
                 except Exception as entry_err:
-                    logger.warning("Skipping malformed registry entry: %s", entry_err)
+                    logger.warning("Skipping malformed registry entry: %s", safe_exception_log_details(entry_err))
                     continue
 
                 # Apply filters
@@ -244,7 +245,7 @@ class UnifiedOverlayManager:
             )
 
         except Exception as e:
-            logger.error(f"Failed to get overlays: {e}", exc_info=True)
+            logger.error("Failed to get overlays: %s", safe_exception_log_details(e))
             return GetOverlaysResponse(
                 success=False,
                 overlays=[],
@@ -264,7 +265,7 @@ class UnifiedOverlayManager:
             return UnifiedOverlay(**data)
 
         except Exception as e:
-            logger.warning(f"Failed to load overlay {overlay_id}: {e}")
+            logger.warning("Failed to load overlay %s: %s", overlay_id, safe_exception_log_details(e))
             return None
 
     async def update_overlay(
@@ -310,7 +311,7 @@ class UnifiedOverlayManager:
             return True
 
         except Exception as e:
-            logger.error(f"Failed to update overlay {overlay_id}: {e}", exc_info=True)
+            logger.error("Failed to update overlay %s: %s", overlay_id, safe_exception_log_details(e))
             return False
 
     async def delete_overlay(self, overlay_id: str) -> bool:
@@ -337,7 +338,7 @@ class UnifiedOverlayManager:
             return True
 
         except Exception as e:
-            logger.error(f"Failed to delete overlay {overlay_id}: {e}", exc_info=True)
+            logger.error("Failed to delete overlay %s: %s", overlay_id, safe_exception_log_details(e))
             return False
 
     # ==========================================================================
@@ -385,7 +386,7 @@ class UnifiedOverlayManager:
             )
 
         except Exception as e:
-            logger.error(f"Failed to compose document view: {e}", exc_info=True)
+            logger.error("Failed to compose document view: %s", safe_exception_log_details(e))
             return DocumentViewResponse(
                 success=False,
                 document_id=document_id,
@@ -403,7 +404,7 @@ class UnifiedOverlayManager:
             await self.storage.create_folder(VAULT_OVERLAYS)
             await self.storage.create_folder(VAULT_OVERLAY_DOCUMENTS)
         except Exception as e:
-            logger.debug(f"Folder creation skipped (may already exist): {e}")
+            logger.debug("Folder creation skipped (may already exist): %s", safe_exception_log_details(e))
 
     async def _load_registry(self) -> dict:
         """Load overlay registry from cloud storage.
@@ -429,10 +430,13 @@ class UnifiedOverlayManager:
                 try:
                     await self._migrate_registry(registry, dropped)
                 except Exception as e:
-                    logger.warning("Registry migration failed (will retry on next load): %s", e)
+                    logger.warning(
+                        "Registry migration failed (will retry on next load): %s",
+                        safe_exception_log_details(e),
+                    )
             return registry
         except Exception as e:
-            logger.debug(f"Registry load failed (creating new): {e}")
+            logger.debug("Registry load failed (creating new): %s", safe_exception_log_details(e))
             return {}
 
     def _normalize_registry(self, data: dict) -> tuple[dict, dict]:
@@ -528,7 +532,7 @@ class UnifiedOverlayManager:
                     mime_type="application/json",
                 )
             except Exception as e:
-                logger.warning("Registry migration: quarantine write failed: %s", e)
+                logger.warning("Registry migration: quarantine write failed: %s", safe_exception_log_details(e))
         await self._save_registry(registry)
         logger.info(
             "Migrated overlay registry to flat schema: %d entries kept, %d quarantined",

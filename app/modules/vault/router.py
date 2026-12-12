@@ -36,15 +36,16 @@ from typing import Any
 import fitz  # PyMuPDF — renders vault PDF pages for the in-app viewer
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse, Response
-from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import Settings, get_settings
 from app.core.context_envelope import EncounterContext
 from app.core.database import get_db
 from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.request_utils import raise_for_storage_error
 from app.core.security import (
     StorageUser,
@@ -459,7 +460,11 @@ async def copy_from_sync_to_vault(
             mime_type="application/json",
         )
     except Exception as e:
-        logger.warning(f"Certificate upload failed for {document_id}: {e}")
+        logger.warning(
+            "Certificate upload failed for %s: %s",
+            document_id,
+            safe_exception_log_details(e),
+        )
 
     # Create overlay for safe processing (original never touched)
     overlay_id = None
@@ -500,11 +505,19 @@ async def copy_from_sync_to_vault(
             )
             certificate["timeline_events_extracted"] = len(timeline_events)
         except Exception as e:
-            logger.warning(f"Timeline extraction failed for {document_id} (copy-from-sync): {e}")
+            logger.warning(
+                "Timeline extraction failed for %s (copy-from-sync): %s",
+                document_id,
+                safe_exception_log_details(e),
+            )
             certificate["timeline_events_extracted"] = 0
 
     except Exception as e:
-        logger.warning(f"Overlay creation failed for {document_id} (copy-from-sync): {e}")
+        logger.warning(
+            "Overlay creation failed for %s (copy-from-sync): %s",
+            document_id,
+            safe_exception_log_details(e),
+        )
 
     function_token = issue_function_access_token(
         user.user_id,

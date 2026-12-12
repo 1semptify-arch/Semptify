@@ -1,13 +1,20 @@
-"""Structural redaction for bearer credentials embedded in request paths.
+"""Privacy-preserving logging helpers.
 
 Legal Share reviewer links intentionally carry their bearer token in the
 ``/r/{token}`` path segment.  Those links must keep working, but the token is
 the entire reviewer credential and must never be persisted in request logs.
+
+This module also provides class-only exception formatting for storage and
+provider failure paths.  Exception messages and tracebacks can contain tenant
+filenames, cloud paths, bearer tokens, or host details; logs may carry exception
+classes and correlation IDs, never raw exception text.
 """
 
 import logging
 import re
 from typing import Any
+
+from app.core.id_gen import make_id
 
 REDACTED_PATH_SEGMENT = "[redacted]"
 
@@ -15,6 +22,27 @@ _REVIEWER_PATH_RE = re.compile(
     r"(?P<prefix>(?:/api/legal-share)?/r/)"
     r"(?P<token>[^\s/?#\"'\]\[()}<>,;]+)"
 )
+
+
+def safe_exception_log_details(exc: Exception, *, error_id: str | None = None) -> str:
+    """Return class-only exception details safe to persist in application logs.
+
+    The returned string deliberately omits ``str(exc)``, exception arguments,
+    filenames, provider paths, URLs, host details, and tracebacks.  ``error_id``
+    correlates the failure across log lines without exposing user-visible or
+    provider-controlled data.
+    """
+    correlation_id = error_id or make_id("err")
+    cause = exc.__cause__ or exc.__context__
+    cause_type = type(cause).__name__ if cause else None
+    raw_status = getattr(exc, "status_code", None)
+    http_status = raw_status if isinstance(raw_status, int) else None
+    return (
+        f"error_id={correlation_id} "
+        f"exception_type={type(exc).__name__} "
+        f"cause_type={cause_type} "
+        f"http_status={http_status}"
+    )
 
 
 def redact_legal_share_tokens(value: str) -> str:

@@ -18400,3 +18400,29 @@ sessions); embedded images are dropped from edited exports (noted to user).
   registry/route scope. The restored hidden role-portal state also predates
   the 2026-11-19 professional-roles revival; logged as `intake-f2fbf5d9` for
   an explicit visibility decision.
+
+## 2026-12-12 - Vault storage exception log sanitization (task-fc4144a7, crew-backend)
+
+- **Privacy fix:** canonical vault upload certification failures, vault upload
+  service storage/DB exception paths, copy-from-sync certificate/timeline/
+  overlay warnings, and UnifiedOverlayManager exception logs no longer persist
+  raw exception text, provider paths, filenames, tokens, host details, or
+  tracebacks. Logs now carry `error_id` correlation IDs plus safe exception
+  class metadata (`exception_type`, `cause_type`, numeric `http_status` only).
+- **Shared surface:** `app/core/log_redaction.py` adds
+  `safe_exception_log_details(exc, error_id=None)` for class-only exception
+  log formatting. No existing function signatures, routes, response models, or
+  endpoint behavior changed; `CreateOverlayResponse` / `DocumentViewResponse`
+  error-message behavior is intentionally unchanged in this logging-only slice.
+- **Lock impact:** additive helper only — existing Legal Share token redaction
+  callers are unaffected. Future vault/storage exception logging should use the
+  helper rather than interpolating exception objects; in-flight tasks touching
+  vault upload, copy-from-sync, or overlay manager logging must rebase rather
+  than reintroduce `exc_info=True`, `traceback.format_exc()`, or raw `{e}` logs.
+- **Regression coverage:** `tests/test_vault_exception_log_sanitization.py`
+  exercises real service/overlay/copy-from-sync paths with sensitive bait
+  strings and statically scans the scoped logging sources. Runtime log evidence
+  was captured in `logs/task-fc4144a7-runtime.log` during verification.
+- **Out of scope noticed:** vault export raw logging logged as
+  `intake-9ca5051f`; raw exception text in overlay service response messages
+  logged as `intake-fb75fb97`.
