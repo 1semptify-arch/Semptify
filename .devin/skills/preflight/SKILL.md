@@ -45,6 +45,22 @@ python C:\master-repo\tools\orchestrator_intake.py log `
 
 The orchestrator triages intake into real tasks or dismisses with a reason.
 
+### Step 0b: Task premise check — does this task assume a Semptify that doesn't exist?
+
+Step 0 says what Semptify is not. This step applies it to the task itself, BEFORE reading code or claiming work: check whether the task's premise belongs to a business-model product Semptify is not.
+
+STOP AND REPORT — mark `blocked_on_decision` or ask Brad — instead of executing when the task or its spec assumes any of:
+
+- user accounts: registration, sign-up/sign-in flows, passwords, profiles, subscriptions, tiers, trials, pricing
+- privacy/compliance machinery as a product feature: consent records, retention schedules, data-portability exports, erasure cascades — unless Brad explicitly asked for that feature
+- content-encryption infrastructure for user files (vault keys, sealing/unwrap keys, "zero-custody" or split-key schemes) — Semptify never encrypts user files; that is the user's job in their own storage (see `.devin/rules/01-product-positioning.md`)
+- analytics, tracking, engagement metrics, advertising or listing-revenue systems
+- a persistent identified "user" — Semptify users are anonymous storage connections, not accounts; server-side `users` rows are technical artifacts, not product accounts
+
+This is a premise check, not a keyword ban — "user" and "account" can appear in a legitimate task. The question is whether the task serves a person in crisis or an org function Semptify doesn't have. A wrong-fit spec costs more than a delayed task; when in doubt, stop and ask.
+
+(Added 2026-12-12 after the GDPR scaffold incident — see revision log.)
+
 ### Step 1: Prove you know Semptify — NO LAZY WORK
 
 **Before you touch a single file, you must demonstrate working knowledge of this system.** If you cannot answer these from the docs, you are not ready to write code. Go back and read until you can.
@@ -199,3 +215,11 @@ What now blocks it:
 - Step 1b makes "cannot confirm canonicity or freshness" an explicit STOP AND REPORT trigger, not a judgment call.
 - Step 5's plan statement now requires the agent to name what it verified against live code and what it took on a doc's word, so a partial check is visible instead of implicit.
 - Step 1c applies the same standard to legal content: `review_status` must be `VETTED` before treating an entry as a real answer, state-law stub entries (38 of 50 states, per the last audit) are explicitly called out as placeholders, and unconfirmed entries must fall back to the generic disclaimer instead of being served as answers.
+
+**2026-12-12 — added Step 0b (task premise check).**
+
+Problem: preflight gated what agents BUILD (no business terminology, no account features) but never checked whether the TASK ITSELF assumed a product Semptify isn't. A dead GDPR scaffold (`app/core/data_deletion.py`, `app/core/gdpr_compliance.py` — written April 2026, never routed, never reachable) survived repeated audits because every agent treated "account deletion" as a real feature premise. Result: a full account-erasure cascade spec (33-table delete ordering, D1–D8 privacy decisions) plus a Brad sign-off card — all premised on accounts that don't exist. Brad rejected the premise 2026-12-12.
+
+What now blocks it: Step 0b requires checking the task premise against the product model before claiming work, with an explicit wrong-fit list and a stop-and-report instruction. `orchestrator_preflight` Step 0 carries the same screen for dispatchers so wrong-fit tasks get caught before a spec gets written, not after.
+
+Same-day addition: Brad rejected the four-key vault-encryption premise outright ("we do not encrypt anything — it's up to the user to encrypt their files; it gives another entity besides the user control"). Recorded as a CARDINAL RULE in `.devin/rules/01-product-positioning.md` and added to the Step 0b wrong-fit list — content-encryption infrastructure is now an explicit stop-and-report premise.

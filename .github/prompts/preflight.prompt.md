@@ -47,6 +47,22 @@ python C:\master-repo\tools\orchestrator_intake.py log `
 
 The orchestrator triages intake into real tasks or dismisses with a reason.
 
+### Step 0b: Task premise check — does this task assume a Semptify that doesn't exist?
+
+Step 0 says what Semptify is not. This step applies it to the task itself, BEFORE reading code or claiming work: check whether the task's premise belongs to a business-model product Semptify is not.
+
+STOP AND REPORT — mark `blocked_on_decision` or ask Brad — instead of executing when the task or its spec assumes any of:
+
+- user accounts: registration, sign-up/sign-in flows, passwords, profiles, subscriptions, tiers, trials, pricing
+- privacy/compliance machinery as a product feature: consent records, retention schedules, data-portability exports, erasure cascades — unless Brad explicitly asked for that feature
+- content-encryption infrastructure for user files (vault keys, sealing/unwrap keys, "zero-custody" or split-key schemes) — Semptify never encrypts user files; that is the user's job in their own storage (see `.devin/rules/01-product-positioning.md`)
+- analytics, tracking, engagement metrics, advertising or listing-revenue systems
+- a persistent identified "user" — Semptify users are anonymous storage connections, not accounts; server-side `users` rows are technical artifacts, not product accounts
+
+This is a premise check, not a keyword ban — "user" and "account" can appear in a legitimate task. The question is whether the task serves a person in crisis or an org function Semptify doesn't have. A wrong-fit spec costs more than a delayed task; when in doubt, stop and ask.
+
+(Added 2026-12-12 after the GDPR scaffold incident — see `.devin/skills/preflight/SKILL.md` revision log.)
+
 ### Step 1: Prove you know Semptify — NO LAZY WORK
 
 **Before you touch a single file, you must demonstrate working knowledge of this system.** If you cannot answer these from the docs, you are not ready to write code. Go back and read until you can.
