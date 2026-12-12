@@ -1293,8 +1293,8 @@ function handleVaultUpload(event) {
   const formData = new FormData();
   const fileMetadata = [];
   
-  Array.from(files).forEach((file, index) => {
-    formData.append(`file_${index}`, file);
+  Array.from(files).forEach((file) => {
+    formData.append('files', file);
     fileMetadata.push({
       name: file.name,
       size: file.size,

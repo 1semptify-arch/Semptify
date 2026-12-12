@@ -1,3 +1,13 @@
+## Session — 2026-12-12 — vault sidebar multipart upload contract repaired (crew-backend, task task-a4c0bff5)
+
+**Changed:** `design-system/components/function-groups/vault/vault-sidebar-clean.html` now appends each selected file as a repeated `files` multipart part, matching the existing `POST /api/vault/sidebar/upload` `list[UploadFile] = File(...)` contract. Added `tests/test_vault_sidebar_upload_contract.py` with component-source, positive repeated-field, and negative indexed-field coverage.
+
+**Lock impact:** none — the endpoint schema and registered route contract did not change; the canonical client now satisfies the existing lock. Do not copy the old `file_<index>` shape into new callers. Adjacent defects stay open in intake: capture upload-zone multipart mismatch `intake-2c5179cb`, sidebar validation failures displayed as success `intake-0b8db9d9`, malformed sidebar SVG path `intake-3ea94835`, older sidebar prototype contract mismatches `intake-b5389c0d`.
+
+**Verified:** `py_compile` clean for main/navigation/vault/onboarding/documents/upload-service/test files; targeted Ruff clean; pytest `tests/test_vault_sidebar_upload_contract.py` 3/3 plus `tests/test_vault_upload_overlay.py` + `tests/module_health/test_vault.py` 5/5; guardrail engine 10/10 in 21.58s. Isolated uvicorn on registered port 8025 with SQLite/local storage: repeated-files protocol posts reached `/api/vault/sidebar/upload` rather than 422; `.txt` returned a certified document id and `.exe` returned a per-file validation error. IronBee browser seeded auth, injected the exact component script, invoked `handleVaultUpload` with browser-created files, and captured the same success/failure responses; the uploaded physical file appeared under the isolated local vault root. Browser console showed only the pre-existing malformed-SVG errors intake-logged above. The verification server was stopped and port 8025 confirmed free.
+
+**Pending:** no live template currently includes `vault-sidebar-clean.html`, so browser verification injected the exact component script into a same-origin page rather than navigating to a natural host page. The endpoint still reports `success: true` for all-files-failed validation responses; that response-semantics/UI issue is `intake-0b8db9d9`, not fixed here.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
