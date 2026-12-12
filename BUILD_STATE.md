@@ -4131,6 +4131,29 @@ Migrate app/templates/pages/document_delivery_send.html and app/templates/pages/
   - Same SSOT token migration.
   - Document list items use var(--zone-surface-1) for row separation without card borders.
   - Status badges use var(--text-inverse) on semantic color fills.
+## Session — 2026-09-11 — 5.0 stabilization sweep (claude)
+
+### Goal
+Run the full 5.0 stabilization verification suite after the local_dev embedding-model
+and token-refresh fixes.
+
+### Verification
+- `tools/guardrail_engine.py`: 7/7 PASS
+- `pytest tests/module_health -q --no-cov`: 246 passed in 625.97s
+- Route smoke (HTTP status):
+  - `/`: 200
+  - `/law-library`: 200
+  - `/about`, `/contact`, `/terms`, `/privacy`: 200
+  - `/healthz`: 200
+  - `/api/law-library/case-law/fritz_v_warthen`: 200
+  - `/gui/home`, `/gui/record/journal/create`, `/gui/know/law-library/get-case`, `/gui/act/eviction-defense/calculate-deadlines`: 200 (auth dev user)
+  - `/tenant/home`, `/tenant/timeline`: 200 (auth dev user)
+  - `/dc`: 200 (auth dev user)
+  - `/admin`: 401 (expected, requires auth)
+
+### Notes
+- No guardrail failures, no module-health failures, no broken public or tenant routes.
+- Guide pages render quickly after the `local_dev` embedding-model profile fix.
 
 ---
 
