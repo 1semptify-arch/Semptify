@@ -4,8 +4,9 @@ Part 1 of SEMPTIFY_BUILD_CONTRACT.md requires every new module to ship a
 module_contract.json. This check:
   1. Discovers app/modules/<name>/module_contract.json files.
   2. Validates each against app.core.module_contract.ModuleContract.
-  3. Re-computes docs/registry/module_contracts_index.json and fails if it
-     does not match the generated output (i.e. the index is stale).
+  3. Re-computes the registry index in memory — without writing it — and
+     fails if the committed docs/registry/module_contracts_index.json does
+     not match the generated output (i.e. the index is stale).
 
 The check is forward-only: modules without a module_contract.json are logged
 as missing but do not fail the build, matching the contract's retroactivity rule.
@@ -60,10 +61,9 @@ def run(repo_root: Path) -> CheckResult:
         )
 
     registry = ModuleContractRegistry()
-    registry.load()
 
     index_path = repo_root / "docs" / "registry" / "module_contracts_index.json"
-    expected = registry.generate_index(output_path=index_path)
+    expected = registry.build_index()
 
     up_to_date, message = _index_up_to_date(expected, index_path)
     if not up_to_date:
