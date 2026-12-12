@@ -272,7 +272,7 @@ def test_broadcast_endpoint_rejects_tenant_and_allows_admin(monkeypatch):
     tenant_response = tenant_client.post("/ws/broadcast", json={"type": "broadcast", "data": {"text": " injected "}})
     assert tenant_response.status_code == 403
     assert not fake_manager.messages
-    token_manager.tokens.pop(tenant_id, None)
+    token_manager.remove_token(tenant_id)
 
     admin_id = "GAadmin123"
     admin_client = _client_for(admin_id)
@@ -280,4 +280,4 @@ def test_broadcast_endpoint_rejects_tenant_and_allows_admin(monkeypatch):
     assert admin_response.status_code == 200
     assert admin_response.json()["success"] is True
     assert len(fake_manager.messages) == 1
-    token_manager.tokens.pop(admin_id, None)
+    token_manager.remove_token(admin_id)
