@@ -41,7 +41,7 @@ from app.core.auto_refresh import ensure_valid_token
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.event_bus import EventType as BusEventType, event_bus
-from app.core.job_processor import JobPriority, submit_deep_ocr_job
+from app.core.job_processor import JobPriority, sanitize_deep_ocr_payload, submit_deep_ocr_job
 from app.core.product_manifest import is_mvp_deploy
 from app.core.security import StorageUser, get_user_id, yellow_access
 from app.core.user_id import get_provider_from_user_id
@@ -664,15 +664,7 @@ async def upload_and_process(
             pipeline_index = DocumentPipelineIndex(
                 doc_id=doc.id,
                 user_id=user_id,
-                payload_json=json.dumps(
-                    {
-                        "vault_id": vault_id,
-                        "filename": file.filename,
-                        "mime_type": file.content_type,
-                        "urgency": urgency or "normal",
-                        "queued_at": utc_now().isoformat(),
-                    }
-                ),
+                payload_json=json.dumps(sanitize_deep_ocr_payload({}, vault_id=vault_id)),
                 deep_ocr_status=DeepOCRStatus.PENDING.value,
             )
             db.add(pipeline_index)

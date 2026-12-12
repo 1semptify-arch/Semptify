@@ -234,16 +234,17 @@ async def _get_pipeline_row(user_id: str, vault_id: str):
 
 
 async def _get_pipeline_status(user_id: str, vault_id: str) -> dict:
-    """Return the Deep OCR pipeline status and any recorded error for a vault doc."""
+    """Return the Deep OCR pipeline status for a vault doc.
+
+    Error details are intentionally not read from PostgreSQL: Deep OCR failure
+    detail is transient job state, while durable extraction output lives only
+    in tenant-owned overlays.
+    """
     row = await _get_pipeline_row(user_id, vault_id)
     if row is None:
         return {"status": "pending", "error": None}
 
-    try:
-        payload = json.loads(row.payload_json or "{}")
-    except Exception:
-        payload = {}
-    return {"status": row.deep_ocr_status, "error": payload.get("pass2_error")}
+    return {"status": row.deep_ocr_status, "error": None}
 
 
 def _status_message(status: str, error: str | None = None) -> str:
@@ -847,6 +848,7 @@ async def dc_reprocess_deep_ocr(vault_id: str, request: Request) -> JSONResponse
             )
 
         from app.core.database import get_db_session
+        from app.core.job_processor import JobPriority, sanitize_deep_ocr_payload, submit_deep_ocr_job
 
         async with get_db_session() as db:
             row = await db.merge(row)
@@ -855,15 +857,9 @@ async def dc_reprocess_deep_ocr(vault_id: str, request: Request) -> JSONResponse
                 payload = json.loads(row.payload_json or "{}")
             except Exception:
                 payload = {}
-            payload["reprocess_requested_at"] = utc_now().isoformat()
-            payload.pop("overlay_id", None)
-            payload.pop("pass2_results", None)
-            payload.pop("pass2_error", None)
-            row.payload_json = json.dumps(payload)
+            row.payload_json = json.dumps(sanitize_deep_ocr_payload(payload, vault_id=vault_id))
             row.updated_at = utc_now()
             await db.commit()
-
-        from app.core.job_processor import JobPriority, submit_deep_ocr_job
 
         job_id = submit_deep_ocr_job(
             doc_id=row.doc_id,
@@ -1028,8 +1024,9 @@ async def dc_explain_document(vault_id: str, request: Request) -> JSONResponse:
     """Return the plain-English 'What does this mean?' explanation for a doc.
 
     Flagship Phase B: surfaces DocumentIntelligenceService output on the DC
-    page. Reads the cached intelligence_result from the pipeline index when
-    present; otherwise runs the analysis if the doc has extracted text.
+    page. The server-side pipeline payload is intentionally not a source of
+    intelligence data; the legacy DocumentPipeline fallback remains only until
+    the zero-possession document-pipeline teardown lands.
 
     404 — no pipeline row (never processed / not the user's doc)
     422 — processed but no extracted text yet (needs Process first)
@@ -1048,17 +1045,10 @@ async def dc_explain_document(vault_id: str, request: Request) -> JSONResponse:
             },
         )
 
-    try:
-        payload = json.loads(row.payload_json or "{}")
-    except (json.JSONDecodeError, TypeError):
-        payload = {}
+    from app.services.document_pipeline import get_document_pipeline
 
-    result = payload.get("intelligence_result")
-    if not result:
-        from app.services.document_pipeline import get_document_pipeline
-
-        pipeline = get_document_pipeline()
-        result = await pipeline.get_intelligence(row.doc_id)
+    pipeline = get_document_pipeline()
+    result = await pipeline.get_intelligence(row.doc_id)
 
     if not result:
         return JSONResponse(
