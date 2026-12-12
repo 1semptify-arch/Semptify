@@ -14,7 +14,7 @@ on:
     branches: [main]
 
 env:
-  PYTHON_VERSION: "3.11"
+  PYTHON_VERSION: "3.11.9"
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
   INVENTORY_DIR: inventory
@@ -25,7 +25,7 @@ jobs:
   # ---------------------------------------------------------------------------
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -64,7 +64,7 @@ jobs:
   # ---------------------------------------------------------------------------
   test:
     name: Test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # CI timeout: full suite on main can approach 50 minutes. PRs run a fast
     # marker subset. If the full suite times out on main, the build job below
     # is blocked, no Docker image is pushed, and a tracker incident task must
@@ -142,7 +142,7 @@ jobs:
   # ---------------------------------------------------------------------------
   security:
     name: Security Scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -169,7 +169,7 @@ jobs:
   # ---------------------------------------------------------------------------
   build:
     name: Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [lint, test]
     # Post-merge failure policy:
     # - If the full test suite fails on main, this build job is blocked and no
@@ -220,7 +220,7 @@ jobs:
   # ---------------------------------------------------------------------------
   dependency-review:
     name: Dependency Review
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v4
