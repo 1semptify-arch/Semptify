@@ -12,9 +12,10 @@ ALL UPLOADS GO TO VAULT FIRST - modules access from vault.
 """
 
 import logging
-from pathlib import Path
+import re
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,28 +37,6 @@ try:
 
 except ImportError:
     HAS_VAULT_SERVICE = False
-
-
-# Import document registry for unified registration
-
-try:
-    from app.services.document_registry import get_document_registry
-
-    HAS_REGISTRY = True
-
-except ImportError:
-    HAS_REGISTRY = False
-
-
-# Import document intake for unified processing
-
-try:
-    from app.services.document_intake import get_document_intake
-
-    HAS_INTAKE = True
-
-except ImportError:
-    HAS_INTAKE = False
 
 
 # Import document intelligence for unified analysis
@@ -92,23 +71,74 @@ router = APIRouter(
 )
 
 
-# stub-detector: ignore
-def _get_overlay_record_ids(vault_id: str | None) -> list[str]:
-    """Resolve overlay records associated with a vault document.
+async def _get_extraction_overlay_ids(vault_doc, user_id: str, access_token: str | None) -> list[str]:
+    """Read back DOCUMENT_EXTRACTION overlay ids from user-owned storage."""
+    if not vault_doc or not access_token:
+        return []
+
+    from app.core.overlay_types import OverlayType
+    from app.services.storage import get_provider
+    from app.services.unified_overlay_manager import get_unified_overlay_manager
+
+    storage = get_provider(vault_doc.storage_provider, access_token=access_token)
+    manager = await get_unified_overlay_manager(storage, user_id)
+    response = await manager.get_overlays(
+        document_id=vault_doc.safe_filename,
+        overlay_type=OverlayType.DOCUMENT_EXTRACTION,
+        created_by=user_id,
+    )
+    if not response.success:
+        return []
+    return [overlay.overlay_id for overlay in response.overlays]
 
 
+async def _read_owned_vault_content(doc_id: str, user: StorageUser, db: AsyncSession):
+    """Read a vault document's bytes ephemerally after ownership verification."""
+    if not HAS_VAULT_SERVICE:
+        raise HTTPException(status_code=503, detail="Vault service not available")
 
-    Overlay records now live in user cloud storage via the unified overlay
+    vault_service = get_vault_service()
+    vault_doc = await vault_service.get_document(doc_id)
+    if not vault_doc or vault_doc.user_id != user.user_id:
+        raise HTTPException(status_code=404, detail="Document not found")
 
-    manager (async, requires storage context).  This sync helper returns an
+    session_token = getattr(user, "access_token", None)
+    if not session_token or session_token in ("auto", "no-token"):
+        _, token_obj, _ = await ensure_valid_token(user.user_id, db)
+        session_token = token_obj.access_token if token_obj else None
 
-    empty list; callers that need real overlay IDs should query the unified
+    content = await vault_service.get_document_content(doc_id, access_token=session_token)
+    if content is None:
+        raise HTTPException(status_code=404, detail="Document file not found")
+    return vault_doc, content
 
-    overlay manager directly from an async endpoint with storage context.
 
-    """
+def _content_disposition(disposition_type: str, filename: str | None) -> str:
+    """Build a Content-Disposition value without raw control/quote characters."""
+    safe_filename = filename or "document"
+    quoted = quote(safe_filename, safe="")
+    if quoted != safe_filename:
+        return f"{disposition_type}; filename*=utf-8''{quoted}"
+    return f'{disposition_type}; filename="{safe_filename}"'
 
-    return []
+
+def _archive_member_filename(filename: str | None) -> str:
+    """Reduce a user-controlled filename to one safe ZIP member path segment."""
+    name = (filename or "document").replace("\\", "/").split("/")[-1].strip()
+    name = "".join(ch for ch in name if ch not in "\r\n\x00")
+    if name in ("", ".", ".."):
+        return "document"
+    return name
+
+
+_MEDIA_TYPE_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
+
+
+def _safe_media_type(mime_type: str | None) -> str:
+    """Allow only simple token/token media types in response headers."""
+    if mime_type and _MEDIA_TYPE_RE.fullmatch(mime_type):
+        return mime_type
+    return "application/octet-stream"
 
 
 # =============================================================================
@@ -160,18 +190,6 @@ class DocumentDetailResponse(DocumentResponse):
     key_terms: list | None = None
 
     law_references: list | None = None
-
-
-class UploadResponse(BaseModel):
-    """Response after document upload."""
-
-    id: str
-
-    filename: str
-
-    status: str
-
-    message: str
 
 
 class UnifiedUploadResponse(BaseModel):
@@ -402,9 +420,8 @@ class UrgentDocumentResponse(BaseModel):
 
 @router.post("/process", response_model=UnifiedUploadResponse)
 async def process_document(
-    request: Request,
     vault_id: str = Form(..., description="Vault document ID (already uploaded to vault)"),
-    case_number: str | None = Form(None, description="Associate with case number"),
+    case_number: str | None = Form(None, description="Ephemeral case-number hint for this processing pass"),
     user: StorageUser = Depends(yellow_access),
     db: AsyncSession = Depends(get_db),
 ):
@@ -412,24 +429,23 @@ async def process_document(
     🚀 DOCUMENT PROCESSING - Process a vaulted document
 
     This endpoint processes a document that has already been uploaded to the vault.
-    It performs the full downstream processing pipeline:
+    Bytes and extracted content are analyzed in memory only; durable output is
+    written back to user-owned vault overlays, never to server-side document
+    files, ``data/documents/index.json``, or ``DocumentPipelineIndex``.
 
-    1. ✅ ENRICH REGISTRY - Add case number, IP address to auto-registered document
-    2. ✅ PIPELINE PROCESSING - Store, analyze, classify
-    3. ✅ INTAKE PROCESSING - Deep extraction
-    4. ✅ LAW CROSS-REFERENCE - Match with applicable tenant laws
-    5. ✅ INTELLIGENCE ANALYSIS - Urgency, action items
-    6. ✅ DISTRIBUTE - Send to Briefcase, Form Data, Court Packet
-    7. ✅ EMIT EVENTS - Brain, event bus
-    8. ✅ INDEX FOR SEARCH - Add to inverted index
+    1. ✅ PIPELINE PROCESSING - ephemeral analyze/classify
+    2. ✅ LAW CROSS-REFERENCE - Match with applicable tenant laws
+    3. ✅ INTELLIGENCE ANALYSIS - Urgency, action items
+    4. ✅ VAULT OVERLAY WRITE - persist extraction only in user-owned storage
+    5. ✅ DISTRIBUTE - Send to in-memory module integration surfaces
+    6. ✅ EMIT EVENTS - Brain, event bus
+    7. ✅ INDEX FOR SEARCH - Add to process-local inverted index
 
     Upload first: POST /api/vault/upload → returns vault_id
     Then process: POST /api/documents/process with vault_id
     """
 
     user_id = user.user_id
-
-    client_ip = request.client.host if request.client else None
 
     # =========================================================================
     # STEP 0: RETRIEVE FROM VAULT (Document already uploaded)
@@ -451,21 +467,19 @@ async def process_document(
 
     try:
         vault_service = get_vault_service()
-        vault_doc = await vault_service.get_document(vault_id, user_id=user_id)
+        vault_doc = await vault_service.get_document(vault_id)
 
-        if not vault_doc:
+        if not vault_doc or vault_doc.user_id != user_id:
             raise HTTPException(status_code=404, detail="Vault document not found")
 
-        # Download content from vault for processing
-        from app.services.storage import get_storage_provider
-
-        storage = get_storage_provider(user.provider.value if hasattr(user.provider, "value") else str(user.provider))
         session_token = getattr(user, "access_token", None)
         if not session_token or session_token in ("auto", "no-token"):
             _, token_obj, _ = await ensure_valid_token(user_id, db)
             session_token = token_obj.access_token if token_obj else None
 
-        content = await storage.download_file(vault_doc.storage_path, session_token)
+        content = await vault_service.get_document_content(vault_id, access_token=session_token)
+        if content is None:
+            raise ValueError("vault content unavailable")
         mime_type = vault_doc.mime_type or "application/octet-stream"
         filename = vault_doc.filename
 
@@ -496,65 +510,26 @@ async def process_document(
     matched_statutes = []
 
     # =========================================================================
-    # STEP 1: ENRICH REGISTRY (Vault auto-registered, now enrich with case/IP)
-    # =========================================================================
 
-    if HAS_REGISTRY and registry_id:
-        try:
-            registry = get_document_registry()
-
-            # Enrich the auto-registered document with additional context
-
-            registry.enrich_document(
-                document_id=registry_id,
-                case_number=case_number,
-                ip_address=client_ip,
-                vault_metadata={
-                    "vault_id": vault_doc.vault_id if vault_doc else None,
-                    "storage_provider": vault_doc.storage_provider if vault_doc else None,
-                    "source_module": vault_doc.source_module if vault_doc else None,
-                },
-            )
-
-            logger.info(f"Document registry enriched: {registry_id}")
-
-        except Exception as e:
-            logger.warning(f"Registry enrichment failed: {e}")
-
-    # =========================================================================
-
-    # STEP 2: PIPELINE PROCESSING (Store, Analyze, Classify)
+    # STEP 1: PIPELINE PROCESSING (ephemeral analyze/classify)
 
     # =========================================================================
 
     pipeline = get_document_pipeline()
 
     doc = await pipeline.ingest_and_process(
-        user_id=user_id, filename=filename or vault_doc.filename, content=content, mime_type=mime_type
+        user_id=user_id,
+        filename=filename or vault_doc.filename,
+        content=content,
+        mime_type=mime_type,
+        vault_id=vault_id,
+        storage_provider=vault_doc.storage_provider,
+        storage_path=vault_doc.storage_path,
     )
 
     # =========================================================================
 
-    # STEP 3: INTAKE PROCESSING (Deep Extraction) - If document was stored
-
-    # =========================================================================
-
-    if HAS_INTAKE and hasattr(doc, "id") and doc.id:
-        try:
-            intake = get_document_intake()
-
-            # Intake processes by document ID (the document is already stored)
-
-            intake_doc = await intake.process_document(doc.id)
-
-            intake_status = intake_doc.status.value if intake_doc else None
-
-        except Exception as e:
-            logger.warning("Intake processing failed: %s", e)
-
-    # =========================================================================
-
-    # STEP 4: LAW CROSS-REFERENCE
+    # STEP 3: LAW CROSS-REFERENCE
 
     # =========================================================================
 
@@ -615,7 +590,50 @@ async def process_document(
 
     # =========================================================================
 
-    # STEP 6: DISTRIBUTE TO ALL MODULES (Briefcase, Form Data, Court Packet)
+    # STEP 6: WRITE EXTRACTION BACK TO USER-OWNED VAULT OVERLAYS
+
+    # =========================================================================
+
+    extraction_overlay_ids: list[str] = []
+    extraction_overlay_written = False
+
+    if doc.status == ProcessingStatus.CLASSIFIED:
+        try:
+            pre_write_overlay_ids = set(await _get_extraction_overlay_ids(vault_doc, user_id, session_token))
+            extraction_payload = {
+                "extraction_status": "complete",
+                "document_type": doc.doc_type.value if doc.doc_type else "unknown",
+                "document_type_confidence": doc.confidence,
+                "summary": doc.summary,
+                "dates": doc.key_dates or [],
+                "amounts": doc.key_amounts or [],
+                "parties": doc.key_parties or [],
+                "text": doc.full_text or "",
+                "key_terms": doc.key_terms or [],
+                "law_references": doc.law_references or [],
+                "urgency_level": urgency_level,
+                "extracted_at": utc_now().isoformat(),
+                "extraction_method": "documents_process_ephemeral",
+            }
+            await vault_service.mark_processed(
+                vault_id=vault_id,
+                extracted_data=extraction_payload,
+                access_token=session_token,
+                storage_provider=vault_doc.storage_provider,
+            )
+            post_write_overlay_ids = set(await _get_extraction_overlay_ids(vault_doc, user_id, session_token))
+            extraction_overlay_ids = sorted(post_write_overlay_ids - pre_write_overlay_ids)
+            extraction_overlay_written = bool(extraction_overlay_ids)
+            if not extraction_overlay_written:
+                logger.warning(
+                    "Vault extraction overlay write produced no readable extraction overlay for %s", vault_id
+                )
+        except Exception as e:
+            logger.warning("Vault extraction overlay write failed (non-critical): %s", e)
+
+    # =========================================================================
+
+    # STEP 7: DISTRIBUTE TO ALL MODULES (Briefcase, Form Data, Court Packet)
 
     # =========================================================================
 
@@ -641,7 +659,7 @@ async def process_document(
                 key_parties=doc.key_parties,
                 key_amounts=doc.key_amounts,
                 key_terms=doc.key_terms,
-                case_numbers=[],  # Extract from intelligence if available
+                case_numbers=[case_number] if case_number else [],
                 law_references=doc.law_references,
                 matched_statutes=matched_statutes,
                 urgency_level=urgency_level,
@@ -733,17 +751,14 @@ async def process_document(
     # =========================================================================
 
     try:
-        from app.core.search_engine import DocumentIndex, get_search_engine
+        from app.core.search_engine import get_search_engine
 
         search_engine = get_search_engine()
-
-        # Build document index entry
-
-        doc_index = DocumentIndex(
+        indexed = search_engine.index_document(
             document_id=doc.id,
             user_id=user_id,
             title=doc.title or doc.filename,
-            content=doc.full_text or doc.extracted_text or doc.summary or "",
+            content=doc.full_text or doc.summary or "",
             metadata={
                 "filename": doc.filename,
                 "doc_type": doc.doc_type.value if doc.doc_type else "unknown",
@@ -755,15 +770,14 @@ async def process_document(
                 "law_references": doc.law_references if hasattr(doc, "law_references") else [],
                 "is_duplicate": is_duplicate,
             },
-            created_at=getattr(doc, "created_at", utc_now()),
-            updated_at=getattr(doc, "updated_at", utc_now()),
             file_type=doc.doc_type.value if doc.doc_type else mime_type.split("/")[-1] if mime_type else "unknown",
             tags=doc.key_terms if hasattr(doc, "key_terms") and doc.key_terms else [],
         )
 
-        search_engine.add_document(doc_index)
-
-        logger.info(f"🔍 Document indexed for search: {doc.id}")
+        if indexed:
+            logger.info(f"🔍 Document indexed for search: {doc.id}")
+        else:
+            logger.warning("Search indexing returned false for %s", doc.id)
 
     except Exception as e:
         logger.warning("Search indexing failed (non-critical): %s", e)
@@ -821,7 +835,7 @@ async def process_document(
 
     # =========================================================================
 
-    overlay_record_ids = _get_overlay_record_ids(vault_id)
+    overlay_record_ids = extraction_overlay_ids
 
     # Auto-sync calendar with deadlines and ledger dates derived from this document.
     try:
@@ -864,68 +878,11 @@ async def process_document(
         action_items_count=action_items_count,
         # Metadata
         processed_at=utc_now().isoformat(),
-        message="✅ Document fully processed: uploaded, registered, analyzed, classified, and cross-referenced",
-    )
-
-
-@router.post("/upload/simple", response_model=UploadResponse)
-async def upload_document_simple(
-    file: UploadFile = File(...),
-    process_now: bool = Query(True, description="Process immediately or queue"),
-    user: StorageUser = Depends(yellow_access),
-):
-    """
-
-    Simple document upload (legacy endpoint).
-
-
-
-    For full processing in one action, use POST /api/documents/upload instead.
-
-    """
-
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="Filename required")
-
-    if not HAS_VAULT_SERVICE:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": "vault_unavailable",
-                "message": "Use POST /api/documents/upload — all documents must go to vault first.",
-            },
-        )
-
-    content = await file.read()
-
-    if len(content) > 50 * 1024 * 1024:  # 50MB limit
-        raise HTTPException(status_code=400, detail="File too large (max 50MB)")
-
-    user_id = user.user_id
-
-    pipeline = get_document_pipeline()
-
-    if process_now:
-        doc = await pipeline.ingest_and_process(
-            user_id=user_id,
-            filename=file.filename,
-            content=content,
-            mime_type=file.content_type or "application/octet-stream",
-        )
-
-    else:
-        doc = await pipeline.ingest(
-            user_id=user_id,
-            filename=file.filename,
-            content=content,
-            mime_type=file.content_type or "application/octet-stream",
-        )
-
-    return UploadResponse(
-        id=doc.id,
-        filename=doc.filename,
-        status=doc.status.value,
-        message=f"Document {'processed' if process_now else 'queued'} successfully",
+        message=(
+            "✅ Document processed from vault: analyzed, classified, cross-referenced, and written back to vault overlays"
+            if extraction_overlay_written
+            else "⚠️ Document processed from vault, but the extraction overlay could not be confirmed in user storage"
+        ),
     )
 
 
@@ -1238,8 +1195,6 @@ async def update_document_category(
 
         doc.doc_type = new_type
 
-        pipeline._save_index()
-
         return {"doc_id": doc_id, "doc_type": request.doc_type, "message": "Category updated successfully"}
 
     except ValueError:
@@ -1247,87 +1202,54 @@ async def update_document_category(
 
 
 @router.get("/{doc_id}/view")
-async def view_document(doc_id: str, user: StorageUser = Depends(yellow_access)):
-    """Serve a document inline for in-browser viewing."""
+async def view_document(doc_id: str, user: StorageUser = Depends(yellow_access), db: AsyncSession = Depends(get_db)):
+    """Serve a vault document inline without writing a server-side copy."""
 
-    from fastapi.responses import FileResponse
+    from fastapi.responses import Response
 
-    pipeline = get_document_pipeline()
-
-    doc = pipeline.get_document(doc_id)
-
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    if doc.user_id != user.user_id:
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    if hasattr(doc, "file_path") and doc.file_path and Path(doc.file_path).exists():
-        mime = getattr(doc, "mime_type", None) or "application/octet-stream"
-
-        return FileResponse(
-            path=doc.file_path,
-            filename=doc.filename,
-            media_type=mime,
-            headers={"Content-Disposition": f'inline; filename="{doc.filename}"'},
-        )
-
-    raise HTTPException(status_code=404, detail="Document file not found")
+    vault_doc, content = await _read_owned_vault_content(doc_id, user, db)
+    mime = _safe_media_type(vault_doc.mime_type)
+    return Response(
+        content=content,
+        media_type=mime,
+        headers={"Content-Disposition": _content_disposition("inline", vault_doc.filename)},
+    )
 
 
 @router.get("/{doc_id}/thumbnail")
-async def thumbnail_document(doc_id: str, user: StorageUser = Depends(yellow_access)):
-    """Return document thumbnail — for images serves the file inline; for non-images returns 404."""
+async def thumbnail_document(
+    doc_id: str, user: StorageUser = Depends(yellow_access), db: AsyncSession = Depends(get_db)
+):
+    """Return an image document inline; non-images have no thumbnail."""
 
-    from fastapi.responses import FileResponse
+    from fastapi.responses import Response
 
-    pipeline = get_document_pipeline()
-
-    doc = pipeline.get_document(doc_id)
-
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    if doc.user_id != user.user_id:
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    mime = getattr(doc, "mime_type", None) or ""
-
+    vault_doc, content = await _read_owned_vault_content(doc_id, user, db)
+    mime = _safe_media_type(vault_doc.mime_type)
     if not mime.startswith("image/"):
         raise HTTPException(status_code=404, detail="No thumbnail for non-image documents")
 
-    if hasattr(doc, "file_path") and doc.file_path and Path(doc.file_path).exists():
-        return FileResponse(
-            path=doc.file_path,
-            media_type=mime,
-            headers={"Content-Disposition": f'inline; filename="{doc.filename}"'},
-        )
-
-    raise HTTPException(status_code=404, detail="Document file not found")
+    return Response(
+        content=content,
+        media_type=mime,
+        headers={"Content-Disposition": _content_disposition("inline", vault_doc.filename)},
+    )
 
 
 @router.get("/{doc_id}/download")
-async def download_document(doc_id: str, user: StorageUser = Depends(yellow_access)):
-    """Download the original document file."""
+async def download_document(
+    doc_id: str, user: StorageUser = Depends(yellow_access), db: AsyncSession = Depends(get_db)
+):
+    """Download the original document bytes from the user's vault."""
 
-    from fastapi.responses import FileResponse
+    from fastapi.responses import Response
 
-    pipeline = get_document_pipeline()
-
-    doc = pipeline.get_document(doc_id)
-
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    if doc.user_id != user.user_id:
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    # Find the file path
-
-    if hasattr(doc, "file_path") and doc.file_path and Path(doc.file_path).exists():
-        return FileResponse(path=doc.file_path, filename=doc.filename, media_type="application/octet-stream")
-
-    raise HTTPException(status_code=404, detail="Document file not found")
+    vault_doc, content = await _read_owned_vault_content(doc_id, user, db)
+    return Response(
+        content=content,
+        media_type=_safe_media_type(vault_doc.mime_type),
+        headers={"Content-Disposition": _content_disposition("attachment", vault_doc.filename)},
+    )
 
 
 @router.get("/export/download")
@@ -1335,6 +1257,7 @@ async def export_documents(
     doc_type: str | None = Query(None, description="Filter by document type"),
     export_format: str = Query("zip", description="Export format: zip, json, or csv"),
     user: StorageUser = Depends(yellow_access),
+    db: AsyncSession = Depends(get_db),
 ):
     """
 
@@ -1469,24 +1392,20 @@ async def export_documents(
 
             zip_file.writestr("_metadata.json", metadata_json)
 
-            # Add each document file
+            # Add each vault document without creating server-side files
 
             for doc in docs:
-                if hasattr(doc, "file_path") and doc.file_path and Path(doc.file_path).exists():
-                    # Create folder structure by doc type
+                if not getattr(doc, "vault_id", None):
+                    continue
 
-                    doc_type_folder = doc.doc_type.value if doc.doc_type else "other"
+                doc_type_folder = doc.doc_type.value if doc.doc_type else "other"
+                file_path_in_zip = f"{doc_type_folder}/{_archive_member_filename(doc.filename)}"
 
-                    file_path_in_zip = f"{doc_type_folder}/{doc.filename}"
-
-                    try:
-                        with Path(doc.file_path).open("rb") as f:
-                            zip_file.writestr(file_path_in_zip, f.read())
-
-                    except Exception as e:
-                        # Log error but continue with other files
-
-                        logger.error(f"Error adding {doc.filename} to ZIP: {e}")
+                try:
+                    _vault_doc, content = await _read_owned_vault_content(doc.vault_id, user, db)
+                    zip_file.writestr(file_path_in_zip, content)
+                except Exception as e:
+                    logger.error(f"Error adding {doc.filename} to ZIP: {e}")
 
         zip_buffer.seek(0)
 
