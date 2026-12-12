@@ -1,3 +1,20 @@
+## Session — 2026-12-12 — External OverlayClient contract repair (crew-backend, task task-a0c7851c)
+
+**Done:**
+- Rewired all four external SDK overlay methods away from hallucinated module-level service functions and onto the registered `UnifiedOverlayManager` contract: `get_overlays()`, `create_overlay(CreateOverlayRequest(...))`, `update_overlay()`, and `delete_overlay()`.
+- Mirrored the external VaultClient dependency-injection pattern: the host supplies `provider` + `access_token`, the SDK lazily builds the real storage provider and user-bound overlay manager, and no database/OAuth token-resolution path was added.
+- Added focused regression coverage for create/list/update/delete, permission denial before storage access, and a static guard that the four nonexistent module-level imports cannot return.
+
+**Verified:**
+- `venv311/Scripts/python.exe -m py_compile app/sdk/external/overlay_client.py tests/test_external_overlay_client.py` — pass.
+- `venv311/Scripts/python.exe -m pytest tests/test_external_overlay_client.py -q --no-cov` — 6 passed. A coverage-enabled focused run also had 6 passed but exited 1 only because the repo-global focused-surface coverage artifact measured 24.40% against the fixed 30% threshold.
+- `venv311/Scripts/python.exe -m ruff check app/sdk/external/overlay_client.py tests/test_external_overlay_client.py` — pass.
+- Full guardrail engine — all 11 checks passed (context fact, contract route, fees policy, manifest sync, module contract, phase0 freeze, resource intake, route audit, stub, toolbox truth, wing theme).
+- Runtime probe against the real `UnifiedOverlayManager` on an isolated dev-only LocalDiskProvider tree: create returned an `ovl_...` id, list returned the stored payload, update changed the payload, delete returned true, and a final list was empty.
+- SDK package import probe without `SECRET_KEY`/`TESTING`: `app.sdk.external` imports `OverlayClient` without pulling `app.core.config`, FastAPI, SQLAlchemy, storage, or the overlay service.
+
+**Pending:** none for this task. External-loader token injection and any out-of-repo external-module callers were not redesigned or independently tested.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
