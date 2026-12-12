@@ -334,6 +334,9 @@ pre-existing Ruff findings present in `HEAD` before this change.
 ## Session — 2026-12-11 — Vault deletion gated behind RED live storage confirmation (crew-backend, task task-65e4c25a)
 
 ### Guardrail Engine Run — 2026-12-11T21:26:39+00:00
+## Session — 2026-12-12 — Vault sidebar upload error response contract hardened (crew-backend, task task-3dceaa27)
+
+### Guardrail Engine Run — 2026-12-12T04:11:44+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -365,6 +368,22 @@ All checks passed.
 ## Session — 2026-12-11 — Tenant/GDPR document deletion made real (crew-backend, task task-a718aa3d)
 
 ### Guardrail Engine Run — 2026-12-11T18:26:36+00:00
+**Context:** The dispatched base did not contain either unmerged sibling privacy fix. The overlapping swe-2 sidebar-upload sanitization commit `6b3462f0` was a direct one-commit child of this task's base, so this branch fast-forwarded onto it instead of duplicating a divergent privacy patch. This task's own response-compatibility pass then locked the public error shape and closed exception chaining at the endpoint boundary.
+
+**Done:**
+- Suppressed implicit exception chaining (`raise ... from None`) when `sidebar_upload` converts an unexpected endpoint failure into its sanitized HTTP 500 detail, so downstream traceback rendering cannot resurrect the original provider/path/token text.
+- Added `tests/test_vault_sidebar_upload_response_contract.py` with exact-shape response-contract coverage for storage failure, authentication reconnect, endpoint-level failure, and validation failure.
+- Response compatibility judgment is explicit: the normal `success`/`message`/`files`/`errors` envelope is preserved; auth failures still return HTTP 401 with `error`/`message`/`redirect_url`/`needs_reconnect`; validation failures keep `error`/`security_risk`/`recommended_action`. Per-file exception entries keep the legitimate `error_type`/`error_message` fields but with stable safe values, and use `file_index` plus `error_id` instead of the banned tenant filename and traceback fields.
+
+**Lock impact:** `/api/vault/sidebar/upload` failure entries no longer expose raw `filename`, exception-class names, provider exception text, or `traceback`; clients that need to correlate a failed upload must use `file_index` (and logs use `error_id`). No queued dependent task is invalidated: `task-5e19e2e8` is already sequenced after this task and remains valid. The current sidebar frontend reads only `success`, `files`, and `message`, not the removed raw fields.
+
+**Verified:** `py_compile` clean for `app/modules/vault/router.py`, `tests/test_vault_sidebar_upload_errors.py`, and `tests/test_vault_sidebar_upload_response_contract.py`; focused sidebar pytest `9 passed` with `--no-cov`; vault-focused selection including `tests/module_health/test_vault.py` `10 passed` in 57.94s; targeted Ruff clean on both sidebar test files; `git diff --check` clean. A live uvicorn fault-injection multipart POST on registered port 8025 returned the exact sanitized response shape, and synthetic tenant-filename, provider-path, OAuth-token, and host markers were absent from both the response body and the post-request server-log slice. Guardrail result is recorded in the generated block below.
+
+**Not fixed / intake:** `task-5e19e2e8` remains queued for the separate valid-JSON-non-object metadata 400 contract. New `intake-99d0a078` records that sidebar components append multipart files as `file_<index>` while the endpoint requires the repeated `files` field; that reachability mismatch was not expanded into this privacy task. A broader optional run including `tests/test_vault_upload_overlay.py` was terminated after more than five minutes because those pre-existing tests make unmocked live TSA network calls (the known crew-memory trap); those tests are not counted here.
+
+## Session — 2026-12-11 — Vault sidebar upload failure sanitization (swe-2, task task-5c74d4b8)
+
+### Guardrail Engine Run — 2026-12-11T22:00:46+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -423,6 +442,18 @@ All checks passed.
 
 **Caveat:** this was not a full-suite run and did not call a real cloud provider. The runtime provider double was required because live provider behavior is outside this task and real tenant/provider access must not be used for verification. Adjacent out-of-scope findings were logged as `intake-e5c733ec` (delete endpoint still uses yellow rather than red access) and `intake-09359402` (successful DB-row deletion does not invalidate the legacy in-memory vault metadata cache).
 
+**Context:** Vault sidebar upload failure responses and regular application logs exposed original filenames, raw exception text/path details, and tracebacks. The task scope was `sidebar_upload` in `app/modules/vault/router.py`; adjacent canonical-service/shared-helper leaks were intake-logged rather than silently expanding scope.
+
+**Done:**
+- Replaced per-file and endpoint-level failure payloads with sanitized `error_id`, broad `error_type`, optional `file_index`, and one calm generic message. Raw exception text, tracebacks, and failed-file original filenames are no longer emitted in those failure responses or regular logs.
+- Failure logs now carry only correlation/category/status plus exception and cause class names. Auth-class failures still produce the existing 401 `authentication_required` / `needs_reconnect` reconnect response.
+- Validation failures now use `file_index` instead of the original filename in the response and audit details.
+- Certificate/overlay warning logs in the sidebar upload path now record only the exception class.
+- Added `tests/test_vault_sidebar_upload_errors.py` covering storage-failure sanitization, reconnect preservation, endpoint-level failure sanitization, certificate/overlay warnings, and validation filename redaction.
+
+**Verified:** `py_compile` clean for `app/main.py`, `app/modules/vault/router.py`, and `tests/test_vault_sidebar_upload_errors.py`; focused pytest `5 passed` with `--no-cov`; broader vault selection `10 passed` (`tests/test_vault_sidebar_upload_errors.py`, `tests/module_health/test_vault.py`, `tests/test_vault_upload_overlay.py`) with one pre-existing aiosqlite event-loop warning; Ruff clean on the new test file; `git diff --check` clean; guardrail engine passed all 10 checks. A coverage-enabled focused run reached `4 passed` before the final validation case was added but exited nonzero only because single-file coverage measured 24.30% against the repo-wide 30% threshold; project module verification uses `--no-cov` for focused runs.
+
+**Not fixed / intake:** `VaultUploadService` certification failure logging still writes raw exception text and a full traceback (`intake-054ecc88`); shared `raise_for_storage_error` still embeds raw storage exception text in direct HTTP error details (`intake-c1186646`). Broader audit-log filename/IP/user-agent retention remains under existing audit-privacy intake work.
 
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 

@@ -178,6 +178,31 @@ async def ensure_vault_folders(storage, provider_name: str) -> None:
         raise RuntimeError(f"vault folder creation failed for provider {provider_name}")
 
 
+_UPLOAD_FAILURE_MESSAGE = "This file could not be uploaded. Check your storage connection and try again."
+
+
+def _sanitized_sidebar_upload_error(exc: Exception, file_index: int | None = None) -> dict[str, Any]:
+    error_type = "upload_failed"
+    if isinstance(exc, HTTPException):
+        if exc.status_code == 401:
+            error_type = "authentication_required"
+        elif exc.status_code == 403:
+            error_type = "storage_access_denied"
+        elif exc.status_code == 413:
+            error_type = "file_too_large"
+        elif 400 <= exc.status_code < 500:
+            error_type = "upload_rejected"
+
+    error_detail = {
+        "error_id": make_id("err"),
+        "error_type": error_type,
+        "error_message": _UPLOAD_FAILURE_MESSAGE,
+    }
+    if file_index is not None:
+        error_detail["file_index"] = file_index
+    return error_detail
+
+
 # =============================================================================
 # Endpoints
 # =============================================================================
@@ -1092,7 +1117,7 @@ async def sidebar_upload(
                         user_id=user.user_id,
                         event_type="file_validation_failure",
                         details={
-                            "filename": uploaded_file.filename,
+                            "file_index": i,
                             "validation_error": validation_result.error_message,
                             "security_risk": validation_result.security_risk,
                         },
@@ -1102,7 +1127,7 @@ async def sidebar_upload(
 
                     upload_errors.append(
                         {
-                            "filename": uploaded_file.filename,
+                            "file_index": i,
                             "error": validation_result.error_message,
                             "security_risk": validation_result.security_risk,
                             "recommended_action": validation_result.recommended_action,
@@ -1194,16 +1219,15 @@ async def sidebar_upload(
                 logger.info(f"Vault sidebar upload (certified): {vault_id} for user {user.user_id}")
 
             except Exception as e:
-                import traceback
-
-                error_detail = {
-                    "filename": uploaded_file.filename,
-                    "error_type": type(e).__name__,
-                    "error_message": str(e),
-                    "traceback": traceback.format_exc()[:2000],  # Truncated for response size
-                }
+                error_detail = _sanitized_sidebar_upload_error(e, file_index=i)
                 upload_errors.append(error_detail)
-                logger.error(f"Vault sidebar upload error for {uploaded_file.filename}: {error_detail}")
+                logger.error(
+                    "Vault sidebar upload failed "
+                    f"error_id={error_detail['error_id']} file_index={i} "
+                    f"error_type={error_detail['error_type']} exception_type={type(e).__name__} "
+                    f"cause_type={type(e.__context__).__name__ if e.__context__ else None} "
+                    f"http_status={getattr(e, 'status_code', None)}"
+                )
 
         # Return response
         response_data = {
@@ -1235,16 +1259,16 @@ async def sidebar_upload(
     except json.JSONDecodeError:
         return JSONResponse({"success": False, "message": "Invalid metadata format", "files": []})
     except Exception as e:
-        import traceback
-
-        error_detail = {
-            "error_type": type(e).__name__,
-            "error_message": str(e),
-            "traceback": traceback.format_exc()[:3000],  # Truncated for proxy limits
-            "endpoint": "sidebar_upload",
-        }
-        logger.error(f"Error in vault sidebar upload: {error_detail}")
-        raise HTTPException(status_code=500, detail=error_detail)
+        error_detail = _sanitized_sidebar_upload_error(e)
+        error_detail["endpoint"] = "sidebar_upload"
+        logger.error(
+            "Vault sidebar upload endpoint failed "
+            f"error_id={error_detail['error_id']} error_type={error_detail['error_type']} "
+            f"exception_type={type(e).__name__} "
+            f"cause_type={type(e.__context__).__name__ if e.__context__ else None} "
+            f"http_status={getattr(e, 'status_code', None)}"
+        )
+        raise HTTPException(status_code=500, detail=error_detail) from None
 
 
 @router.get("/sidebar/stats")
