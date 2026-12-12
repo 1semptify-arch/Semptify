@@ -272,6 +272,13 @@ def require_capability(module_name: str) -> Callable:
         router = APIRouter(dependencies=[Depends(require_capability("app.modules.fems.router"))])
 
     Rules:
+    - Identity resolves through the same credential sources as get_current_user:
+      server-side session cookie, Bearer session id, X-Session-Id header, then
+      the HMAC-signed semptify_uid cookie.
+    - Anonymous requests still pass here so public-information endpoints remain
+      open and endpoints with their own auth dependency can reject downstream.
+    - Capability rows are keyed to the authenticated principal, not an
+      impersonated acting-as target; resource ownership stays downstream.
     - Admin role always passes — admins have __all__.
     - If user has no capability rows yet (not seeded), falls back to ALLOW
       so existing users are not locked out before their defaults are seeded.
@@ -282,20 +289,26 @@ def require_capability(module_name: str) -> Callable:
         request: Request,
         db: AsyncSession = Depends(_get_db),
     ) -> None:
-        user_id: str | None = request.cookies.get("semptify_uid")
-        if not user_id:
-            return  # No user — let auth dependency handle it downstream
+        # Import inside the gate: security re-exports require_capability for
+        # backwards compatibility, so a module-level import would be circular.
+        from app.core.security import resolve_request_identity, security_bearer
+
+        credentials = await security_bearer(request)
+        user = resolve_request_identity(
+            request,
+            semptify_session=request.cookies.get("semptify_session"),
+            semptify_uid=request.cookies.get("semptify_uid"),
+            semptify_idle=request.cookies.get("semptify_idle"),
+            credentials=credentials,
+        )
+        if user is None:
+            return  # No authenticated identity — let auth dependency handle it downstream
+
+        user_id = user.user_id
 
         # Admin bypass — admins have __all__
-        try:
-            from app.core.user_id import parse_user_id
-
-            _, role, _ = parse_user_id(user_id)
-            if role == "admin":
-                return
-        except Exception:
-            # User ID parse failed, will check capabilities normally
-            pass
+        if user.role.value == "admin":
+            return
 
         # Check overlay first — overlay grants always win
         overlay = await _overlay_get(user_id)
