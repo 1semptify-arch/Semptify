@@ -470,6 +470,20 @@ All checks passed.
 **Caveat:** this does not harden or change `/debug/seed-test-user`; it still seeds the dev god-mode user/token and sets an auth cookie under its pre-existing gate. Debug module mounting/tier registration was not changed. This entry does not claim a full-suite pass.
 
 **Lock impact:** destructive debug maintenance now requires the presence of `SECURITY_MODE=open` in the process environment rather than inheriting the application's permissive default. Any local runbook that previously omitted the variable and expected these endpoints must set it explicitly; enforced/production behavior remains closed. No other in-flight queue task owns these endpoints, so no dependent task notes were needed.
+## Session — 2026-12-12 — Shared storage error responses sanitized (crew-backend, task task-86b4c5d1)
+
+**Context:** `raise_for_storage_error()` embedded raw storage-provider exception text in client-visible `HTTPException.detail`. Provider exceptions can carry OAuth token fragments, provider hosts, internal paths, or user filenames. The vault module's FunctionGroupContracts do not expose raw provider text as part of any endpoint contract, and the direct callers audited were only `app/modules/vault/router.py` lines 266, 427, and 1256.
+
+**Done:**
+- `app/core/request_utils.py` still maps authentication-like failures to 401, explicit forbidden failures to 403, and other storage failures to 500, but the client detail is now fixed plain-language text rather than `str(exc)`.
+- The default 500 detail is now user-safe (`Something went wrong with your storage. Please try again.`); caller-supplied `default_detail` remains the extension point for static endpoint-specific text such as `Upload failed`.
+- Exception chaining is suppressed with `from None` so callers that incorrectly serialize tracebacks cannot re-expose the original provider exception through the chained traceback.
+- New `tests/test_request_utils.py` proves 401/403/500 details omit synthetic OAuth/path/host/file-id material, formatted tracebacks omit the chained provider exception, a real multipart `/api/vault/upload` HTTP response omits it, and the sidebar-upload catch/serialization path also omits it after the helper translation.
+- The new test file locally overrides the global database fixture because every endpoint dependency is faked and no test touches app tables; this keeps the normal conftest run at unit-test cost instead of full schema creation per test.
+
+**Verified:** `py_compile` clean on `app/main.py`, `app/core/request_utils.py`, and `tests/test_request_utils.py`; targeted Ruff clean; normal focused pytest `7 passed in 1.01s`; guardrail engine all 10 checks passed in 30.59s. Runtime HTTP verification through uvicorn + IronBee `request_http` posted a multipart upload to `/api/vault/upload` with a forced provider failure and returned 500 `{"detail":"Upload failed"}` with no synthetic token/path/host/file-id material; the emitted server traceback also omitted the original provider exception chain.
+
+**Caveat:** the sidebar-upload endpoint still serializes traceback text and internal server paths generally, independent of this helper fix; logged as `intake-4f30e0b0`. The helper's pre-existing `access`-substring versus explicit-403 classification precedence was left unchanged as an API-behavior decision and logged as `intake-c41f2a24`. This entry does not claim a full-suite pass.
 
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
