@@ -1,3 +1,17 @@
+## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
+
+**Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
+
+**Done:**
+- Merged every unmerged local branch into `merge-train/2026-12-12` (316 commits ahead of origin/main at push time).
+- Privacy/security-first ordering honored; BUILD_STATE ledger checked per branch.
+- Conflicts resolved manually: kept HEAD's vault.db/tenant-only/role-home architecture wherever branches predated it; ported genuinely-new work forward (safe_exception_log_details call sites, local_ai contract tiers, strict debug seed-cookie gate, durable function tokens, unified vault folder creation, legacy-intake unmount, no-encryption cardinal rule).
+- ~25 branches closed as superseded via `-s ours` (all patches already in HEAD per `git cherry`, or shipped via later PRs #248/#250/#268/#282/#339/#346/#347).
+- Stale VaultIndexDB-era tests dropped where the code they tested no longer exists; follow-up `rewrite-vault-tenant-delete-tests-20261212` tracks coverage rewrite.
+- Two active dispatch branches (task-afc584ee, task-bdf0f9ff) intentionally left unmerged — live worker worktrees.
+
+**Verified:** `compileall app` clean; focused pytest 87/87 across merge-critical suites (log redaction, seed-cookie proof, function-token + storage-session persistence, runtime profile, onboarding state, vault manager sequence).
+
 ## Session — 2026-12-12 — Pretend-success batch delete contained (crew-backend, task task-017870c7)
 
 ### Guardrail Engine Run — 2026-12-12T10:55:37+00:00
