@@ -53,6 +53,7 @@ STOP AND REPORT — mark `blocked_on_decision` or ask Brad — instead of execut
 
 - user accounts: registration, sign-up/sign-in flows, passwords, profiles, subscriptions, tiers, trials, pricing
 - privacy/compliance machinery as a product feature: consent records, retention schedules, data-portability exports, erasure cascades — unless Brad explicitly asked for that feature
+- content-encryption infrastructure for user files (vault keys, sealing/unwrap keys, "zero-custody" or split-key schemes) — Semptify never encrypts user files; that is the user's job in their own storage (see `.devin/rules/01-product-positioning.md`)
 - analytics, tracking, engagement metrics, advertising or listing-revenue systems
 - a persistent identified "user" — Semptify users are anonymous storage connections, not accounts; server-side `users` rows are technical artifacts, not product accounts
 
@@ -220,3 +221,5 @@ What now blocks it:
 Problem: preflight gated what agents BUILD (no business terminology, no account features) but never checked whether the TASK ITSELF assumed a product Semptify isn't. A dead GDPR scaffold (`app/core/data_deletion.py`, `app/core/gdpr_compliance.py` — written April 2026, never routed, never reachable) survived repeated audits because every agent treated "account deletion" as a real feature premise. Result: a full account-erasure cascade spec (33-table delete ordering, D1–D8 privacy decisions) plus a Brad sign-off card — all premised on accounts that don't exist. Brad rejected the premise 2026-12-12.
 
 What now blocks it: Step 0b requires checking the task premise against the product model before claiming work, with an explicit wrong-fit list and a stop-and-report instruction. `orchestrator_preflight` Step 0 carries the same screen for dispatchers so wrong-fit tasks get caught before a spec gets written, not after.
+
+Same-day addition: Brad rejected the four-key vault-encryption premise outright ("we do not encrypt anything — it's up to the user to encrypt their files; it gives another entity besides the user control"). Recorded as a CARDINAL RULE in `.devin/rules/01-product-positioning.md` and added to the Step 0b wrong-fit list — content-encryption infrastructure is now an explicit stop-and-report premise.

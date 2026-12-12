@@ -30,6 +30,17 @@ table worth breaching. Never add a signup/login surface for users. (Steward
 and admin passcode gates are operator controls, not user accounts — they
 are fine; user-facing login is not.)
 
+**CARDINAL RULE: Semptify never encrypts user files (Brad, 2026-12-12).**
+Content encryption of user documents is the USER's job, done in their own
+storage if they want it — never Semptify's. Any platform-held key material
+(server secrets, per-user salts, unwrap/sealing keys — including
+"zero-custody" or split-key schemes that still leave the server inside the
+decryption chain) makes Semptify another entity besides the user with
+control. That goes against SSOT and is not allowed. Never propose, spec,
+or build vault/content encryption infrastructure unless Brad explicitly
+reverses this rule. Transport security (TLS) is plumbing, not custody,
+and stays.
+
 **The privacy boundary behind the rule (Brad, 2026-12-10):** we do not WANT
 user information — no names, no emails, no contact details, no behavioral
 tracking, no records of who anybody is. Identity overhead belongs to the

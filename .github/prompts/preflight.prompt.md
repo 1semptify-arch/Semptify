@@ -55,6 +55,7 @@ STOP AND REPORT — mark `blocked_on_decision` or ask Brad — instead of execut
 
 - user accounts: registration, sign-up/sign-in flows, passwords, profiles, subscriptions, tiers, trials, pricing
 - privacy/compliance machinery as a product feature: consent records, retention schedules, data-portability exports, erasure cascades — unless Brad explicitly asked for that feature
+- content-encryption infrastructure for user files (vault keys, sealing/unwrap keys, "zero-custody" or split-key schemes) — Semptify never encrypts user files; that is the user's job in their own storage (see `.devin/rules/01-product-positioning.md`)
 - analytics, tracking, engagement metrics, advertising or listing-revenue systems
 - a persistent identified "user" — Semptify users are anonymous storage connections, not accounts; server-side `users` rows are technical artifacts, not product accounts
 
