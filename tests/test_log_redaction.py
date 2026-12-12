@@ -112,6 +112,90 @@ def test_redacts_sensitive_query_assignments_without_hiding_safe_params():
         assert redact_credential_material(raw) == expected, raw
 
 
+def test_log_record_redaction_preserves_printf_conversion_tokens():
+    """Format-string placeholders are logging syntax, not credential values."""
+    assert redact_credential_material("token=%s") == "token=%s"
+
+    fmt = "DC set_type: vault_id=%s type=%r user=%s provider=%s token=%s"
+    record = logging.LogRecord(
+        "tests.log_redaction",
+        logging.INFO,
+        __file__,
+        1,
+        fmt,
+        ("vault123", "lease", "GUowner123", "google_drive", "no"),
+        None,
+    )
+
+    redact_log_record(record)
+
+    assert record.msg == fmt
+    assert record.getMessage() == (
+        "DC set_type: vault_id=vault123 type='lease' "
+        "user=GUowner123 provider=google_drive token=no"
+    )
+
+    secret_fmt = "detail=%s token=%s width=%03d"
+    secret_record = logging.LogRecord(
+        "tests.log_redaction",
+        logging.INFO,
+        __file__,
+        1,
+        secret_fmt,
+        (f"access_token={OAUTH_TOKEN}", "yes", 7),
+        None,
+    )
+
+    redact_log_record(secret_record)
+
+    assert secret_record.msg == secret_fmt
+    assert secret_record.getMessage() == f"detail=access_token={REDACTED_PATH_SEGMENT} token=yes width=007"
+
+    percent_encoded_record = logging.LogRecord(
+        "tests.log_redaction",
+        logging.INFO,
+        __file__,
+        1,
+        "access_token=abc%20def",
+        (),
+        None,
+    )
+
+    redact_log_record(percent_encoded_record)
+
+    assert percent_encoded_record.msg == f"access_token={REDACTED_PATH_SEGMENT}"
+
+    hardcoded_record = logging.LogRecord(
+        "tests.log_redaction",
+        logging.INFO,
+        __file__,
+        1,
+        "access_token=hardcoded-credential token=%s",
+        ("yes",),
+        None,
+    )
+
+    redact_log_record(hardcoded_record)
+
+    assert hardcoded_record.msg == f"access_token={REDACTED_PATH_SEGMENT} token=%s"
+    assert hardcoded_record.getMessage() == f"access_token={REDACTED_PATH_SEGMENT} token=yes"
+
+    named_record = logging.LogRecord(
+        "tests.log_redaction",
+        logging.INFO,
+        __file__,
+        1,
+        "detail=%(detail)s token=%(token_state)s",
+        {"detail": "yes", "token_state": "present"},
+        None,
+    )
+
+    redact_log_record(named_record)
+
+    assert named_record.msg == "detail=%(detail)s token=%(token_state)s"
+    assert named_record.getMessage() == "detail=yes token=present"
+
+
 def test_redacts_structured_credentials_authorization_and_is_idempotent():
     raw_json = f'{{"access_token": "{OAUTH_TOKEN}", "download": "1", "code": "{OAUTH_CODE}"}}'
     redacted_json = redact_credential_material(raw_json)

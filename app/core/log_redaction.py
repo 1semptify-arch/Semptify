@@ -42,6 +42,15 @@ _SENSITIVE_ASSIGNMENT_RE = re.compile(
     r"(?P<value>[^\s&#;,}\]\[\)\"']+)",
     re.IGNORECASE,
 )
+_PRINTF_CONVERSION_RE = re.compile(
+    r"%"
+    r"(?:\([^)]+\))?"
+    r"[#0\- +]*"
+    r"(?:\*|\d+)?"
+    r"(?:\.(?:\*|\d+))?"
+    r"[hlL]?"
+    r"[diouxXeEfFgGcrsa]"
+)
 
 # JSON/Python-dict string forms: "access_token": "..." or
 # 'refresh_token': '...'. Structured extras are stringified by some formatters,
@@ -159,6 +168,8 @@ def _replace_path_token(match: re.Match[str]) -> str:
 def _replace_sensitive_assignment(match: re.Match[str]) -> str:
     if not is_sensitive_credential_key(match.group("key")):
         return match.group(0)
+    if _PRINTF_CONVERSION_RE.fullmatch(match.group("value")):
+        return match.group(0)
     return f"{match.group('key')}{match.group('sep')}{REDACTED_CREDENTIAL}"
 
 
@@ -191,6 +202,18 @@ def redact_credential_material(value: str) -> str:
     return _AUTHORIZATION_SCHEME_RE.sub(_replace_authorization_scheme, redacted)
 
 
+def _redact_logging_format_string(value: str) -> str:
+    """Redact literal credential material while keeping printf conversion tokens intact."""
+    pieces: list[str] = []
+    literal_start = 0
+    for match in _PRINTF_CONVERSION_RE.finditer(value):
+        pieces.append(redact_credential_material(value[literal_start : match.start()]))
+        pieces.append(match.group(0))
+        literal_start = match.end()
+    pieces.append(redact_credential_material(value[literal_start:]))
+    return "".join(pieces)
+
+
 def redact_legal_share_tokens(value: str) -> str:
     """Backward-compatible wrapper for the original reviewer-token helper.
 
@@ -219,7 +242,10 @@ def _redact_value(value: Any) -> Any:
 def redact_log_record(record: logging.LogRecord) -> logging.LogRecord:
     """Redact credential material from a LogRecord before any handler sees it."""
     if isinstance(record.msg, str):
-        record.msg = redact_credential_material(record.msg)
+        if record.args:
+            record.msg = _redact_logging_format_string(record.msg)
+        else:
+            record.msg = redact_credential_material(record.msg)
     if record.args:
         record.args = _redact_value(record.args)
 
