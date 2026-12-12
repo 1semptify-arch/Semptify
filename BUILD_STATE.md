@@ -1,3 +1,14 @@
+## Session — 2026-12-12 — Admin console audit client identifiers disabled (crew-backend, task task-2ac46b81)
+
+**Changed:** `_log_admin_action` in `app/modules/admin_console/router.py` no longer extracts or persists `request.client.host` or the `user-agent` header into `AdminAuditLog` rows, while preserving admin user, role, action, target, details, and timestamp. `/admin-console/api/audit` entries no longer expose legacy `ip_address` values (`user_agent` was never part of that response shape). Added `tests/test_admin_console_audit_privacy.py` covering both the write path with a synthetic request and the API response shape with a synthetic legacy row.
+
+**Lock impact:** `/admin-console/api/audit` entry objects lose the `ip_address` key; no route, contract, port, env var, schema, migration, or other function signature changed. The dashboard does not consume that key and no in-repo consumer was found. `admin_audit_logs.ip_address` and `user_agent` columns remain in place for legacy data only.
+
+**Verified:** `py_compile` passed on both touched Python files; targeted Ruff passed (only pre-existing TCH remap warnings); focused pytest `3/3` passed in 233.87s (`tests/test_admin_console_audit_privacy.py` plus `tests/module_health/test_admin_console.py`); `CI=true python tools/guardrail_engine.py` passed all 10 checks in 25.47s. Live verification used the registered ad-hoc port 8025 with an isolated scratch SQLite DB: `/healthz` 200, authenticated `POST /admin-console/api/system/settings/audit_privacy_probe` 200, authenticated `GET /admin-console/api/audit` 200 with no client-identifier keys, and a read-only SQLite inspection found the new row with `ip_address=NULL` and `user_agent=NULL`. Server logs showed the audit write; the synthetic user-agent did not appear in the captured server log. IronBee backend protocol verification succeeded; its optional SQLite driver is not installed, so DB inspection used Python sqlite3 read-only instead.
+
+**Pending:** legacy `admin_audit_logs` client-identifier columns and any historical rows are untouched pending a production migration/data-retention decision (`intake-044288a6`). `_stealth_admin` still logs an IP when its separate admin-token rate limit trips; logged as `intake-86f209c3`. No current in-repo caller passes `request` into `_log_admin_action`, so the live path proves the current writer row shape while the direct regression test covers the removed extraction path. The parallel `app/core/audit.py` privacy fix exists on branch `crew-backend/task-f54be57e-stop-writing-ip` (`6f826a58`) but is not an ancestor of this worktree's base; no scope expansion was made here.
+
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
