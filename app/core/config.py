@@ -90,6 +90,16 @@ def _requires_ssl() -> bool:
     return "sslmode=require" in raw or "sslmode=verify-full" in raw
 
 
+def is_security_mode_explicitly_open() -> bool:
+    """True only when SECURITY_MODE is explicitly set to ``open``.
+
+    ``Settings.security_mode`` intentionally defaults to ``open`` for local
+    development, but destructive maintenance endpoints must not mistake an
+    absent environment variable for an affirmative development opt-in.
+    """
+    return os.getenv("SECURITY_MODE") == "open"
+
+
 class Settings:
     app_name: str = "Semptify"
     app_version: str = "5.0.0"
