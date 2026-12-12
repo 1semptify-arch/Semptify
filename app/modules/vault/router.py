@@ -53,6 +53,8 @@ from app.core.security import (
     red_access,
     yellow_access,
 )
+from app.core.user_context import UserRole
+from app.core.user_id import get_role_from_user_id
 from app.core.utc import utc_now
 from app.core.validation import is_allowed_file_extension
 from app.core.vault_paths import (
@@ -80,6 +82,8 @@ logger = logging.getLogger(__name__)
 from app.core.capabilities import require_capability
 
 router = APIRouter(dependencies=[Depends(require_capability("app.modules.vault.router"))])
+
+_TENANT_VAULT_DELETE_ROLES = frozenset({UserRole.TENANT.value, UserRole.USER.value})
 
 
 # =============================================================================
@@ -862,10 +866,23 @@ async def delete_document(
     """
     Delete a document from the user's cloud storage vault.
     Requires RED access because deletion is destructive.
+    Only tenant-role principals may delete; professional access is read-only.
     Note: Certificates are kept for audit trail.
     """
     if not HAS_VAULT_SERVICE:
         raise HTTPException(status_code=404, detail="Vault service not available")
+
+    if get_role_from_user_id(user.user_id) not in _TENANT_VAULT_DELETE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "vault_delete_tenant_only",
+                "message": (
+                    "Only the tenant who owns a vault document can delete it. "
+                    "Professional vault access is read-only."
+                ),
+            },
+        )
 
     real_token = access_token or user.access_token
     if not real_token:

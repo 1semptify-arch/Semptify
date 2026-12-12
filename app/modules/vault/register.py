@@ -119,11 +119,13 @@ register_function_group(
         group_name="vault_delete_document",
         title="Vault Delete Document (SSOT)",
         description=(
-            "CANONICAL deletion of a document from the user's vault. Tenant-only and owner-scoped. "
-            "Requires RED access: the storage token is confirmed live with the provider before deletion. "
-            "Cloud/local storage deletion must be confirmed before vault index rows are removed. "
-            "Certificates are retained for chain-of-custody audit. "
-            "Legal/advocate roles cannot delete (read-only vault access)."
+            "CANONICAL deletion of a document from the user's vault. Tenant-only and owner-scoped: "
+            "the stable role encoded in the authenticated user ID must be tenant/user, so legal, "
+            "advocate, and other professional roles cannot delete even when the row belongs to "
+            "their user ID. Requires RED access: the storage token is confirmed live with the "
+            "provider before deletion. Cloud/local storage deletion must be confirmed before vault "
+            "index rows are removed. Certificates are retained for chain-of-custody audit. "
+            "Professional vault access is read-only."
         ),
         inputs=("document_id", "user_id"),
         outputs=("status",),

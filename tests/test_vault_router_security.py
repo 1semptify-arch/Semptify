@@ -10,9 +10,13 @@ import pytest
 from sqlalchemy import select
 
 import app.services.storage as storage_services
+from app.core.cookie_auth import sign_user_id
+from app.core.key_derivation import encrypt_value as _encrypt_string
+from app.core.oauth_token_manager import OAuthToken, token_manager
 from app.core.stateless_oauth import StatelessOAuthManager
+from app.core.utc import utc_now
 from app.core.vault_paths import VAULT_DOCUMENTS
-from app.models.models import User, VaultIndexDB
+from app.models.models import Session as SessionModel, StorageConfig, User, VaultIndexDB
 
 vault_router = importlib.import_module("app.modules.vault.router")
 vault_service_module = importlib.import_module("app.services.vault_upload_service")
@@ -40,20 +44,59 @@ def _vault_row(vault_id: str, user_id: str, filename: str) -> VaultIndexDB:
     )
 
 
-async def _insert_vault_row(db_session, *, vault_id: str, user_id: str, filename: str) -> VaultIndexDB:
-    if user_id != OWNER_USER_ID:
-        db_session.add(
-            User(
-                id=user_id,
-                primary_provider="google_drive",
-                storage_user_id=user_id,
-                default_role="user",
-            )
+async def _ensure_user_row(db_session, *, user_id: str, role: str = "user") -> None:
+    result = await db_session.execute(select(User).where(User.id == user_id))
+    if result.scalar_one_or_none() is not None:
+        return
+    db_session.add(
+        User(
+            id=user_id,
+            primary_provider="google_drive",
+            storage_user_id=user_id,
+            default_role=role,
         )
+    )
+
+
+async def _insert_vault_row(
+    db_session, *, vault_id: str, user_id: str, filename: str, role: str = "user"
+) -> VaultIndexDB:
+    await _ensure_user_row(db_session, user_id=user_id, role=role)
     row = _vault_row(vault_id, user_id, filename)
     db_session.add(row)
     await db_session.commit()
     return row
+
+
+async def _seed_connected_identity(db_session, *, user_id: str, role: str) -> None:
+    await _ensure_user_row(db_session, user_id=user_id, role=role)
+    db_session.add(
+        SessionModel(
+            user_id=user_id,
+            provider="google_drive",
+            access_token_encrypted=_encrypt_string("mock_access_token", user_id),
+            refresh_token_encrypted=_encrypt_string("mock_refresh_token", user_id),
+            authenticated_at=utc_now(),
+            last_activity=utc_now(),
+        )
+    )
+    db_session.add(
+        StorageConfig(
+            user_id=user_id,
+            primary_provider="google_drive",
+            connected_providers="google_drive",
+        )
+    )
+    await db_session.commit()
+    token_manager.store_token(
+        user_id,
+        OAuthToken(
+            access_token="mock_access_token",
+            refresh_token="mock_refresh_token",
+            expires_at=None,
+            provider="google_drive",
+        ),
+    )
 
 
 def _patch_storage(monkeypatch, *, content: bytes = b"document-bytes", delete_result: bool = True):
@@ -186,6 +229,44 @@ async def test_foreign_vault_document_cannot_delete_index_row(authenticated_clie
     provider.delete_file.assert_not_called()
     result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
     assert result.scalar_one_or_none() is not None
+
+
+@pytest.mark.anyio
+async def test_professional_roles_cannot_delete_owned_vault_documents(client, db_session, monkeypatch):
+    provider = _patch_storage(monkeypatch, delete_result=True)
+    cases = [
+        ("GVadvocate", "advocate", "doc-advocate-delete"),
+        ("GLlegal123", "legal", "doc-legal-delete"),
+    ]
+
+    try:
+        for user_id, role, vault_id in cases:
+            client.cookies.clear()
+            await _seed_connected_identity(db_session, user_id=user_id, role=role)
+            row = await _insert_vault_row(
+                db_session,
+                vault_id=vault_id,
+                user_id=user_id,
+                filename=f"{role}-owned-delete.pdf",
+                role=role,
+            )
+
+            response = await client.delete(
+                f"/api/vault/{row.vault_id}",
+                cookies={"semptify_uid": sign_user_id(user_id)},
+            )
+
+            assert response.status_code == 403
+            assert response.json()["error"] == "vault_delete_tenant_only"
+            assert row.filename not in response.text
+            assert row.vault_id not in response.text
+            provider.delete_file.assert_not_called()
+            result = await db_session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == row.vault_id))
+            assert result.scalar_one_or_none() is not None
+    finally:
+        client.cookies.clear()
+        for user_id, _role, _vault_id in cases:
+            token_manager.remove_token(user_id)
 
 
 @pytest.mark.anyio
