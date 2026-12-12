@@ -253,7 +253,11 @@ class VaultDocumentIndex:
 
                 user = await build_context_for_user_id(owner_user_id)
             except Exception as exc:
-                logger.debug("vault manifest token resolution failed for owner %s***: %s", owner_user_id[:6], exc)
+                logger.debug(
+                    "vault manifest token resolution failed for owner %s***: %s",
+                    owner_user_id[:6],
+                    safe_exception_log_details(exc),
+                )
                 user = None
             if user is not None:
                 token = user.access_token
@@ -267,7 +271,7 @@ class VaultDocumentIndex:
                     "vault manifest provider resolution failed for owner %s*** provider=%s: %s",
                     owner_user_id[:6],
                     provider_name,
-                    exc,
+                    safe_exception_log_details(exc),
                 )
 
         # Dev/test explicit-local users often predate signed provider user ids.
