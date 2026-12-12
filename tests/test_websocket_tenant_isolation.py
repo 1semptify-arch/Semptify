@@ -1,5 +1,6 @@
 """Regression tests for tenant isolation in websocket notifications."""
 
+import asyncio
 import json
 
 import pytest
@@ -258,6 +259,75 @@ def test_job_monitoring_broadcast_is_metadata_only(monkeypatch):
     assert "error_message" not in payload["data"]
     assert "RAW-TENANT-OCR-TEXT" not in payload_json
     assert "sensitive-overlay-error" not in payload_json
+
+
+@pytest.mark.anyio
+async def test_real_deep_ocr_job_monitoring_frames_exclude_pass2_content_and_error_detail(monkeypatch):
+    owner_id = "GUowner999"
+    raw_text = "RAW-TENANT-OCR-TEXT-REAL-PATH"
+    error_detail = "PASS2-OVERLAY-ERROR-TENANT-SECRET"
+    sensitive_result = {
+        "doc_id": "doc-sensitive",
+        "status": "failed",
+        "pass2_results": [{"raw_text": raw_text, "semantic_label": "deadline"}],
+        "error": error_detail,
+    }
+    processor = JobProcessor()
+    fake_manager = FakeJobNotificationManager()
+    monkeypatch.setattr("app.core.websocket_manager.get_websocket_manager", lambda: fake_manager)
+
+    async def deep_ocr_handler(payload):
+        assert payload["doc_id"] == "doc-sensitive"
+        assert payload["user_id"] == owner_id
+        return sensitive_result
+
+    processor.register_handler("deep_ocr", deep_ocr_handler)
+    job = Job(
+        id="job_real_deep_ocr",
+        type="deep_ocr",
+        payload={"doc_id": "doc-sensitive", "user_id": owner_id},
+        user_id=owner_id,
+    )
+
+    await asyncio.to_thread(processor._process_job, job)
+
+    assert job.status == JobStatus.COMPLETED
+    owner_completed = [n for n in fake_manager.owner_notifications if n["status"] == "completed"]
+    assert owner_completed
+    assert owner_completed[-1]["result"] == sensitive_result
+    owner_result_json = json.dumps(owner_completed[-1]["result"])
+    assert raw_text in owner_result_json
+    assert error_detail in owner_result_json
+
+    completed_broadcasts = []
+    for subscription, message in fake_manager.subscription_broadcasts:
+        if subscription != "job_monitoring":
+            continue
+        data = message.to_dict()["data"]
+        if data["status"] == "completed":
+            completed_broadcasts.append((message, data))
+
+    assert len(completed_broadcasts) == 1
+    message, data = completed_broadcasts[0]
+    assert set(data) == {
+        "job_id",
+        "type",
+        "status",
+        "progress",
+        "retry_count",
+        "max_retries",
+        "created_at",
+        "started_at",
+        "completed_at",
+        "has_result",
+        "has_error",
+    }
+    assert data["job_id"] == job.id
+    assert data["has_result"] is True
+    monitoring_json = json.dumps(message.to_dict())
+    assert raw_text not in monitoring_json
+    assert error_detail not in monitoring_json
+    assert "pass2_results" not in monitoring_json
 
 
 def test_broadcast_endpoint_rejects_tenant_and_allows_admin(monkeypatch):
