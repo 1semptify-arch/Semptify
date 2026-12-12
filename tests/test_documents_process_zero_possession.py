@@ -168,6 +168,13 @@ async def test_documents_process_writes_no_server_side_tenant_content(godmode_cl
     body = response.json()
     assert body["status"] == "classified"
     assert body["doc_type"] == "court_filing"
+
+    # The request receives the processing result, but the pipeline memory index
+    # does not retain the tenant document after terminal processing.
+    pipeline = pipeline_module.get_document_pipeline()
+    assert pipeline.get_document(vault_id) is None
+    assert pipeline.get_user_documents(client.test_uid) == []
+
     assert body["overlay_record_ids"], body
     assert "written back to vault overlays" in body["message"]
 
