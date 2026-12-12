@@ -44,6 +44,7 @@ from app.core.config import get_settings
 from app.core.document_types import DOCUMENT_TYPES
 from app.core.event_bus import EventType, event_bus
 from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.overlay_types import OverlayType
 from app.core.user_id import parse_user_id
 from app.core.utc import utc_now
@@ -752,10 +753,10 @@ class VaultUploadService:
             if result.success:
                 logger.debug("Created %s overlay for %s: %s", overlay_type.value, doc.vault_id, result.overlay_id)
             else:
-                logger.warning("Failed to create overlay for %s: %s", doc.vault_id, result.message)
+                logger.warning("Failed to create overlay for %s", doc.vault_id)
 
         except Exception as ex:
-            logger.debug("Overlay creation skipped for %s: %s", doc.vault_id, ex)
+            logger.debug("Overlay creation skipped for %s: %s", doc.vault_id, safe_exception_log_details(ex))
 
     async def _ensure_folders(self, storage) -> None:
         """Ensure vault folders exist in storage."""
@@ -765,7 +766,7 @@ class VaultUploadService:
             for folder_path in CANONICAL_VAULT_FOLDERS:
                 await storage.create_folder(normalize_cloud_path(folder_path))
         except Exception as e:
-            logger.warning("Could not create folders: %s", e)
+            logger.warning("Could not create folders: %s", safe_exception_log_details(e))
 
     async def upload(
         self,
@@ -976,16 +977,13 @@ class VaultUploadService:
                     "VAULT_UPLOAD_MANIFEST overlay creation failed for %s: %s — "
                     "doc is indexed with registry_id but cert overlay is missing",
                     vault_id,
-                    overlay_err,
+                    safe_exception_log_details(overlay_err),
                 )
 
             logger.info(f"✅ Document certified: {reg_doc.document_id} for vault {vault_id}")
 
         except Exception as e:
-            import traceback
-
-            logger.error(f"Certification failed for {vault_id}: {type(e).__name__}: {e}")
-            logger.error(f"Certification traceback for {vault_id}:\n{traceback.format_exc()}")
+            logger.error("Certification failed for %s: %s", vault_id, safe_exception_log_details(e))
             raise RuntimeError(f"Document certification failed for {vault_id}. Please retry or contact support.") from e
 
         # Add to the tenant-owned vault.db manifest (now with registry info).
@@ -1015,7 +1013,7 @@ class VaultUploadService:
                 logger.warning(
                     "Existing local document verification failed for %s: %s",
                     existing.vault_id,
-                    exc,
+                    safe_exception_log_details(exc),
                 )
                 return False
 
@@ -1033,7 +1031,7 @@ class VaultUploadService:
             logger.warning(
                 "Existing cloud document verification failed for %s: %s",
                 existing.vault_id,
-                exc,
+                safe_exception_log_details(exc),
             )
             return False
 
@@ -1163,7 +1161,7 @@ class VaultUploadService:
                 user_id=doc.user_id,
             )
         except Exception as e:
-            logger.debug("Event emission failed: %s", e)
+            logger.debug("Event emission failed: %s", safe_exception_log_details(e))
 
     # =========================================================================
     # Document Access Methods (for modules to use)
@@ -1319,14 +1317,14 @@ class VaultUploadService:
                     logger.debug("Downloaded document %s via %s", vid, why)
                     return result
             except Exception as e:
-                logger.warning("Download attempt failed for vault_id=%s path=%s (%s): %s", vid, path, why, e)
+                logger.warning(
+                    "Download attempt failed for vault_id=%s method=%s: %s",
+                    vid,
+                    why,
+                    safe_exception_log_details(e),
+                )
 
-        logger.error(
-            "All download attempts failed for vault_id=%s storage_path=%s provider_file_id=%s",
-            vid,
-            doc.storage_path,
-            getattr(doc, "provider_file_id", None),
-        )
+        logger.error("All download attempts failed for vault_id=%s", vid)
         return None
 
     async def update_document(
