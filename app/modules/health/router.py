@@ -325,6 +325,13 @@ async def system_dashboard():
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 0.5rem;
+        }
+        .endpoint-list li > span:first-child {
+            display: flex;
+            align-items: center;
+            min-width: 0;
+            flex: 1;
         }
         .endpoint-list .method {
             font-size: 0.7rem;
@@ -339,6 +346,7 @@ async def system_dashboard():
             font-family: monospace;
             font-size: 0.85rem;
             color: #A5B4FC;
+            overflow-wrap: anywhere;
         }
         .status {
             display: inline-block;
@@ -346,6 +354,7 @@ async def system_dashboard():
             height: 10px;
             border-radius: 50%;
             margin-left: 0.5rem;
+            flex-shrink: 0;
         }
         .status-ok { background: var(--success); }
         .status-pending { background: var(--warning); }
@@ -382,6 +391,16 @@ async def system_dashboard():
             background: rgba(79,70,229,0.3);
             border-radius: 4px;
             margin-left: 0.5rem;
+            flex-shrink: 0;
+        }
+        @media (max-width: 600px) {
+            body { padding: 1rem; }
+            .grid { grid-template-columns: 1fr; }
+            .endpoint-list .method {
+                font-size: 0.62rem;
+                padding: 0.2rem 0.35rem;
+            }
+            .endpoint-path { font-size: 0.78rem; }
         }
     </style>
 </head>
@@ -450,20 +469,24 @@ async def system_dashboard():
             <h2><span>📄</span> Document Pipeline</h2>
             <ul class="endpoint-list">
                 <li>
-                    <span><span class="method method-get">GET</span><span class="endpoint-path">/api/documents</span></span>
-                    <span class="status status-ok"></span>
+                    <span><span class="method method-post">POST</span><span class="endpoint-path">/api/dc/intake/upload/auto</span></span>
+                    <span class="feature-tag">Vault-first</span>
                 </li>
                 <li>
-                    <span><span class="method method-post">POST</span><span class="endpoint-path">/api/documents/upload</span></span>
+                    <span><span class="method method-post">POST</span><span class="endpoint-path">/api/documents/process</span></span>
                     <span class="feature-tag">OCR</span>
                 </li>
                 <li>
-                    <span><span class="method method-get">GET</span><span class="endpoint-path">/api/documents/{id}/analysis</span></span>
+                    <span><span class="method method-get">GET</span><span class="endpoint-path">/api/documents/</span></span>
+                    <span class="status status-ok"></span>
+                </li>
+                <li>
+                    <span><span class="method method-get">GET</span><span class="endpoint-path">/api/documents/{doc_id}/intelligence</span></span>
                     <span class="feature-tag">AI</span>
                 </li>
             </ul>
             <div class="quick-links">
-                <a href="/api/documents" target="_blank">Documents</a>
+                <a href="/api/documents/" target="_blank">Documents</a>
             </div>
         </div>
 
@@ -640,9 +663,22 @@ async def api_summary():
             "document_pipeline": {
                 "status": "active",
                 "endpoints": [
-                    {"method": "GET", "path": "/api/documents", "description": "List uploaded documents"},
-                    {"method": "POST", "path": "/api/documents/upload", "description": "Upload document with OCR"},
-                    {"method": "GET", "path": "/api/documents/{id}/analysis", "description": "Document AI analysis"},
+                    {
+                        "method": "POST",
+                        "path": "/api/dc/intake/upload/auto",
+                        "description": "Canonical vault-first document upload and read",
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/api/documents/process",
+                        "description": "Process an already-vaulted document",
+                    },
+                    {"method": "GET", "path": "/api/documents/", "description": "List vaulted documents"},
+                    {
+                        "method": "GET",
+                        "path": "/api/documents/{doc_id}/intelligence",
+                        "description": "Document intelligence analysis",
+                    },
                 ],
             },
             "court_forms": {

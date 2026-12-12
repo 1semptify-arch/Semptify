@@ -19208,3 +19208,39 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - **Out of scope noticed:** vault export raw logging logged as
   `intake-9ca5051f`; raw exception text in overlay service response messages
   logged as `intake-fb75fb97`.
+
+## 2026-12-12 - Vault-first documents upload API reference corrections (task-d16eb447, crew-backend)
+
+- **Client/docs correction:** both Python SDK document clients, the health
+  system dashboard/API summary, and the documents module docstring no longer
+  advertise nonexistent `POST /api/documents/upload`,
+  `/api/documents/intake_upload`, `/{id}/analysis`, or `/{id}/laws` routes.
+  The documented upload surface is now canonical tenant vault intake plus
+  vaulted-document processing.
+- **Shared surface:** no server routes, response models, or module contracts
+  changed. SDK document clients now use service-level `POST /api/vault/upload`
+  for storage-only upload, canonical `POST /api/dc/intake/upload/auto` for
+  tenant upload+read, `POST /api/documents/process` for processing an
+  already-vaulted document, and the real trailing-slash `GET /api/documents/`
+  list route. `process_vault_document()` and count-shaped `IntakeDocument`
+  results were added in both SDK implementations; the modular SDK legacy
+  `intake_upload(auto_process=False)` branch was removed.
+- **Lock impact:** future SDK/docs changes must not reintroduce
+  `/api/documents/upload` or legacy `/api/intake/upload` as the production
+  upload path. `GET /api/documents/{doc_id}` remains a process-local pipeline
+  detail lookup, not a durable vault-record lookup. In-flight SDK or document
+  center work should rebase around the shared path constants and the
+  vault-first response count shapes.
+- **Regression coverage:** new `tests/test_documents_upload_contract.py`
+  compares SDK paths and health advertisements against live router
+  registrations/contracts and statically scans the scoped files. Verification
+  before commit: `py_compile` clean, ruff clean, guardrail engine all checks
+  passed (with the known contracts-index byte restore), focused pytest
+  `23 passed` (`test_documents_upload_contract`, legacy upload-simple 404,
+  document-center vault intake), live render_mvp uvicorn `/api-summary` 200
+  with the corrected four document-pipeline entries, and IronBee browser
+  checks at 1280px/375px. The dashboard CSS now wraps long endpoint paths and
+  removes the 375px horizontal overflow exposed by the longer canonical URLs.
+- **Out of scope noticed:** broader external SDK auth/API drift logged as
+  `intake-05fa2bad`; stale vault-router header examples logged as
+  `intake-4fb91a9b`.

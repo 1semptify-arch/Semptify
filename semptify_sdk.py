@@ -120,11 +120,37 @@ class Document:
     document_type: str
     file_size: int
     content_type: str
-    created_at: datetime
-    updated_at: datetime
+    created_at: datetime | None
+    updated_at: datetime | None
     storage_provider: str
     storage_path: str
     metadata: dict[str, Any] | None = None
+
+
+@dataclass
+class IntakeDocument:
+    """Canonical vault-first intake result normalized for SDK callers.
+
+    Extraction and issues are count payloads, not detailed server-side
+    tenant-content lists.
+    """
+
+    id: str
+    filename: str
+    status: str
+    document_type: str | None = None
+    vault_id: str | None = None
+    extracted_data: dict[str, Any] | None = None
+    segments: list[dict[str, Any]] | None = None
+    timeline_events: int = 0
+    issues_found: int = 0
+    message: str | None = None
+
+    def __post_init__(self):
+        if self.extracted_data is None:
+            self.extracted_data = {}
+        if self.segments is None:
+            self.segments = []
 
 
 @dataclass
@@ -449,84 +475,95 @@ class AuthClient(BaseClient):
         )
 
 
+VAULT_UPLOAD_PATH = "/api/vault/upload"
+DC_INTAKE_UPLOAD_AUTO_PATH = "/api/dc/intake/upload/auto"
+DOCUMENTS_PROCESS_PATH = "/api/documents/process"
+DOCUMENTS_LIST_PATH = "/api/documents/"
+
+
 class DocumentClient(BaseClient):
     """Document management service client."""
 
-    def upload(self, file_path: str, document_type: str = "general") -> Document:
-        """Upload a document."""
-        with open(file_path, "rb") as f:
-            files = {"file": (Path(file_path).name, f, "application/octet-stream")}
-            data = {"document_type": document_type}
-            response = self.post("/api/documents/upload", files=files, data=data)
+    @staticmethod
+    def _parse_iso_datetime(value: str | None) -> datetime | None:
+        """Parse an API ISO timestamp without inventing a replacement time."""
+        if not value:
+            return None
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
+    @classmethod
+    def _document_from_response(cls, response: dict[str, Any], fallback_filename: str = "") -> Document:
+        """Map the real vault/documents response shapes onto the SDK document model."""
+        uploaded_at = cls._parse_iso_datetime(response.get("uploaded_at") or response.get("created_at"))
+        updated_at = cls._parse_iso_datetime(response.get("updated_at"))
+        filename = response.get("filename") or response.get("original_filename") or fallback_filename
         return Document(
             id=response.get("id", ""),
-            filename=response.get("filename", ""),
-            document_type=response.get("document_type", ""),
+            filename=filename,
+            document_type=response.get("document_type") or response.get("doc_type") or "",
             file_size=response.get("file_size", 0),
-            content_type=response.get("content_type", ""),
-            created_at=datetime.fromisoformat(response.get("created_at", "")),
-            updated_at=datetime.fromisoformat(response.get("updated_at", "")),
+            content_type=response.get("content_type") or response.get("mime_type", ""),
+            created_at=uploaded_at,
+            updated_at=updated_at,
             storage_provider=response.get("storage_provider", ""),
             storage_path=response.get("storage_path", ""),
             metadata=response.get("metadata", {}),
         )
 
-    def intake_upload(self, file_path: str) -> Document:
-        """Upload document through intake engine."""
+    def upload(self, file_path: str, document_type: str = "general", access_token: str | None = None) -> Document:
+        """Upload a document to the tenant vault without running analysis.
+
+        This uses the service-level vault upload route. Use ``intake_upload``
+        for the canonical one-step tenant upload+read flow, or call
+        ``process_vault_document`` with the returned vault id when the full
+        documents pipeline is needed.
+        """
         with open(file_path, "rb") as f:
             files = {"file": (Path(file_path).name, f, "application/octet-stream")}
-            response = self.post("/api/documents/intake_upload", files=files)
+            data = {"document_type": document_type, "access_token": access_token or "auto"}
+            response = self.post(VAULT_UPLOAD_PATH, files=files, data=data)
 
-        return Document(
+        document = self._document_from_response(response, fallback_filename=Path(file_path).name)
+        if not document.document_type:
+            document.document_type = document_type
+        return document
+
+    def intake_upload(self, file_path: str) -> IntakeDocument:
+        """Upload a document through the canonical vault-first intake route."""
+        with open(file_path, "rb") as f:
+            files = {"file": (Path(file_path).name, f, "application/octet-stream")}
+            response = self.post(DC_INTAKE_UPLOAD_AUTO_PATH, files=files)
+
+        return IntakeDocument(
             id=response.get("id", ""),
-            filename=response.get("filename", ""),
-            document_type=response.get("document_type", ""),
-            file_size=response.get("file_size", 0),
-            content_type=response.get("content_type", ""),
-            created_at=datetime.fromisoformat(response.get("created_at", "")),
-            updated_at=datetime.fromisoformat(response.get("updated_at", "")),
-            storage_provider=response.get("storage_provider", ""),
-            storage_path=response.get("storage_path", ""),
-            metadata=response.get("metadata", {}),
+            filename=response.get("filename", Path(file_path).name),
+            status=response.get("status", "received"),
+            document_type=response.get("document_type") or response.get("doc_type"),
+            vault_id=response.get("vault_id"),
+            extracted_data=response.get("extracted_data") or {},
+            segments=response.get("segments") or [],
+            timeline_events=response.get("timeline_events", 0),
+            issues_found=response.get("issues_found", 0),
+            message=response.get("message"),
         )
+
+    def process_vault_document(self, vault_id: str, case_number: str | None = None) -> dict[str, Any]:
+        """Process an already-vaulted document through the documents pipeline."""
+        data = {"vault_id": vault_id}
+        if case_number:
+            data["case_number"] = case_number
+        return self.post(DOCUMENTS_PROCESS_PATH, data=data)
 
     def get(self, document_id: str) -> Document:
-        """Get document information."""
-        response = self.get(f"/api/documents/{document_id}")
-        return Document(
-            id=response.get("id", ""),
-            filename=response.get("filename", ""),
-            document_type=response.get("document_type", ""),
-            file_size=response.get("file_size", 0),
-            content_type=response.get("content_type", ""),
-            created_at=datetime.fromisoformat(response.get("created_at", "")),
-            updated_at=datetime.fromisoformat(response.get("updated_at", "")),
-            storage_provider=response.get("storage_provider", ""),
-            storage_path=response.get("storage_path", ""),
-            metadata=response.get("metadata", {}),
-        )
+        """Get a process-local pipeline document by its ephemeral processing id."""
+        response = BaseClient.get(self, f"/api/documents/{document_id}")
+        return self._document_from_response(response)
 
     def list(self, limit: int = 50, offset: int = 0) -> list[Document]:
         """List documents."""
-        response = self.get("/api/documents", params={"limit": limit, "offset": offset})
-        documents = []
-        for doc_data in response.get("documents", []):
-            documents.append(
-                Document(
-                    id=doc_data.get("id", ""),
-                    filename=doc_data.get("filename", ""),
-                    document_type=doc_data.get("document_type", ""),
-                    file_size=doc_data.get("file_size", 0),
-                    content_type=doc_data.get("content_type", ""),
-                    created_at=datetime.fromisoformat(doc_data.get("created_at", "")),
-                    updated_at=datetime.fromisoformat(doc_data.get("updated_at", "")),
-                    storage_provider=doc_data.get("storage_provider", ""),
-                    storage_path=doc_data.get("storage_path", ""),
-                    metadata=doc_data.get("metadata", {}),
-                )
-            )
-        return documents
+        response = BaseClient.get(self, DOCUMENTS_LIST_PATH)
+        rows = response if isinstance(response, list) else response.get("documents", [])
+        return [self._document_from_response(doc_data) for doc_data in rows[offset : offset + limit]]
 
     def delete(self, document_id: str) -> bool:
         """Delete a document."""
@@ -1084,6 +1121,7 @@ __all__ = [
     "UserInfo",
     "StorageProvider",
     "Document",
+    "IntakeDocument",
     "TimelineEvent",
     "Complaint",
     "Briefcase",
