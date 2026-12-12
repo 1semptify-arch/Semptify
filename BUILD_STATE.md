@@ -12,6 +12,8 @@
 
 **Verified:** `compileall app` clean; focused pytest 87/87 across merge-critical suites (log redaction, seed-cookie proof, function-token + storage-session persistence, runtime profile, onboarding state, vault manager sequence).
 
+**Shipped:** PR #387 squash-merged to main as `e2d941a8` (2026-12-12). Post-merge CI repairs on the train branch: nosec B608 on whitelisted vault UPDATE builder; removed dead-machinery advocate tests (retired `Document` model); retargeted `app/modules/search` document search + `/index` to the vault.db manifest; registered `local_ai` under ProductTier.DEV with a module-level router so contract_route_check passes; de-stubbed four intentional empty returns. All CI checks green at merge (Lint, Test, Security Scan, Dependency Review, Docker, Style Guard, UTC lint). Follow-ups: rewrite advocate consent/scope tests against the vault-backed router; rewrite vault tenant-delete tests (`rewrite-vault-tenant-delete-tests-20261212`).
+
 ## Session — 2026-12-12 — Pretend-success batch delete contained (crew-backend, task task-017870c7)
 
 ### Guardrail Engine Run — 2026-12-12T10:55:37+00:00
