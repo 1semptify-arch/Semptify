@@ -11,9 +11,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.database import get_db_session
 from app.core.utc import utc_now
-from app.models.models import VaultIndexDB
 from app.services import eviction_timeline_store
 
 _TEST_EVENTS: list[SimpleNamespace] = []
@@ -173,7 +171,7 @@ async def test_tenant_timeline_renders_eviction_event(authenticated_client):
     text = response.text
     assert "Court Filing" in text
     assert "▸" in text
-    assert "Evidence" in text
+    assert "Record" in text  # evidence items render the "▸ Record" label (b74ed582 copy)
 
 
 @pytest.mark.anyio
@@ -197,32 +195,114 @@ async def test_legacy_timeline_page_loads_with_eviction_event(authenticated_clie
     assert "is_deadline" in text or "is_evidence" in text
 
 
+@pytest.fixture
+async def godmode_timeline_client(tmp_path, monkeypatch):
+    """GUowner123 client whose vault lives in the god-mode local-disk root —
+    zero-possession seeding goes through the real VaultUploadService."""
+    monkeypatch.setenv("SEMPTIFY_LOCAL_STORAGE_ROOT", str(tmp_path / "local_cloud"))
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.core.cookie_auth import sign_user_id
+    from app.core.database import get_engine
+    from app.core.key_derivation import encrypt_value as _encrypt_string
+    from app.core.oauth_token_manager import OAuthToken, token_manager
+    from app.main import app
+    from app.models.models import Session as SessionModel, StorageConfig, User
+    from app.services.storage.local_disk import DEV_TOKEN
+
+    user_id = "GUowner123"
+    engine = get_engine()
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        session.add(
+            User(
+                id=user_id,
+                primary_provider="google_drive",
+                storage_user_id=user_id,
+                default_role="user",
+            )
+        )
+        session.add(
+            SessionModel(
+                user_id=user_id,
+                provider="google_drive",
+                access_token_encrypted=_encrypt_string(DEV_TOKEN, user_id),
+                refresh_token_encrypted=_encrypt_string("mock_refresh", user_id),
+                authenticated_at=utc_now(),
+                last_activity=utc_now(),
+            )
+        )
+        session.add(
+            StorageConfig(
+                user_id=user_id,
+                primary_provider="google_drive",
+                connected_providers="google_drive",
+            )
+        )
+        await session.commit()
+
+    token_manager.store_token(
+        user_id,
+        OAuthToken(
+            access_token=DEV_TOKEN,
+            refresh_token="mock_refresh",
+            expires_at=None,
+            provider="google_drive",
+        ),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        cookies={"semptify_uid": sign_user_id(user_id)},
+    ) as ac:
+        yield ac
+        token_manager.tokens.pop(user_id, None)
+
+
 @pytest.mark.anyio
-async def test_vault_document_appears_in_unified_timeline(authenticated_client):
-    """A vault-index document appears in the unified timeline using event_date."""
+async def test_vault_document_appears_in_unified_timeline(godmode_timeline_client, monkeypatch):
+    """A vault document appears in the unified timeline using event_date.
+
+    Zero-possession: the document is seeded by uploading through the real
+    VaultUploadService into the god-mode vault; there is no server-side
+    manifest table to insert into anymore.
+    """
     user_id = "GUowner123"
 
+    import app.services.vault_upload_service as vus
+    from app.services.storage.local_disk import DEV_TOKEN
+    from app.services.vault_upload_service import VaultUploadService
+
+    service = VaultUploadService()
+    monkeypatch.setattr(vus, "_vault_service", service)
+
     event_date = utc_now() - timedelta(days=10)
-    doc = VaultIndexDB(
-        vault_id="doc-vault-001",
+    doc = await service.upload(
         user_id=user_id,
         filename="notice_to_quit.pdf",
-        safe_filename="notice_to_quit.pdf",
-        sha256_hash="a" * 64,
-        file_size=1234,
+        content=b"%PDF-1.4 test notice bytes",
         mime_type="application/pdf",
-        storage_path="/vault/notice_to_quit.pdf",
-        storage_provider="local",
         document_type="eviction_notice",
-        integrity_status="verified",
-        uploaded_at=utc_now(),
-        event_date=event_date,
-        received_date=event_date,
+        storage_provider="google_drive",
+        access_token=DEV_TOKEN,
+        source_module="test",
     )
-    async with get_db_session() as db:
-        db.add(doc)
+    # event_date/received_date are tenant-editable manifest fields — set them
+    # through the canonical update path.
+    await service.update_document(
+        user_id,
+        doc.vault_id,
+        event_date=event_date.isoformat(),
+        received_date=event_date.isoformat(),
+        access_token=DEV_TOKEN,
+        storage_provider="google_drive",
+    )
 
-    response = await authenticated_client.post(
+    response = await godmode_timeline_client.post(
         "/api/timeline/unified",
         json={"item_types": ["document"]},
     )

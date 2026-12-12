@@ -27,12 +27,12 @@ from fastapi.responses import JSONResponse, Response
 logger = logging.getLogger(__name__)
 
 
-async def stream_vault_document(vault_id: str, download: bool = False):
-    """Stream an immutable vault document's content.
+async def stream_vault_document(owner_user_id: str, vault_id: str, download: bool = False):
+    """Stream an immutable vault document's content for a validated share.
 
-    Resolves document metadata via the vault index, obtains the owner's
-    storage token for non-local providers, and returns the bytes with
-    inline/attachment disposition. Never writes — read path only.
+    The caller must prove share scope first and pass the share owner's user id.
+    Metadata and bytes are then resolved only inside that owner's vault — a
+    foreign vault_id is indistinguishable from a missing one. Never writes.
 
     Returns a Response (bytes) or a JSONResponse error the caller returns
     as-is.
@@ -42,14 +42,14 @@ async def stream_vault_document(vault_id: str, download: bool = False):
     from app.services.vault_upload_service import get_vault_service
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(owner_user_id, vault_id)
     if not doc:
         return JSONResponse(status_code=404, content={"error": "document_not_found"})
 
     access_token: str | None = None
     if doc.storage_provider != "local":
         async with get_db_session() as db:
-            _, token_obj, _ = await ensure_valid_token(doc.user_id, db)
+            _, token_obj, _ = await ensure_valid_token(owner_user_id, db)
             access_token = token_obj.access_token if token_obj else None
         if not access_token:
             return JSONResponse(
@@ -60,7 +60,7 @@ async def stream_vault_document(vault_id: str, download: bool = False):
                 },
             )
 
-    content = await vault_service.get_document_content(vault_id, access_token)
+    content = await vault_service.get_document_content(owner_user_id, vault_id, access_token)
     if not content:
         return JSONResponse(status_code=404, content={"error": "document_content_unavailable"})
 

@@ -196,7 +196,7 @@ async def validate_file(filename: str, file_size_bytes: int | None = None) -> JS
 
 
 @router.post("/api/mndes/validate")
-async def validate_vault_files(request: MNDESValidateRequest) -> JSONResponse:
+async def validate_vault_files(request: MNDESValidateRequest, req: Request) -> JSONResponse:
     """
     Validate a batch of vault files for MNDES compliance.
 
@@ -221,10 +221,14 @@ async def validate_vault_files(request: MNDESValidateRequest) -> JSONResponse:
     compliant_count = 0
     jury_eligible_count = 0
 
+    user_id = _extract_user_id(req)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
     vault_service = get_vault_service()
 
     for vault_id in request.vault_ids:
-        doc = vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         filename = doc.filename if doc else vault_id
         file_size = doc.file_size if doc else None
         result = mndes_validator.validate_for_mndes(filename, file_size)
@@ -306,14 +310,16 @@ async def create_exhibit_package(
         raise HTTPException(status_code=401, detail="Authentication required")
 
     _vault_service = get_vault_service()
-    vault_docs = [
-        {
-            "vault_id": vid,
-            "filename": doc.filename if (doc := _vault_service.get_document(vid)) else vid,
-            "file_size_bytes": doc.file_size if (doc := _vault_service.get_document(vid)) else None,
-        }
-        for vid in request.vault_ids
-    ]
+    vault_docs = []
+    for vid in request.vault_ids:
+        doc = await _vault_service.get_document(user_id, vid)
+        vault_docs.append(
+            {
+                "vault_id": vid,
+                "filename": doc.filename if doc else vid,
+                "file_size_bytes": doc.file_size if doc else None,
+            }
+        )
 
     try:
         package = await mndes_exhibit_service.create_package(request, vault_docs, user_id)

@@ -26,8 +26,8 @@ Overlay Integration (2026-06-29):
 
 Review State (2026-07-25):
   Field confirm/correct state and a manual verification status are persisted in
-  `VaultIndexDB.review_state_json` so the verification checklist survives reloads
-  and the "Verified"/"Mismatched" filters are meaningful.
+  the tenant vault.db `documents.review_state_json` so the verification checklist
+  survives reloads and the "Verified"/"Mismatched" filters are meaningful.
 
 Sharing (2026-07-25):
   The Share verb creates a DOCUMENT_SHARE overlay in the owner's cloud vault
@@ -63,18 +63,11 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Document Center"])
 
-ALLOWED_DOCUMENT_TYPES: frozenset[str] = frozenset(
-    {
-        "lease",
-        "notice_to_vacate",
-        "repair_request",
-        "rent_receipt",
-        "move_in_inspection",
-        "court_summons",
-        "correspondence",
-        "other",
-    }
-)
+# The document-type vocabulary has exactly one owner: app.core.document_types.
+# Do not fork this list in routers, migrations, or UI code.
+from app.core.document_types import DOCUMENT_TYPES as _DOCUMENT_TYPES_SSOT
+
+ALLOWED_DOCUMENT_TYPES: frozenset[str] = frozenset(_DOCUMENT_TYPES_SSOT)
 
 # Locked verification-state vocabulary — mirrors the vault.db
 # `documents.verification_state` CHECK constraint (schema handoff). Every DC
@@ -510,36 +503,24 @@ async def dc_list_documents(request: Request) -> JSONResponse:
         return JSONResponse(status_code=401, content={"error": "not_authenticated"})
 
     vault_docs: list = []
+    processed_count = 0
     try:
         from app.services.vault_upload_service import get_vault_service
 
         vault_service = get_vault_service()
+        # The service is the vault.db-backed manifest now. One remote read
+        # supplies both the rows and their review/type state; there is no
+        # server-side mirror to merge or reconcile.
         vault_docs = await vault_service.get_user_documents(user_id)
+        processed_count = await vault_service.get_processed_count(user_id)
     except Exception as vault_err:
         logger.warning("DC list: vault fetch failed for user=%s: %s", user_id, vault_err)
 
-    index_result = await _vault_doc_index(user_id)
-
     filed: list[dict] = []
     pending: list[dict] = []
-    seen_ids: set[str] = set()
     for doc in vault_docs:
-        seen_ids.add(doc.vault_id)
-        item = _list_item_for_doc(doc, index_result)
+        item = _list_item_for_doc(doc)
         (pending if item["verification_state"] == "unverified" else filed).append(item)
-
-    # Index rows with no Postgres file record — still canonical documents.
-    if index_result is not None:
-        for vault_id, row in index_result[0].items():
-            if vault_id in seen_ids:
-                continue
-            item = _list_item_for_row(vault_id, row)
-            (pending if row["verification_state"] == "unverified" else filed).append(item)
-
-    if index_result is not None:
-        processed_count = index_result[1]
-    else:
-        processed_count = sum(1 for d in vault_docs if getattr(d, "processed", False))
 
     return JSONResponse(
         {
@@ -565,88 +546,26 @@ def _verification_status_for_doc(doc) -> str:
 
     Emits the locked vault.db vocabulary (``unverified``/``in_review``/
     ``verified``/``mismatched``). A manually-set status in
-    `review_state_json` takes precedence; otherwise fall back to the
-    document's registry/processing flags (legacy derivation — used only
-    when the tenant's vault.db index is unavailable).
+    `review_state_json` takes precedence; otherwise the vault.db
+    `verification_state` column governs. Certification (registry_id) is
+    deliberately NOT evidence of verification — a certified upload still
+    lands in the pending lane until its content is reviewed.
     """
     review_state = _review_state_for_doc(doc)
     manual_status = _normalize_verification_state(review_state.get("manual_status"))
     if manual_status in VERIFICATION_STATES:
         return manual_status
-    if doc.registry_id:
-        return "verified"
+    column_state = _normalize_verification_state(getattr(doc, "verification_state", None))
+    if column_state in VERIFICATION_STATES:
+        return column_state
     if doc.processed:
         return "in_review"
     return "unverified"
 
 
-async def _vault_doc_index(user_id: str) -> tuple[dict[str, dict], int] | None:
-    """Read the tenant's vault.db document index + processed counter.
-
-    Returns ``(documents_by_id, processed_document_count)`` when the tenant's
-    vault.db is reachable, or ``None`` when it isn't (local storage,
-    unprovisioned vault, missing token, read failure). ``documents`` is the
-    Document Center's canonical index per the schema handoff — only the
-    intake pipeline writes it, so a row exists only for documents that have
-    entered the confirm loop.
-    """
-    try:
-        from app.core.user_context import build_context_for_user_id
-        from app.sdk.vault import VaultDbError, read_remote
-        from app.services.storage import get_provider
-
-        user = await build_context_for_user_id(user_id)
-        if user is None or user.provider.value == "local":
-            return None
-        storage = get_provider(user.provider.value, access_token=user.access_token)
-
-        def work(conn):
-            conn.row_factory = lambda cur, row: {
-                col[0]: row[i] for i, col in enumerate(cur.description)
-            }
-            docs = {
-                r["id"]: r
-                for r in conn.execute(
-                    "SELECT id, name, doc_type, verification_state,"
-                    " uploaded_at, has_text_layer FROM documents"
-                ).fetchall()
-            }
-            meta = conn.execute(
-                "SELECT value FROM vault_meta WHERE key = 'processed_document_count'"
-            ).fetchone()
-            count = int(meta["value"]) if meta and meta["value"] else 0
-            return docs, count
-
-        try:
-            return await read_remote(storage, work, default=None)
-        except VaultDbError as e:
-            logger.warning("DC list: vault.db read failed for user=%s: %s", user_id, e)
-            return None
-    except Exception as e:
-        logger.debug("DC list: vault.db unavailable for user=%s: %s", user_id, e)
-        return None
-
-
-def _list_item_for_doc(doc, index_result) -> dict:
-    """Build one rail item for a Postgres-indexed vault file.
-
-    State precedence: the tenant's explicit manual_status > the vault.db
-    `documents` row (canonical index) > legacy Postgres derivation when the
-    index is unavailable > ``unverified`` when the index is live but ingest
-    has not registered the file (uploaded, never through the confirm loop).
-    """
-    index = index_result[0] if index_result is not None else None
-    row = index.get(doc.vault_id) if index else None
-
-    manual = _normalize_verification_state(_review_state_for_doc(doc).get("manual_status"))
-    if manual in VERIFICATION_STATES:
-        state = manual
-    elif row is not None:
-        state = row["verification_state"]
-    elif index is not None:
-        state = "unverified"
-    else:
-        state = _verification_status_for_doc(doc)
+def _list_item_for_doc(doc) -> dict:
+    """Build one rail item from the tenant's vault.db manifest row."""
+    state = _verification_status_for_doc(doc)
 
     uploaded_raw = doc.uploaded_at
     if isinstance(uploaded_raw, str):
@@ -660,28 +579,9 @@ def _list_item_for_doc(doc, index_result) -> dict:
         "id": doc.vault_id,
         "filename": doc.filename,
         "uploaded_at": uploaded_str,
-        "document_type": (row["doc_type"] if row else None) or doc.document_type or "",
+        "document_type": doc.document_type or "",
         "overlay_count": None,
         "verification_state": state,
-    }
-
-
-def _list_item_for_row(vault_id: str, row: dict) -> dict:
-    """Build one rail item for a vault.db row with no Postgres file record.
-
-    Rare integrity gap (index row survives a deleted vault-index entry) —
-    the document is still listed rather than hidden; the viewer already
-    reports an unreadable file honestly if it is selected.
-    """
-    return {
-        "id": vault_id,
-        "filename": row["name"],
-        "uploaded_at": row["uploaded_at"],
-        "document_type": row["doc_type"] or "",
-        "overlay_count": None,
-        "verification_state": row["verification_state"],
-        "has_text_layer": bool(row["has_text_layer"]),
-        "index_only": True,
     }
 
 
@@ -780,7 +680,7 @@ async def dc_get_overlays(vault_id: str, request: Request) -> JSONResponse:
 
         vault_service = get_vault_service()
 
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
@@ -816,7 +716,7 @@ async def dc_reprocess_deep_ocr(vault_id: str, request: Request) -> JSONResponse
 
         vault_service = get_vault_service()
 
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
@@ -905,7 +805,7 @@ async def dc_view_document(vault_id: str, request: Request):
 
         vault_service = get_vault_service()
 
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
@@ -925,7 +825,7 @@ async def dc_view_document(vault_id: str, request: Request):
                     },
                 )
 
-        content = await vault_service.get_document_content(vault_id, access_token)
+        content = await vault_service.get_document_content(user_id, vault_id, access_token)
         if not content:
             return JSONResponse(status_code=404, content={"error": "document_content_unavailable"})
 
@@ -964,7 +864,7 @@ async def dc_get_word_boxes(vault_id: str, request: Request) -> JSONResponse:
         from app.services.vault_upload_service import get_vault_service
 
         vault_service = get_vault_service()
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
@@ -984,7 +884,7 @@ async def dc_get_word_boxes(vault_id: str, request: Request) -> JSONResponse:
                     },
                 )
 
-        content = await vault_service.get_document_content(vault_id, access_token)
+        content = await vault_service.get_document_content(user_id, vault_id, access_token)
         if not content:
             return JSONResponse(status_code=404, content={"error": "document_content_unavailable"})
 
@@ -1163,7 +1063,7 @@ async def dc_set_document_type(vault_id: str, request: Request) -> JSONResponse:
 
         vault_service = get_vault_service()
 
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
@@ -1178,6 +1078,7 @@ async def dc_set_document_type(vault_id: str, request: Request) -> JSONResponse:
 
         if document_type:
             updated_doc = await vault_service.update_document_type(
+                user_id,
                 vault_id,
                 document_type,
                 access_token=access_token,
@@ -1185,7 +1086,7 @@ async def dc_set_document_type(vault_id: str, request: Request) -> JSONResponse:
             )
         else:
             # Clear the type — write None directly; no classification overlay needed
-            updated_doc = await vault_service.index.update(vault_id, document_type=None)
+            updated_doc = await vault_service.update_document(user_id, vault_id, document_type=None, access_token=access_token, storage_provider=doc.storage_provider)
 
         if not updated_doc:
             return JSONResponse(status_code=500, content={"error": "update_failed"})
@@ -1242,7 +1143,7 @@ async def dc_get_review_state(vault_id: str, request: Request) -> JSONResponse:
         from app.services.vault_upload_service import get_vault_service
 
         vault_service = get_vault_service()
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
@@ -1296,7 +1197,7 @@ async def dc_post_review_state(vault_id: str, request: Request) -> JSONResponse:
         from app.services.vault_upload_service import get_vault_service
 
         vault_service = get_vault_service()
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
@@ -1310,8 +1211,8 @@ async def dc_post_review_state(vault_id: str, request: Request) -> JSONResponse:
         if manual_status is not None:
             review_state["manual_status"] = manual_status
 
-        await vault_service.index.update(vault_id, review_state_json=json.dumps(review_state))
-        updated_doc = await vault_service.get_document(vault_id)
+        await vault_service.update_document(user_id, vault_id, review_state_json=json.dumps(review_state))
+        updated_doc = await vault_service.get_document(user_id, vault_id)
 
         event_bus.publish_sync(
             EventType.REVIEW_STATE_SAVED,
@@ -1371,7 +1272,7 @@ async def dc_share_document(vault_id: str, request: Request) -> JSONResponse:
         from app.services.vault_upload_service import get_vault_service
 
         vault_service = get_vault_service()
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
@@ -1427,7 +1328,7 @@ async def dc_list_shares(vault_id: str, request: Request) -> JSONResponse:
         from app.services.vault_upload_service import get_vault_service
 
         vault_service = get_vault_service()
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
@@ -1528,7 +1429,7 @@ async def dc_shared_document_content(share_token: str, request: Request):
         from app.services.shared_document_stream import stream_vault_document
 
         download = bool(request.query_params.get("download")) or share.scope == "download"
-        return await stream_vault_document(share.vault_id, download=download)
+        return await stream_vault_document(share.owner_user_id, share.vault_id, download=download)
     except Exception as e:
         logger.error("DC shared content error token=%s: %s", share_token, e, exc_info=True)
         return JSONResponse(status_code=500, content={"error": "shared_content_failed", "detail": str(e)})
@@ -1607,7 +1508,7 @@ async def dc_read(vault_id: str, request: Request) -> JSONResponse:
     from app.services.vault_upload_service import get_vault_service
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(user_id, vault_id)
     if not doc:
         return JSONResponse(status_code=404, content={"error": "document_not_found"})
     if doc.user_id != user_id:
@@ -1649,7 +1550,7 @@ async def dc_read_page(vault_id: str, request: Request):
     from app.services.vault_upload_service import get_vault_service
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(user_id, vault_id)
     if not doc or doc.user_id != user_id:
         from app.core.navigation import navigation
         from app.core.ssot_guard import ssot_redirect

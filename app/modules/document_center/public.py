@@ -197,12 +197,12 @@ async def _run_extraction(user_id: str, vault_id: str) -> None:
 
     vault_service = get_vault_service()
     try:
-        doc = await vault_service.get_document(vault_id)
+        doc = await vault_service.get_document(user_id, vault_id)
         if not doc or doc.user_id != user_id:
             return
 
         access_token = await _resolve_token(user_id)
-        content = await vault_service.get_document_content(vault_id, access_token=access_token)
+        content = await vault_service.get_document_content(user_id, vault_id, access_token=access_token)
         if not content:
             logger.warning("first-read: no content for vault_id=%s — extraction abandoned", vault_id)
             return
@@ -223,6 +223,7 @@ async def _run_extraction(user_id: str, vault_id: str) -> None:
         payload["page_count"] = getattr(doc, "page_count", None)
 
         await vault_service.mark_processed(
+            owner_user_id=user_id,
             vault_id=vault_id,
             extracted_data=payload,
             access_token=access_token,
@@ -247,7 +248,7 @@ async def ensure_first_read(user_id: str, vault_id: str) -> dict[str, Any]:
     from app.services.vault_upload_service import get_vault_service
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(user_id, vault_id)
     if not doc:
         return {"status": "error", "error": "document_not_found"}
     if doc.user_id != user_id:
@@ -296,7 +297,7 @@ async def read_summary(user_id: str, vault_id: str) -> dict[str, Any] | None:
     from app.services.vault_upload_service import get_vault_service
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(user_id, vault_id)
     if not doc or doc.user_id != user_id:
         return None
 

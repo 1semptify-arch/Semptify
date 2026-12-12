@@ -94,7 +94,7 @@ class DataDeletionManager:
         """Get all deletion requests for a user."""
         return [req for req in self.requests.values() if req.user_id == user_id]
 
-    def execute_deletion(self, request_id: str) -> bool:
+    async def execute_deletion(self, request_id: str) -> bool:
         """Execute a deletion request."""
         request = self.requests.get(request_id)
         if not request:
@@ -110,13 +110,13 @@ class DataDeletionManager:
 
         try:
             if request.scope == DeletionScope.SINGLE_DOCUMENT:
-                success = self._delete_single_document(request)
+                success = await self._delete_single_document(request)
             elif request.scope == DeletionScope.ALL_DOCUMENTS:
-                success = self._delete_all_documents(request)
+                success = await self._delete_all_documents(request)
             elif request.scope == DeletionScope.USER_DATA:
-                success = self._delete_user_data(request)
+                success = await self._delete_user_data(request)
             elif request.scope == DeletionScope.COMPLETE_ACCOUNT:
-                success = self._delete_complete_account(request)
+                success = await self._delete_complete_account(request)
             else:
                 raise ValueError(f"Unknown deletion scope: {request.scope}")
 
@@ -140,7 +140,7 @@ class DataDeletionManager:
             logger.error(f"Error executing deletion request {request_id}: {e}")
             return False
 
-    def _delete_single_document(self, request: DeletionRequest) -> bool:
+    async def _delete_single_document(self, request: DeletionRequest) -> bool:
         """Delete a single document."""
         if not request.target_id:
             raise ValueError("Document ID required for single document deletion")
@@ -152,7 +152,7 @@ class DataDeletionManager:
             vault_service = get_vault_service()
 
             # Delete from vault
-            success = vault_service.delete_document(request.target_id, request.user_id)
+            success = await vault_service.delete_document(request.user_id, request.target_id)
 
             if success:
                 request.audit_log.append(f"Deleted document {request.target_id} from vault")
@@ -178,7 +178,7 @@ class DataDeletionManager:
             request.audit_log.append(f"Error deleting document {request.target_id}: {str(e)}")
             raise
 
-    def _delete_all_documents(self, request: DeletionRequest) -> bool:
+    async def _delete_all_documents(self, request: DeletionRequest) -> bool:
         """Delete all documents for a user."""
         try:
             # Get vault service
@@ -187,14 +187,14 @@ class DataDeletionManager:
             vault_service = get_vault_service()
 
             # Get all user documents
-            documents = vault_service.get_user_documents(request.user_id)
+            documents = await vault_service.get_user_documents(request.user_id)
 
             deleted_count = 0
             failed_count = 0
 
             for doc in documents:
                 try:
-                    success = vault_service.delete_document(doc.vault_id, request.user_id)
+                    success = await vault_service.delete_document(request.user_id, doc.vault_id)
                     if success:
                         deleted_count += 1
                         request.audit_log.append(f"Deleted document {doc.vault_id} ({doc.filename})")
@@ -226,7 +226,7 @@ class DataDeletionManager:
             request.audit_log.append(f"Error deleting all documents: {str(e)}")
             raise
 
-    def _delete_user_data(self, request: DeletionRequest) -> bool:
+    async def _delete_user_data(self, request: DeletionRequest) -> bool:
         """Delete user data (excluding documents)."""
         try:
             # Delete user preferences, settings, and other metadata
@@ -269,15 +269,15 @@ class DataDeletionManager:
             request.audit_log.append(f"Error deleting user data: {str(e)}")
             raise
 
-    def _delete_complete_account(self, request: DeletionRequest) -> bool:
+    async def _delete_complete_account(self, request: DeletionRequest) -> bool:
         """Delete complete user account including all data."""
         try:
             # Delete all documents first
-            docs_success = self._delete_all_documents(request)
+            docs_success = await self._delete_all_documents(request)
             request.audit_log.append("Document deletion completed for account deletion")
 
             # Delete user data
-            data_success = self._delete_user_data(request)
+            data_success = await self._delete_user_data(request)
             request.audit_log.append("User data deletion completed for account deletion")
 
             # Additional cleanup
@@ -405,6 +405,6 @@ def request_account_deletion(user_id: str, reason: str = "") -> str:
     )
 
 
-def execute_deletion_request(request_id: str) -> bool:
+async def execute_deletion_request(request_id: str) -> bool:
     """Execute a deletion request."""
-    return deletion_manager.execute_deletion(request_id)
+    return await deletion_manager.execute_deletion(request_id)

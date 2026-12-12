@@ -29,7 +29,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
 from app.core.utc import utc_now
-from app.models.models import Document, User
+from app.models.models import User
+
+@dataclass
+class CaseDocument:
+    """Zero-possession adapter — one tenant vault document plus its extracted
+    text, shaped for the extraction helpers below. Built from the tenant's
+    own vault.db manifest and DOCUMENT_EXTRACTION overlays; no server-side
+    document table is involved."""
+
+    id: str
+    filename: str
+    original_filename: str
+    document_type: str | None
+    description: str
+    uploaded_at: datetime | None
+    extracted_text: str = ""
+
+
 
 # =============================================================================
 # Minnesota Court Compliance Rules
@@ -428,7 +445,7 @@ class EvictionCaseBuilder:
         result = await session.execute(select(User).where(User.id == user_id))
         return result.scalar_one_or_none()
 
-    async def _extract_tenant_info(self, session: AsyncSession, user: User, documents: list[Document]) -> ExtractedTenantInfo:
+    async def _extract_tenant_info(self, session: AsyncSession, user: User, documents: list[CaseDocument]) -> ExtractedTenantInfo:
         """Extract tenant info from user profile and documents."""
         # Start with what we know from user profile
         tenant = ExtractedTenantInfo(
@@ -492,14 +509,52 @@ class EvictionCaseBuilder:
 
         return tenant
 
-    async def _get_documents(self, session: AsyncSession, user_id: str) -> list[Document]:
-        """Get all documents for user."""
-        result = await session.execute(
-            select(Document).where(Document.user_id == user_id).order_by(Document.uploaded_at.desc())
-        )
-        return list(result.scalars().all())
+    async def _get_documents(self, session: AsyncSession, user_id: str) -> list[CaseDocument]:
+        """Get all documents for user from their own vault.
 
-    def _build_evidence_list(self, documents: list[Document]) -> list[EvidenceItem]:
+        Zero-possession: metadata comes from the tenant's vault.db manifest
+        and extracted text from the tenant's DOCUMENT_EXTRACTION overlays via
+        the Document Center public surface. ``session`` is accepted for
+        signature compatibility and not used."""
+        _ = session
+        from app.core.utc import parse_iso
+        from app.services.vault_upload_service import get_vault_service
+
+        try:
+            vault_docs = await get_vault_service().get_user_documents(user_id)
+        except Exception:
+            return []
+
+        try:
+            from app.modules.document_center.public import read_summary
+        except Exception:
+            read_summary = None
+
+        documents: list[CaseDocument] = []
+        for vault_doc in sorted(vault_docs, key=lambda d: d.uploaded_at or "", reverse=True):
+            text = ""
+            if read_summary is not None:
+                try:
+                    summary = await read_summary(user_id, vault_doc.vault_id)
+                    if summary and summary.get("read"):
+                        text = str(summary["read"].get("text") or "")
+                except Exception:
+                    text = ""
+            uploaded_dt = parse_iso(vault_doc.uploaded_at) if vault_doc.uploaded_at else None
+            documents.append(
+                CaseDocument(
+                    id=vault_doc.vault_id,
+                    filename=vault_doc.safe_filename,
+                    original_filename=vault_doc.filename or vault_doc.safe_filename,
+                    document_type=vault_doc.document_type,
+                    description=vault_doc.description or "",
+                    uploaded_at=uploaded_dt,
+                    extracted_text=text,
+                )
+            )
+        return documents
+
+    def _build_evidence_list(self, documents: list[CaseDocument]) -> list[EvidenceItem]:
         """Build evidence list with exhibit labels."""
         evidence = []
         exhibit_num = 0
@@ -522,7 +577,7 @@ class EvictionCaseBuilder:
 
         return evidence
 
-    def _determine_relevance(self, doc: Document) -> str:
+    def _determine_relevance(self, doc: CaseDocument) -> str:
         """Determine why a document is relevant to the case."""
         doc_type = (doc.document_type or "").lower()
 
@@ -538,7 +593,7 @@ class EvictionCaseBuilder:
 
         return relevance_map.get(doc_type, "Supporting evidence")
 
-    def _extract_landlord_info(self, documents: list[Document]) -> ExtractedLandlordInfo | None:
+    def _extract_landlord_info(self, documents: list[CaseDocument]) -> ExtractedLandlordInfo | None:
         """Extract landlord info from documents."""
         import re
 
@@ -580,7 +635,7 @@ class EvictionCaseBuilder:
 
         return ExtractedLandlordInfo(name="")
 
-    def _extract_notice_info(self, documents: list[Document]) -> EvictionNoticeInfo | None:
+    def _extract_notice_info(self, documents: list[CaseDocument]) -> EvictionNoticeInfo | None:
         """Extract eviction notice info from documents."""
         import re
 
@@ -645,7 +700,7 @@ class EvictionCaseBuilder:
 
         return list(reversed(await list_events_for_user_id(user_id)))
 
-    def _build_timeline(self, events: list, documents: list[Document]) -> list[TimelineEntry]:
+    def _build_timeline(self, events: list, documents: list[CaseDocument]) -> list[TimelineEntry]:
         """Build timeline for court narrative."""
         timeline = []
         {d.id: d for d in documents}

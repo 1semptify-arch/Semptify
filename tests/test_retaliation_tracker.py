@@ -155,6 +155,6 @@ def test_suggest_from_documents_maps_recognized_types():
 
 
 def test_suggest_from_documents_resolves_mapped_subtype_labels():
-    for s in suggest_from_documents([{"id": "x", "doc_type": "non_renewal"}]):
+    for s in suggest_from_documents([{"id": "x", "doc_type": "notice_to_vacate"}]):
         assert s["suggested_subtype"] in ADVERSE_SUBTYPES
         assert s["subtype_label"] == ADVERSE_SUBTYPES[s["suggested_subtype"]]

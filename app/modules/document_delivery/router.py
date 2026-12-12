@@ -15,7 +15,6 @@ Routes:
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -34,7 +33,6 @@ from app.models.document_delivery_models import (
     SignDocumentRequest,
     SignDocumentResponse,
 )
-from app.models.models import Document
 from app.services.document_delivery_service import get_delivery_service
 
 router = APIRouter(prefix="/api/delivery", tags=["Document Delivery"])
@@ -139,16 +137,13 @@ async def send_document(
     # Get recipient name (per SSOT privacy rule, name is PII in recipient's vault)
     recipient_name = recipient_id
 
-    # Look up document metadata from DB (sha256_hash and filename are stored at upload time)
-    doc_result = await db.execute(
-        select(Document).where(
-            Document.id == document_id,
-            Document.user_id == user.user_id,
-        )
-    )
-    doc = doc_result.scalar_one_or_none()
+    # Look up document metadata from the sender's own vault.db manifest —
+    # the only place sha256/filename are stored (zero-possession).
+    from app.services.vault_upload_service import get_vault_service
+
+    doc = await get_vault_service().get_document(user.user_id, document_id)
     if doc:
-        document_filename = doc.filename
+        document_filename = doc.filename or doc.safe_filename
         document_hash = doc.sha256_hash
     else:
         raise HTTPException(

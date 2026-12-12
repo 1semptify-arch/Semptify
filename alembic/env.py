@@ -19,7 +19,6 @@ from app.models.models import (
     Complaint,
     Contact,
     ContactInteraction,
-    Document,
     FraudAnalysisResult,
     JournalEntry,
     LinkedProvider,
