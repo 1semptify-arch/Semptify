@@ -91,6 +91,23 @@ def test_default_storage_error_detail_is_user_safe():
     _assert_no_provider_secret(str(exc_info.value.detail))
 
 
+@pytest.mark.parametrize(
+    ("raw_message", "expected_status"),
+    [
+        ("401 Unauthorized: access token expired", 401),
+        ("403 access denied for this file", 403),
+        ("Forbidden: access denied for this file", 403),
+        ("access token expired", 401),
+        ("provider timeout", 500),
+    ],
+)
+def test_storage_error_status_precedence(raw_message, expected_status):
+    with pytest.raises(HTTPException) as exc_info:
+        raise_for_storage_error(RuntimeError(raw_message))
+
+    assert exc_info.value.status_code == expected_status
+
+
 def test_storage_error_does_not_chain_raw_provider_exception():
     with pytest.raises(HTTPException) as exc_info:
         try:
@@ -163,6 +180,33 @@ def test_vault_upload_http_response_never_contains_raw_provider_text(monkeypatch
     serialized = json.dumps(body)
     assert body["detail"] == "Upload failed"
     assert body["error"]["message"] == "Upload failed"
+    _assert_no_provider_secret(serialized)
+
+
+def test_vault_upload_http_response_classifies_access_denied_as_permission(monkeypatch):
+    vault_router = importlib.import_module("app.modules.vault.router")
+
+    class PermissionDeniedVaultService:
+        async def upload(self, **kwargs):
+            raise RuntimeError("403 access denied: " + PROVIDER_SECRET)
+
+    monkeypatch.setattr(vault_router, "HAS_VAULT_SERVICE", True)
+    monkeypatch.setattr(vault_router, "get_vault_service", lambda: PermissionDeniedVaultService())
+    app = _build_vault_test_app(vault_router)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/vault/upload",
+            files={"file": ("lease.pdf", b"pdf-bytes", "application/pdf")},
+            data={"access_token": "valid-test-token"},
+        )
+
+    assert response.status_code == 403
+    body = response.json()
+    serialized = json.dumps(body)
+    expected_detail = "Your storage didn't allow that action. Reconnect your storage or check its permissions, then try again."
+    assert body["detail"] == expected_detail
+    assert body["error"]["message"] == expected_detail
     _assert_no_provider_secret(serialized)
 
 

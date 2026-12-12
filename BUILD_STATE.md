@@ -1,3 +1,15 @@
+## Session — 2026-12-12 — Storage error status precedence fixed (crew-backend, task task-f980a2cc)
+
+**Changed:** `raise_for_storage_error` now checks explicit 401/Unauthorized signals first, explicit 403/Forbidden signals second, and only then the broad `access` fallback. Provider permission failures such as `403 access denied` therefore surface as 403 permission responses instead of 401 storage-renewal responses. Regression coverage exercises 401, explicit 403, explicit Forbidden, access-only fallback, plain 500 classification, and the real `/api/vault/upload` exception path while continuing to assert that raw provider text is never exposed.
+
+**Lock impact:** API-visible classification change limited to storage exceptions whose text contains both an explicit 403/Forbidden signal and broad `access` wording. No route path, schema, function signature, response body shape, env var, port, or module contract changed. Queue scan found no other open/in-progress dependent task needing a note.
+
+**Verified:** `py_compile` PASS for `app/core/request_utils.py` and `tests/test_request_utils.py`; Ruff PASS on the same files; focused pytest `tests/test_request_utils.py -k 'not sidebar_upload_error_response'` -> 12 passed, 1 deselected. Full-file pytest -> 12 passed, 1 failed only in the pre-existing stale sidebar seam described below. Runtime HTTP probe on the registered ad-hoc port 8025 posted a multipart upload to a dependency-overridden local vault-route harness and returned 403 with the safe permission message and no provider secret (traceId `257c4de44606982aebf935c0855a0881`); this was a route-level auth-bypass harness, not production proof.
+
+**Pending:** `tests/test_request_utils.py::test_vault_sidebar_upload_error_response_never_contains_raw_provider_text` was already stale before this task because `sidebar_upload` now uses `get_vault_service().upload` while the test monkeypatches the old `get_provider`/`ensure_vault_folders` seams; logged as `intake-d048e5e3` rather than folding that separate repair into this precedence task. Real third-party provider payload phrasing was not exercised.
+
+---
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
