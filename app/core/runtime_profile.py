@@ -3,9 +3,10 @@ Runtime Profile System
 =======================
 
 Governs runtime INFRASTRUCTURE services — Positronic Brain integrations,
-Mesh Network + Distributed Mesh, Module Hub full registration, the
-sentence-transformer embedding model, and performance monitoring — i.e.
-what the process loads in the background, independent of product features.
+Mesh Network + Distributed Mesh, Module Hub full registration, page
+telemetry, the sentence-transformer embedding model, and performance
+monitoring — i.e. what the process loads in the background, independent of
+product features.
 
 This is a deliberately separate axis from `app/core/product_manifest.py`,
 which governs product FEATURE TIERS (what a tenant/attorney/advocate sees:
@@ -70,6 +71,7 @@ class LoadProfile:
     # action registry — see app/services/location_service.py:register_with_mesh)
     module_hub: bool  # register_all_modules() / register_all_actions()
     mesh_network: bool  # Mesh Network + Distributed Mesh (mesh_handlers)
+    telemetry_hooks: bool  # page/session telemetry emission and buffering
     embedding_model: bool  # sentence-transformer (all-MiniLM-L6-v2) for Layer 2 semantic retrieval
     performance_monitoring: bool  # background sampler + per-request middleware
     db_null_pool: bool  # no held DB connections — lets serverless Postgres (Neon) suspend after idle window
@@ -79,6 +81,7 @@ class LoadProfile:
             "positronic_brain": self.positronic_brain,
             "module_hub": self.module_hub,
             "mesh_network": self.mesh_network,
+            "telemetry_hooks": self.telemetry_hooks,
             "embedding_model": self.embedding_model,
             "performance_monitoring": self.performance_monitoring,
             "db_null_pool": self.db_null_pool,
@@ -97,6 +100,7 @@ _PROFILES: dict[str, LoadProfile] = {
         positronic_brain=False,
         module_hub=False,
         mesh_network=False,
+        telemetry_hooks=True,
         embedding_model=False,
         performance_monitoring=False,
         db_null_pool=False,
@@ -110,6 +114,7 @@ _PROFILES: dict[str, LoadProfile] = {
         positronic_brain=False,
         module_hub=False,
         mesh_network=False,
+        telemetry_hooks=True,
         embedding_model=True,
         performance_monitoring=False,
         db_null_pool=False,
@@ -117,16 +122,18 @@ _PROFILES: dict[str, LoadProfile] = {
     "render_mvp": LoadProfile(
         name="render_mvp",
         description=(
-            "Current Render-tuned production behavior. All infrastructure "
-            "services on. The embedding model runs via fastembed's ONNX "
-            "backend (same all-MiniLM-L6-v2 weights, same 384-dim vector "
-            "space, no torch) with weights baked into the image — the "
-            "torch build stays excluded because ~600MB RSS does not fit "
-            "the free-tier container. Loaded lazily on first use."
+            "Render production default. Tenant-facing user-assist machinery "
+            "stays on (Module Hub plus the lazily loaded fastembed ONNX "
+            "embedding model), while positronic brain, mesh orchestration, "
+            "and page telemetry are frozen because they are experimental "
+            "control-plane infrastructure and can carry tenant activity "
+            "metadata. Performance monitoring remains on; it is operational "
+            "timing data without user identifiers."
         ),
-        positronic_brain=True,
+        positronic_brain=False,
         module_hub=True,
-        mesh_network=True,
+        mesh_network=False,
+        telemetry_hooks=False,
         embedding_model=True,
         performance_monitoring=True,
         db_null_pool=False,
@@ -140,12 +147,13 @@ _PROFILES: dict[str, LoadProfile] = {
             "rights/resources content, same lazy fastembed ONNX path as "
             "render_mvp) and Module Hub (the module/action registry the "
             "plugin tool-list model depends on). Drops the control-layer "
-            "infrastructure: Positronic Brain, Mesh Network, and "
-            "performance monitoring. Select via LOAD_PROFILE=render_balanced."
+            "infrastructure: Positronic Brain, Mesh Network, page telemetry, "
+            "and performance monitoring. Select via LOAD_PROFILE=render_balanced."
         ),
         positronic_brain=False,
         module_hub=True,
         mesh_network=False,
+        telemetry_hooks=False,
         embedding_model=True,
         performance_monitoring=False,
         db_null_pool=True,
@@ -153,14 +161,15 @@ _PROFILES: dict[str, LoadProfile] = {
     "full": LoadProfile(
         name="full",
         description=(
-            "Complete system running locally, deliberately. Identical "
-            "flags to render_mvp; kept as a distinct, explicit name so "
-            "startup logs and env vars communicate intent (\"I want "
-            "everything on\") rather than implying a Render deploy."
+            "Complete system running locally, deliberately. Enables every "
+            "infrastructure subsystem, including the frozen-by-default "
+            "positronic/mesh/telemetry control plane, for explicit local "
+            "diagnosis only."
         ),
         positronic_brain=True,
         module_hub=True,
         mesh_network=True,
+        telemetry_hooks=True,
         embedding_model=True,
         performance_monitoring=True,
         db_null_pool=False,
@@ -211,6 +220,7 @@ def get_active_profile() -> LoadProfile:
             positronic_brain=False,
             module_hub=False,
             mesh_network=False,
+            telemetry_hooks=False,
             embedding_model=False,
             performance_monitoring=False,
         )

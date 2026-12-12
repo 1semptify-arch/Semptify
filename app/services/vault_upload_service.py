@@ -626,7 +626,6 @@ class VaultUploadService:
             {
                 "vault_id": vault_id,
                 "user_id": user_id,
-                "filename": filename,
                 "mime_type": mime_type,
             },
             source="vault_upload_service",
@@ -713,7 +712,6 @@ class VaultUploadService:
                     {
                         "vault_id": vault_id,
                         "user_id": user_id,
-                        "filename": filename,
                         "overlay_type": OverlayType.VAULT_UPLOAD_MANIFEST.value,
                     },
                     source="vault_upload_service",
@@ -747,7 +745,6 @@ class VaultUploadService:
                     {
                         "vault_id": vault_id,
                         "user_id": user_id,
-                        "filename": filename,
                         "overlay_type": OverlayType.VAULT_UPLOAD_MANIFEST.value,
                     },
                     source="vault_upload_service",
@@ -939,11 +936,8 @@ class VaultUploadService:
                 {
                     "vault_id": doc.vault_id,
                     "user_id": doc.user_id,
-                    "filename": doc.filename,
                     "document_type": doc.document_type,
-                    "storage_path": doc.storage_path,
                     "source_module": doc.source_module,
-                    "sha256_hash": doc.sha256_hash or "",
                 },
                 user_id=doc.user_id,
             )

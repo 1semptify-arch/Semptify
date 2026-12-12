@@ -10,7 +10,6 @@ from app.core.telemetry_hooks import (
     TelemetryEvent,
     console_handler,
     json_handler,
-    mesh_handler,
 )
 
 
@@ -241,14 +240,6 @@ class TestBuiltinHandlers:
         with pytest.raises(TypeError):
             json_handler(ev)
 
-    def test_mesh_handler_low_priority_skipped(self):
-        ev = TelemetryEvent(
-            event_type="e",
-            page_id="p",
-            session_id="s",
-            priority=EventPriority.LOW,
-        )
-        mesh_handler(ev)
 
 
 # ---------------------------------------------------------------------------

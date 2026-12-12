@@ -1779,7 +1779,6 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                 data = event.data if hasattr(event, "data") else {}
             vault_id = data.get("vault_id")
             user_id = data.get("user_id")
-            filename = data.get("filename", "")
             if not vault_id or not user_id:
                 return
             try:
@@ -1838,9 +1837,9 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                 await process_uploaded_document(
                     vault_id=vault_id,
                     user_id=user_id,
-                    filename=filename,
+                    filename=doc.filename if doc else "",
                     content=content,
-                    sha256_hash=data.get("sha256_hash", ""),
+                    sha256_hash=(doc.sha256_hash if doc and doc.sha256_hash else ""),
                     enable_ai=False,
                     overlay_manager=overlay_manager,
                 )

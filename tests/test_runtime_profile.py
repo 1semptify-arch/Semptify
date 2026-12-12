@@ -13,6 +13,7 @@ def test_render_balanced_flags():
         "positronic_brain": False,
         "module_hub": True,
         "mesh_network": False,
+        "telemetry_hooks": False,
         "embedding_model": True,
         "performance_monitoring": False,
         "db_null_pool": True,

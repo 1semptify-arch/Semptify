@@ -674,7 +674,6 @@ async def process_document(
             "user_id": user_id,
             "document_id": doc.id,
             "registry_id": registry_id,
-            "filename": doc.filename,
             "doc_type": doc.doc_type.value if doc.doc_type else "unknown",
             "status": doc.status.value,
             "has_text": bool(doc.full_text),
@@ -712,7 +711,6 @@ async def process_document(
                 data={
                     "document_id": doc.id,
                     "registry_id": registry_id,
-                    "filename": doc.filename,
                     "status": doc.status.value,
                     "doc_type": doc.doc_type.value if doc.doc_type else None,
                     "user_id": user_id,

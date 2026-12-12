@@ -743,7 +743,6 @@ async def upload_and_process(
             "user_id": user_id,
             "notarization_id": notarization_id,
             "doc_type": "unknown",
-            "filename": doc.filename,
         },
         user_id=user_id,
     )

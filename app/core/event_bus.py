@@ -126,6 +126,59 @@ NARRATION_MESSAGES: dict[EventType, str] = {
 }
 
 
+SENSITIVE_EVENT_DATA_KEYS = frozenset(
+    {
+        "filename",
+        "original_filename",
+        "safe_filename",
+        "storage_path",
+        "file_path",
+        "content",
+        "document_content",
+        "extracted_text",
+        "full_text",
+        "ocr_text",
+        "text",
+        "summary",
+        "results",
+        "events",
+    }
+)
+
+
+def scrub_sensitive_event_data(value: Any) -> Any:
+    """Recursively remove tenant file metadata and document content from event data."""
+    if isinstance(value, dict):
+        return {
+            key: scrub_sensitive_event_data(item)
+            for key, item in value.items()
+            if str(key).lower() not in SENSITIVE_EVENT_DATA_KEYS
+        }
+    if isinstance(value, list):
+        return [scrub_sensitive_event_data(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(scrub_sensitive_event_data(item) for item in value)
+    return value
+
+
+def _is_receipt_key(key: Any) -> bool:
+    """Return True for the ID/type/status keys retained in in-memory history."""
+    key_text = str(key).lower()
+    return (
+        key_text in {"id", "type", "status"}
+        or key_text.endswith("_id")
+        or key_text.endswith("_type")
+        or key_text.endswith("_status")
+    )
+
+
+def receipt_event_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Reduce an event payload to the durable receipt metadata history may keep."""
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items() if _is_receipt_key(key)}
+
+
 @dataclass
 class Event:
     """Event data structure"""
@@ -172,9 +225,28 @@ class EventBus:
         self._websocket_connections: dict[str, list[Any]] = {}  # user_id -> websockets
         self._event_history: list[Event] = []
         self._max_history = 1000
+        self._background_tasks: set[asyncio.Task] = set()
         self._initialized = True
 
         logger.info("○ EventBus initialized")
+
+    def _track_task(self, task: asyncio.Task) -> None:
+        """Keep a strong task reference until completion so fire-and-forget work is not collected."""
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    def _remember_event(self, event: Event) -> None:
+        """Store only receipt metadata in global history; never the live payload."""
+        receipt = Event(
+            type=event.type,
+            data=receipt_event_data(event.data),
+            timestamp=event.timestamp,
+            source=event.source,
+            user_id=event.user_id,
+        )
+        self._event_history.append(receipt)
+        if len(self._event_history) > self._max_history:
+            self._event_history = self._event_history[-self._max_history :]
 
     def subscribe(self, event_type: EventType, callback: Callable) -> None:
         """Subscribe a sync callback to an event type"""
@@ -210,15 +282,12 @@ class EventBus:
         """
         event = Event(
             type=event_type,
-            data=data,
+            data=scrub_sensitive_event_data(data),
             source=source,
             user_id=user_id,
         )
 
-        # Store in history
-        self._event_history.append(event)
-        if len(self._event_history) > self._max_history:
-            self._event_history = self._event_history[-self._max_history :]
+        self._remember_event(event)
 
         logger.info(f"▸ Event: {event_type.value} from {source}")
 
@@ -234,7 +303,7 @@ class EventBus:
         # to the request that published the event (Cloudflare 30s gate safety)
         if event_type in self._async_subscribers:
             for callback in self._async_subscribers[event_type]:
-                asyncio.create_task(callback(event))
+                self._track_task(asyncio.create_task(callback(event)))
 
         # Push to WebSocket connections
         await self._push_to_websockets(event, user_id)
@@ -251,14 +320,12 @@ class EventBus:
         """Synchronous publish - schedules async work"""
         event = Event(
             type=event_type,
-            data=data,
+            data=scrub_sensitive_event_data(data),
             source=source,
             user_id=user_id,
         )
 
-        self._event_history.append(event)
-        if len(self._event_history) > self._max_history:
-            self._event_history = self._event_history[-self._max_history :]
+        self._remember_event(event)
 
         # Call sync subscribers only
         if event_type in self._subscribers:
@@ -272,7 +339,7 @@ class EventBus:
         try:
             loop = asyncio.get_event_loop()
             if loop.is_running():
-                asyncio.create_task(self._process_async_subscribers(event, user_id))
+                self._track_task(asyncio.create_task(self._process_async_subscribers(event, user_id)))
         except RuntimeError:
             pass  # No event loop, skip async
 
@@ -319,22 +386,17 @@ class EventBus:
                 except Exception as e:
                     logger.error(f"WebSocket send error: {e}")
 
-        # Also push to broadcast connections (user_id = "broadcast")
-        if "broadcast" in self._websocket_connections:
-            for ws in self._websocket_connections["broadcast"]:
-                try:
-                    await ws.send_text(message)
-                except Exception as e:
-                    logger.error(f"WebSocket broadcast error: {e}")
-
-    def register_websocket(self, websocket: Any, user_id: str = "broadcast") -> None:
-        """Register a WebSocket connection"""
+    def register_websocket(self, websocket: Any, user_id: str) -> None:
+        """Register a WebSocket connection for one authenticated user."""
+        if not user_id or user_id == "broadcast":
+            logger.warning("Rejected websocket registration without a scoped user_id")
+            return
         if user_id not in self._websocket_connections:
             self._websocket_connections[user_id] = []
         self._websocket_connections[user_id].append(websocket)
         logger.info(f"○ WebSocket registered for {user_id}")
 
-    def unregister_websocket(self, websocket: Any, user_id: str = "broadcast") -> None:
+    def unregister_websocket(self, websocket: Any, user_id: str) -> None:
         """Unregister a WebSocket connection"""
         if user_id in self._websocket_connections:
             self._websocket_connections[user_id] = [
@@ -389,11 +451,11 @@ def subscribe_async_to_event(event_type: EventType, callback: Callable) -> None:
 
 
 # Pre-built notification helpers
-async def notify_document_added(doc_id: str, filename: str, user_id: str):
+async def notify_document_added(doc_id: str, user_id: str):
     """Notify that a document was added"""
     await publish_event(
         EventType.DOCUMENT_ADDED,
-        {"doc_id": doc_id, "filename": filename},
+        {"doc_id": doc_id},
         source="vault",
         user_id=user_id,
     )

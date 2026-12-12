@@ -1,3 +1,39 @@
+## Session — 2026-12-12 — Phase 0 freeze: mesh/positronic/telemetry frozen in production profiles, event bus is receipt-only (crew-backend, task module-arch-phase0-backend-freeze-20261211)
+
+### Guardrail Engine Run — 2026-12-12T08:01:53+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **phase0_freeze_check**: PASS — Production control-plane freeze and event receipt hygiene ratchets hold.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** Decomposed backend slice of the Phase 0 module-architecture freeze. Production Render profiles (`render_mvp`, `render_balanced`) previously ran the experimental positronic brain, mesh orchestration, and page telemetry control plane (`render_mvp` had `positronic_brain=True`/`mesh_network=True` before this change), and the EventBus couriered tenant filenames, storage paths, extracted content, and summaries through live payloads, a broadcast websocket fan-out, and a 1000-entry in-memory history.
+
+**Done:**
+- `runtime_profile.py`: new `telemetry_hooks` flag; `render_mvp` and `render_balanced` now freeze `positronic_brain`/`mesh_network`/`telemetry_hooks` while keeping tenant-facing `module_hub`/`embedding_model` on. `local_dev` keeps telemetry on for diagnosis; `full` enables everything for explicit local diagnosis. `ENABLE_HEAVY_SERVICES=false` also forces telemetry off.
+- `telemetry_hooks.py`: `emit()` hard-no-ops (returns `None`, buffers nothing) when the active profile freezes telemetry; metadata is scrubbed through the same sensitive-key filter even when enabled. The `mesh_handler` bridge is deleted — telemetry no longer triggers mesh workflows at all, in any profile.
+- `positronic_mesh.py`: `start_workflow()` returns `None` and `invoke_module()` returns `{"frozen": True}` when the profile freezes the mesh; the entire telemetry-trigger surface (`TELEMETRY_WORKFLOW_TRIGGERS`, `mesh_trigger_workflow`, `trigger_workflow_from_telemetry`) is deleted.
+- `positronic_brain.py`: `emit()`, `update_state()`/`merge_state()`, and `trigger_workflow()` are inert when the profile freezes the brain — nothing is stored in `event_history`/`shared_state`/`active_workflows`. Reads remain available so disabled-router introspection does not crash.
+- `event_bus.py`: events are receipts, not courier envelopes. `publish()`/`publish_sync()` scrub a documented sensitive-key set (filenames, storage paths, document text/extractions/summaries/results/events lists) recursively before subscribers and websockets see the payload — globally, in every profile, so dev behavior matches production. In-memory history now stores receipt-only copies (keys that are `id`/`type`/`status` or end `_id`/`_type`/`_status`) instead of live payloads. The cross-user broadcast fan-out is removed: `_push_to_websockets` only delivers to the event owner's connections and `register_websocket` rejects missing/`broadcast` user ids. Fire-and-forget subscriber tasks are strongly referenced until completion. `notify_document_added` no longer takes or publishes a filename.
+- Producers stripped at the source too: `vault_upload_service` (upload received/overlay/document-added events), `documents/router.py`, and `intake/router.py` no longer publish filenames/storage paths/hashes.
+- Consumers audited: `document_distributor` reads only `document_id` (rich data flows by direct call, unaffected); context_loop extraction pipeline is count-driven (its freshness side-check loses the events list — accepted degradation in an experimental module); the Filedored post-upload sorter in `main.py` now sources `filename`/`sha256_hash` from the vault index it already fetches instead of the event payload. `event_subscribers._on_document_added` timeline entries are titled "Document uploaded" with no filename.
+- New ratchet `tools/checks/phase0_freeze_check.py`: production profiles must keep the three flags off; no new positronic_mesh/mesh_network importers outside the allowlist; telemetry-trigger symbols stay deleted; no DOCUMENT_ADDED payload may statically carry filename/storage path/hash keys; no new imperative `READY_FOR`/verb-token EventTypes; `event_subscribers.py` stays free of direct ORM writes; plus behavioral probes (live payload scrub, receipt-only history, render_mvp telemetry no-op).
+- New `tests/test_phase0_freeze.py` (9 tests); brain/websocket/workflow-contract tests that exercise live brain behavior now explicitly opt into `LOAD_PROFILE=full` — the declared local-dev default (`positronic_brain=False`) is now actually enforced.
+
+**Lock impact:** cross-module behavior change — any in-flight work that publishes events carrying `filename`/`original_filename`/`safe_filename`/`storage_path`/`file_path`/`content`/`document_content`/`extracted_text`/`full_text`/`ocr_text`/`text`/`summary`/`results`/`events` will find those keys missing downstream (nested dicts included); anything reading `EventBus.get_history()` receives receipt-only data; `PositronicMesh.start_workflow` is now `Optional`. Out of scope per dispatch: D5/truthful-narration wording, lane-one slice files, onboarding surfaces. The pre-existing `/ws/broadcast` endpoint that lets any authenticated tenant push to all users was intake-logged as `intake-2571c03a`, not fixed here.
+
+**Verified:** `py_compile` clean on all 15 touched files. Focused pytest through canonical conftest: `tests/test_phase0_freeze.py` 9/9 in 0.53s (module shadows the autouse create_all fixture, which hard-blocks aiosqlite on this Windows host — pre-existing harness issue, see crew memory). Via `--noconftest` per crew-memory pattern: phase0+runtime_profile+telemetry_hooks 44/45 (the one failure is the pre-existing `json_handler` TypeError test, which only raises when root logging is INFO-enabled — a harness logging artifact, confirmed unchanged behavior), narrator+lane_one 10/10. Direct probes: `render_mvp` boot smoke resolves the profile with all three freeze flags off; brain websocket `trigger_workflow` returns `workflow_id=None` under `render_mvp` and a real id under `full`; mesh/brain/telemetry all activate under `LOAD_PROFILE=full` and stay inert under `render_mvp`; telemetry metadata is scrubbed even when enabled. Guardrail engine results in the run block at the top of this entry.
+
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
