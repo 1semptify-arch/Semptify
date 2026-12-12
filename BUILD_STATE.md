@@ -1,3 +1,16 @@
+## Session — 2026-12-12 — Vault-native export sanitized-error contract restored (crew-backend, task task-165dd9ec)
+
+**Context:** The vault-index teardown correctly moved `GET /api/vault/export` from certificate-file discovery to the tenant-owned `vault.db` manifest, but the replacement path dropped the prior class-only failure-logging contract. The export tests still patched the dead certificate storage seam and failed 3/4, while document download failures interpolated raw exception objects into application logs.
+
+**Done:**
+- Restored the export manifest-listing error boundary: vault document listing failures now log only `safe_exception_log_details()` correlation/class metadata and return the existing generic 500 response.
+- Restored class-only logging for per-document export download failures; raw exception text, tenant storage paths, provider hosts, and secrets are not written by the export path.
+- Rewrote `tests/test_vault_export_log_sanitization.py` around the post-teardown `get_vault_service().get_user_documents()` / `.get_document_content()` seams. The download regressions cover both the all-failed manifest shape and a mixed export through real HTTP `GET /api/vault/export` via FastAPI `TestClient`, proving a failed item is marked `failed_to_download` while the export continues.
+
+**Verified:** `py_compile` PASS on `app/modules/vault/router.py` and the export test file; `pytest tests/test_vault_export_log_sanitization.py -q --no-cov` 4/4; `pytest tests/test_log_redaction.py --noconftest --no-cov -q` 10/10 with the test environment explicitly supplied; adjacent `test_vault_upload_http_response_never_contains_raw_provider_text` 1/1; runtime JSON log scan through the real endpoint function produced statuses `[500, 200]`, exactly 2 JSON-formatted class-only log lines, zero synthetic filename/path/host/raw-marker occurrences, and no traceback text; IronBee backend verification against a local uvicorn harness returned real HTTP 200/`application/zip`/`X-Export-Count: 2`, the ZIP contained `ordinary.txt` plus a manifest with one `failed_to_download`, and the file log contained exactly one class-only warning with zero filename/path/host/raw-marker occurrences; `git diff --check` clean; targeted Ruff clean on the touched Python files; `CI=true python tools/guardrail_engine.py` passed all 11 checks in 54.84s.
+
+**Caveat:** focused verification only — no full-suite or live cloud-provider claim. The broader token-refresh fallback and vault.db storage-resolution logging still have pre-existing raw exception/traceback logging outside this teardown regression; they were logged as `intake-d72ba78c` (high) and `intake-084c3c36` (medium) rather than scope-expanded here.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
