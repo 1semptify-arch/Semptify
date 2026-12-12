@@ -43,6 +43,7 @@ MODULE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(MODULE_ROOT))
 
 MODULES_DIR = MODULE_ROOT / "app" / "modules"
+NO_TOUCH_MODULES = frozenset({"onboarding"})
 
 
 def humanize(dirname: str) -> str:
@@ -158,8 +159,8 @@ def main() -> int:
     args = ap.parse_args()
 
     from app.core.contract_loader import load_all_contracts
-    from app.core.module_contracts import contract_registry
     from app.core.module_contract import ModuleContract
+    from app.core.module_contracts import contract_registry
 
     load_all_contracts()
     by_module: dict[str, list] = {}
@@ -167,12 +168,15 @@ def main() -> int:
         by_module.setdefault(c.module, []).append(c)
 
     if args.sync_flow is not None:
-        synced, unchanged, errors = [], [], []
+        synced, unchanged, skipped, errors = [], [], [], []
         for module_dir in sorted(MODULES_DIR.iterdir()):
             if not module_dir.is_dir():
                 continue
             mod = module_dir.name
             if args.sync_flow and mod not in args.sync_flow:
+                continue
+            if mod in NO_TOUCH_MODULES:
+                skipped.append((mod, "NO-TOUCH module — excluded"))
                 continue
             target = module_dir / "module_contract.json"
             if not target.exists():
@@ -195,9 +199,14 @@ def main() -> int:
                 encoding="utf-8",
             )
             synced.append(mod)
-        print(f"flow synced: {len(synced)}  unchanged: {len(unchanged)}  errors: {len(errors)}")
+        print(
+            f"flow synced: {len(synced)}  unchanged: {len(unchanged)}  "
+            f"skipped: {len(skipped)}  errors: {len(errors)}"
+        )
         for m in synced:
             print(f"  SYNCED {m}")
+        for m, why in skipped:
+            print(f"  SKIP   {m}: {why}")
         for m, why in errors:
             print(f"  ERROR  {m}: {why}")
         return 1 if errors else 0
@@ -210,7 +219,7 @@ def main() -> int:
         if args.only and mod not in args.only:
             continue
         # NO-TOUCH module — never write into onboarding without Brad's OK.
-        if mod == "onboarding":
+        if mod in NO_TOUCH_MODULES:
             skipped.append((mod, "NO-TOUCH module — excluded"))
             continue
         if (module_dir / "module_contract.json").exists():

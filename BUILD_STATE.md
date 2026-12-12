@@ -1,3 +1,18 @@
+## Session — 2026-12-12 — Derive sync-flow honors onboarding NO-TOUCH exclusion (crew-backend, task task-bef46767)
+
+**Context:** `derive_module_contracts.py` normal derivation excluded onboarding, but `--sync-flow` independently iterated existing `module_contract.json` files without that guard. If onboarding ever had a contract file, explicitly named or all-module sync could rewrite it inside the NO-TOUCH tree (intake-1e3e0335). Dependency task-afc584ee was carried forward as commit c5e93a50 because its guardrail fix was resolved but unmerged in this worktree base.
+
+**Changed:**
+- `tools/derive_module_contracts.py`: central `NO_TOUCH_MODULES` now backs both derivation write paths; `--sync-flow` skips onboarding before checking or writing `module_contract.json`, reports the skip, and still returns success because the exclusion is intentional. Import order normalized for ruff.
+- `tests/test_derive_module_contracts.py`: new regression coverage proving explicit sync cannot rewrite or create onboarding contracts, and an all-module sync updates a legitimate module while byte-preserving onboarding.
+
+**Lock impact:** tooling contract/write-path behavior only — operators may see a new `skipped:` count in `--sync-flow` output; no route, schema, runtime API, port, env, module-contract-JSON shape, or onboarding file change. The dependency commit changes guardrail enforcement as documented in its own entry; this entry does not regenerate any module contract or registry index.
+
+**Verified:** Python 3.11.9 `py_compile` clean on derive tool, dependency files, and tests; targeted ruff clean on derive tool and new tests; focused pytest 30/30 (`tests/test_derive_module_contracts.py` 3, `tests/test_module_contract_check.py` 1, `tests/test_module_contracts.py` 26) in 92.03s; real CLI probe under `TESTING=true` loaded 148 contract modules and `--sync-flow onboarding` reported `SKIP` with git status limited to intended files; scratch real-registry positive probe rewrote only a copied intake contract, restoring the exact committed 3-step flow from 19 registered intake groups; full `CI=true python tools/guardrail_engine.py` all 10 checks passed in 31.79s with registry index sha256 byte-identical before/after (`5d0e57a0f97b7c2bcb134c479ede92bc39ea7204ad21b007cac87e7e5630777f`).
+
+**Caveat:** derive write paths still omit `newline="\n"`, so any actual write on Windows can CRLF-translate JSON; confirmed but intentionally not fixed in this task and logged as intake-d020cebe. No full-suite pass claimed.
+
+
 ## Session — 2026-12-12 — Module contract staleness guardrail made non-mutating (crew-backend, task task-afc584ee)
 
 **Context:** `tools/checks/module_contract_check.py` regenerated the registry index directly into the live `docs/registry/module_contracts_index.json` before comparing it, so the staleness guardrail mutated the worktree it validates and could never detect staleness (intake-9893aaf6). First task in the contract cluster; task-bef46767 is sequenced behind it.
