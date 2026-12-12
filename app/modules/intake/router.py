@@ -322,11 +322,11 @@ class ChainOfCustodyResponse(BaseModel):
 async def upload_document(
     file: UploadFile = File(...),
     user_id: str = Form(..., description="User ID for the document owner"),
-    username: str = Form("unknown", description="Username for notarization"),
+    username: str = Form("unknown", description="Legacy compatibility input; not retained"),
     access_token: str | None = Form(None, description="Storage provider access token"),
     storage_provider: str = Form("local", description="Storage provider"),
-    description: str | None = Form(None, description="Document description"),
-    tags: str | None = Form(None, description="Comma-separated tags"),
+    description: str | None = Form(None, description="Legacy compatibility input; not retained"),
+    tags: str | None = Form(None, description="Legacy compatibility input; not retained"),
     urgency: str | None = Form("normal", description="Queue priority: low, normal, high, urgent"),
 ):
     """
@@ -362,23 +362,15 @@ async def upload_document(
     if HAS_NOTARIZATION:
         try:
             notarization_service = await get_notarization_service()
-            tags_list = [t.strip() for t in tags.split(",")] if tags else []
 
             notarization = await notarization_service.notarize_upload(
                 file_content=content,
                 filename=file.filename or "unknown",
                 user_id=user_id,
-                username=username,
-                storage_path="",  # Will be set after vault upload
+                username="",
+                storage_path="",
                 storage_provider=storage_provider,
-                document_type=None,
-                description=description,
-                tags=tags_list,
                 upload_method="web",
-                upload_context={
-                    "original_filename": file.filename,
-                    "mime_type": file.content_type,
-                },
             )
             notarization_id = notarization.notarization_id
             logger.info(f"✓ Document notarized: {notarization_id}")
@@ -400,14 +392,7 @@ async def upload_document(
                 storage_provider=storage_provider,
             )
             vault_id = vault_doc.vault_id
-
-            # Update notarization with actual storage path
-            if notarization and HAS_NOTARIZATION:
-                try:
-                    notarization.storage_path = vault_doc.storage_path
-                    logger.info(f"📁 Document stored in vault: {vault_id}")
-                except Exception as e:
-                    logger.debug(f"Could not update notarization storage path: {e}")
+            logger.info(f"📁 Document stored in vault: {vault_id}")
         except Exception as e:
             logger.warning("Vault upload failed: %s", e)
 
@@ -491,11 +476,11 @@ class AutoProcessResponse(BaseModel):
 async def upload_and_process(
     file: UploadFile = File(...),
     user_id: str | None = Form(None, description="User ID (ignored — authenticated session is authoritative)"),
-    username: str = Form("unknown", description="Username for notarization"),
+    username: str = Form("unknown", description="Legacy compatibility input; not retained"),
     access_token: str | None = Form(None, description="Storage provider access token"),
     storage_provider: str = Form("local", description="Storage provider"),
-    description: str | None = Form(None, description="Document description"),
-    tags: str | None = Form(None, description="Comma-separated tags"),
+    description: str | None = Form(None, description="Legacy compatibility input; not retained"),
+    tags: str | None = Form(None, description="Legacy compatibility input; not retained"),
     urgency: str | None = Form("normal", description="Queue priority: low, normal, high, urgent"),
     user: StorageUser | None = Depends(yellow_access),
     db: AsyncSession = Depends(get_db),
@@ -578,23 +563,15 @@ async def upload_and_process(
     if HAS_NOTARIZATION:
         try:
             notarization_service = await get_notarization_service()
-            tags_list = [t.strip() for t in tags.split(",")] if tags else []
 
             notarization = await notarization_service.notarize_upload(
                 file_content=content,
                 filename=file.filename or "unknown",
                 user_id=user_id,
-                username=username,
-                storage_path="",  # Will be updated after vault upload
+                username="",
+                storage_path="",
                 storage_provider=resolved_provider,
-                description=description,
-                tags=tags_list,
                 upload_method="web_auto",
-                upload_context={
-                    "auto_processing": True,
-                    "original_filename": file.filename,
-                    "mime_type": file.content_type,
-                },
             )
             notarization_id = notarization.notarization_id
             logger.info(f"✓ Document notarized: {notarization_id}")
@@ -616,15 +593,6 @@ async def upload_and_process(
                 storage_provider=resolved_provider,
             )
             vault_id = vault_doc.vault_id
-
-            # Update notarization with storage path
-            if notarization and HAS_NOTARIZATION:
-                try:
-                    notarization.storage_path = vault_doc.storage_path
-                except Exception as exc:
-                    # Notarization update failed, non-critical
-                    logger.debug("Could not update notarization storage path: %s", exc)
-
             logger.info(f"📁 Document stored in vault: {vault_id}")
         except Exception as e:
             logger.warning("Vault upload failed: %s", e)
