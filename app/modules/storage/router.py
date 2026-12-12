@@ -30,12 +30,16 @@ from app.core.utc import utc_now
 
 try:
     from sqlalchemy import select
+    from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
     from sqlalchemy.ext.asyncio import AsyncSession
 
     SQLALCHEMY_AVAILABLE = True
 except ImportError:
     AsyncSession = object
+    postgresql_insert = None
     select = None
+    sqlite_insert = None
     SQLALCHEMY_AVAILABLE = False
 
 from app.core.config import get_settings
@@ -451,9 +455,27 @@ async def get_valid_session(
 # ============================================================================
 
 
+def _build_session_upsert(dialect_name: str, values: dict):
+    """Build the atomic session upsert for a supported database dialect."""
+    if dialect_name == "postgresql":
+        insert_statement = postgresql_insert(SessionModel)
+    elif dialect_name == "sqlite":
+        insert_statement = sqlite_insert(SessionModel)
+    else:
+        raise RuntimeError(f"Unsupported database dialect for atomic session upsert: {dialect_name}")
+
+    update_values = {key: value for key, value in values.items() if key != "user_id"}
+    return insert_statement.values(**values).on_conflict_do_update(
+        index_elements=[SessionModel.user_id],
+        set_=update_values,
+    )
+
+
 async def get_session_from_db(db: AsyncSession, user_id: str) -> dict | None:
     """Load session from the database."""
-    result = await db.execute(select(SessionModel).where(SessionModel.user_id == user_id))
+    result = await db.execute(
+        select(SessionModel).where(SessionModel.user_id == user_id).execution_options(populate_existing=True)
+    )
     session_row = result.scalar_one_or_none()
 
     if not session_row:
@@ -487,37 +509,23 @@ async def save_session_to_db(
     refresh_token: str | None = None,
     expires_at: datetime | None = None,
 ) -> None:
-    """Save session to database."""
-    # Check if session exists
-    result = await db.execute(select(SessionModel).where(SessionModel.user_id == user_id))
-    session_row = result.scalar_one_or_none()
-
+    """Save session to database with one atomic upsert."""
     now = utc_now()
+    values = {
+        "user_id": user_id,
+        "provider": provider,
+        # Always re-encrypt with the current key version (this remains the
+        # lazy re-encryption path for key rotation).
+        "access_token_encrypted": encrypt_value(access_token, user_id),
+        "refresh_token_encrypted": encrypt_value(refresh_token, user_id) if refresh_token else None,
+        "key_version": current_key_version(),
+        "authenticated_at": now,
+        "last_activity": now,
+        "expires_at": expires_at,
+    }
+    statement = _build_session_upsert(db.get_bind().dialect.name, values)
 
-    if session_row:
-        # Update existing session — always re-encrypt with the current key
-        # version (this is the lazy re-encryption path for key rotation).
-        session_row.provider = provider
-        session_row.access_token_encrypted = encrypt_value(access_token, user_id)
-        session_row.refresh_token_encrypted = encrypt_value(refresh_token, user_id) if refresh_token else None
-        session_row.key_version = current_key_version()
-        session_row.authenticated_at = now
-        session_row.last_activity = now
-        session_row.expires_at = expires_at
-    else:
-        # Create new session
-        session_row = SessionModel(
-            user_id=user_id,
-            provider=provider,
-            access_token_encrypted=encrypt_value(access_token, user_id),
-            refresh_token_encrypted=encrypt_value(refresh_token, user_id) if refresh_token else None,
-            key_version=current_key_version(),
-            authenticated_at=now,
-            last_activity=now,
-            expires_at=expires_at,
-        )
-        db.add(session_row)
-
+    await db.execute(statement)
     await db.commit()
 
 

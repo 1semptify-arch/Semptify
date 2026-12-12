@@ -1,3 +1,22 @@
+## Session — 2026-12-12 — storage session writes atomic across supported databases (crew-backend, task task-b0aead23)
+
+**Context:** Follow-up to merged PR #377. The database-backed session write path still used select-then-insert/update, leaving a race where concurrent first writes for the same user could unique-violate and concurrent refreshes could depend on a stale ORM row. The production target is multi-instance PostgreSQL, with SQLite kept dialect-correct for local/dev use. Read-only Neon inspection confirmed PostgreSQL 16 has `sessions_pkey` as `PRIMARY KEY (user_id)`, so `ON CONFLICT (user_id)` has a live arbiter constraint. No production user rows were read or written.
+
+**Changed:** `save_session_to_db()` now encrypts each token once with the current key version and executes one dialect-specific `INSERT ... ON CONFLICT (user_id) DO UPDATE` statement for PostgreSQL or SQLite. The update set refreshes provider, both encrypted tokens, key version, authentication time, expiry, and last activity as one atomic row write; `role_authorized_at` is deliberately omitted so token refreshes do not erase prior role authorization. Unsupported database dialects fail closed instead of silently using a non-atomic fallback. `get_session_from_db()` now uses `populate_existing=True` so a Core upsert cannot be masked by a stale object already in the same `AsyncSession` identity map.
+
+**Lock impact:** no route, schema, env-var, cookie, provider, or function-signature change. Existing callers keep the same `save_session_to_db(...)` contract, but any in-flight patch to its internals must rebase onto the single-upsert structure. A live queue scan found no other open/in-progress task for `app/modules/storage/router.py`, so no dependent task notes were needed.
+
+**Done:**
+- Added PostgreSQL/SQLite upsert construction coverage asserting `ON CONFLICT ... DO UPDATE` and no `role_authorized_at` overwrite.
+- Added runtime SQL capture proving the save path emits the atomic upsert.
+- Added concurrency regressions for simultaneous first writes and simultaneous token updates: zero errors, one row, and a coherent access/refresh pair from one write.
+- Added same-session identity-map visibility and exact `role_authorized_at` preservation regressions.
+- Logged adjacent low-severity `intake-7e2d4d89`: SQLite can still return loud `database is locked` errors under extreme write bursts because SQLite remains single-writer; busy-timeout/retry policy is a separate transaction-semantics design task.
+
+**Verified:** `py_compile` clean on `app/modules/storage/router.py` and `tests/test_storage_session_persistence.py`; targeted Ruff clean; `git diff --check` clean. `pytest tests/test_storage_session_persistence.py -q --no-cov` passed 13/13 in 1023.79s. PR #377 focused regression selection plus module health passed 4/4 in 290.04s (`test_no_session_rejected_before_capability_matters`, `test_session_restore_never_sets_cookie_even_with_live_session`, `test_storage_session_unauthenticated`, `test_storage`). `CI=true python tools/guardrail_engine.py` passed all 10 checks in 51.62s. Direct scratch-SQLite runtime verification with eight concurrent first writes produced zero errors, exactly one row, and a coherent decrypted token pair. Dialect probes resolved `postgresql+asyncpg` to `postgresql` and `sqlite+aiosqlite` to `sqlite`. This entry does not claim a full-suite pass.
+
+**Pending:** local branch only — no push, PR, production deploy, or production write. The 50-write SQLite stress probe still produced explicit `database is locked` failures under the default five-second timeout despite zero unique violations; see `intake-7e2d4d89` before changing engine busy-timeout or retry policy. PostgreSQL `ON CONFLICT DO UPDATE` is the production correctness path and is atomic under concurrent upserts when the arbiter constraint exists.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
