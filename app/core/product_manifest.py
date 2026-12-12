@@ -1024,7 +1024,7 @@ _register(
     prefix="/api/batch",
     tags=("Batch Operations",),
     tier=ProductTier.ADMIN,
-    log_message="Batch Operations router connected - Bulk document management active",
+    log_message="Batch Operations router connected - orchestration shell active (no handlers registered)",
 )
 _register("app.modules.registry.router", tags=("Document Registry",), tier=ProductTier.ADMIN)
 _register("app.modules.tenancy_hub.router", tags=("Tenancy Hub",), tier=ProductTier.ADMIN)
