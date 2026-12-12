@@ -17,6 +17,7 @@ class FakeStorageProvider:
 
     async def create_folder(self, path: str):
         self.folders.add(path)
+        return True
 
     async def upload_file(self, file_content, destination_path: str, filename: str, mime_type: str):
         full_path = f"{destination_path}/{filename}" if destination_path else filename

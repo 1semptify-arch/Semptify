@@ -61,7 +61,8 @@ class TestOnboardingState:
         assert "vault-setup" not in path and "inspect" not in path
 
     def test_vault_done_document_pending(self):
-        """Vault built but FINALE not reached — next step is the mandatory upload."""
+        """Vault built but FINALE not reached — the mandatory first-document
+        upload, and it lives at the role home, not a vault-setup page."""
         state = OnboardingState(
             user_id="u1",
             storage_connected=True,
@@ -72,7 +73,8 @@ class TestOnboardingState:
         assert state.next_required_gate == "document_uploaded"
         path = state.next_required_path
         assert path is not None
-        assert "inspect" in path or "vault-setup" in path
+        assert path == state.home_path
+        assert "vault-setup" not in path and "inspect" not in path
 
     def test_vault_done_storage_pending(self):
         state = OnboardingState(
