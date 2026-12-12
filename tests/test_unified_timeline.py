@@ -51,6 +51,19 @@ def _patch_eviction_store(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_legacy_vault_item_filter_returns_empty_noop(authenticated_client):
+    """The retired SQL vault-item type remains accepted but reads nothing."""
+    response = await authenticated_client.post(
+        "/api/timeline/unified",
+        json={"item_types": ["vault_item"]},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["items"] == []
+    assert data["total"] == 0
+
+
+@pytest.mark.anyio
 async def test_eviction_timeline_in_unified_timeline(authenticated_client):
     """An eviction timeline event appears in the unified timeline with correct mapping."""
     user_id = "GUowner123"  # matches authenticated_client fixture

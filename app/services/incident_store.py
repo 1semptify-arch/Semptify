@@ -5,10 +5,9 @@ Incidents (case groupings) persist as overlays anchored to
 rows migrate on first read: non-destructive, idempotent via
 `payload["legacy_id"]`, bounded at 25 rows/call.
 
-The legacy PK is an autoincrement INTEGER used in URL paths and as
-`VaultItem.related_incident_id` — payload["incident_id"] preserves it (new
-incidents allocate max+1 per user) so vault-item links and int(case_id)
-callers keep working.
+The legacy PK is an autoincrement INTEGER used in URL paths —
+payload["incident_id"] preserves it (new incidents allocate max+1 per user)
+so existing paths and int(case_id) callers keep working.
 
 View contract: list/get return SimpleNamespace objects carrying the ORM
 attribute surface (incident_id:int, user_id, title, description, start_date,
@@ -226,7 +225,7 @@ async def count_incidents_for_user_id(user_id: str) -> int:
 async def migrate_legacy_incidents(user: UserContext, limit: int = 25) -> int:
     """Bounded import of legacy `incidents` rows. Non-destructive, idempotent
     via payload["legacy_id"]; preserves the integer PK in payload["incident_id"]
-    so VaultItem.related_incident_id links keep resolving."""
+    so legacy integer URL paths keep resolving."""
     try:
         from sqlalchemy import select
 
