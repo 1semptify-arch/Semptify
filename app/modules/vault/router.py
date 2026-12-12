@@ -36,15 +36,16 @@ from typing import Any
 import fitz  # PyMuPDF — renders vault PDF pages for the in-app viewer
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse, Response
-from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import Settings, get_settings
 from app.core.context_envelope import EncounterContext
 from app.core.database import get_db
 from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.request_utils import raise_for_storage_error
 from app.core.security import (
     StorageUser,
@@ -1755,7 +1756,7 @@ async def export_vault_zip(
     try:
         cert_files = await storage.list_files(VAULT_CERTIFICATES)
     except Exception as e:
-        logger.error(f"export: failed to list certificates: {e}")
+        logger.error("export: failed to list certificates: %s", safe_exception_log_details(e))
         raise HTTPException(status_code=500, detail="Could not list vault documents.")
 
     certificates = []
@@ -1767,7 +1768,7 @@ async def export_vault_zip(
             cert = json.loads(cert_content.decode("utf-8"))
             certificates.append(cert)
         except Exception as e:
-            logger.warning(f"export: skipping cert {cert_file.name}: {e}")
+            logger.warning("export: skipping certificate: %s", safe_exception_log_details(e))
             continue
 
     if not certificates:
@@ -1813,7 +1814,11 @@ async def export_vault_zip(
                 try:
                     file_bytes = await storage.download_file(storage_path)
                 except Exception as e:
-                    logger.warning(f"export: could not download {doc_id}: {e}")
+                    logger.warning(
+                        "export: could not download %s: %s",
+                        doc_id,
+                        safe_exception_log_details(e),
+                    )
                     file_bytes = None
 
             if file_bytes:

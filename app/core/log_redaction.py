@@ -4,6 +4,11 @@ Share links intentionally carry bearer tokens in URL path segments, and a few
 storage-provider compatibility endpoints still accept OAuth material in query
 parameters. Those transports must keep working, but credential values must
 never be persisted in application, root, buffering, or uvicorn access logs.
+
+This module also provides class-only exception formatting for storage and
+provider failure paths. Exception messages and tracebacks can contain tenant
+filenames, cloud paths, bearer tokens, or host details; logs may carry exception
+classes and correlation IDs, never raw exception text.
 """
 
 import logging
@@ -12,6 +17,8 @@ import traceback
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import unquote
+
+from app.core.id_gen import make_id
 
 REDACTED_CREDENTIAL = "[redacted]"
 # Backwards-compatible name used by the original Legal Share redaction change.
@@ -116,6 +123,27 @@ _SENSITIVE_KEY_SUFFIXES = (
     "_assertion",
     "_key",
 )
+
+
+def safe_exception_log_details(exc: Exception, *, error_id: str | None = None) -> str:
+    """Return class-only exception details safe to persist in application logs.
+
+    The returned string deliberately omits ``str(exc)``, exception arguments,
+    filenames, provider paths, URLs, host details, and tracebacks. ``error_id``
+    correlates the failure across log lines without exposing user-visible or
+    provider-controlled data.
+    """
+    correlation_id = error_id or make_id("err")
+    cause = exc.__cause__ or exc.__context__
+    cause_type = type(cause).__name__ if cause else None
+    raw_status = getattr(exc, "status_code", None)
+    http_status = raw_status if isinstance(raw_status, int) else None
+    return (
+        f"error_id={correlation_id} "
+        f"exception_type={type(exc).__name__} "
+        f"cause_type={cause_type} "
+        f"http_status={http_status}"
+    )
 
 
 def is_sensitive_credential_key(key: Any) -> bool:
