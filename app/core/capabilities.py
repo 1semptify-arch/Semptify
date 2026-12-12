@@ -21,7 +21,7 @@ import logging
 from collections.abc import Callable
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.utc import utc_now
@@ -37,7 +37,7 @@ _CACHE_TTL = 3600  # 1 hour — capability sets are stable within a session
 
 
 def _cache_key(user_id: str) -> str:
-    return f"capabilities:{user_id}"
+    return f"capabilities:v2:{user_id}"
 
 
 async def _cache_get(user_id: str) -> set[str] | None:
@@ -165,8 +165,13 @@ async def get_user_capabilities(
     session: AsyncSession,
 ) -> set[str]:
     """
-    Return the set of active module_names for a user.
+    Return the set of active, unexpired module_names for a user.
     Reads from Redis cache first; falls back to DB.
+
+    Time-limited grants are not cached: a fixed-TTL cache entry would otherwise
+    keep granting access after expires_at passes. Once every active row is
+    permanent (or every time-limited row has expired), the stable set may be
+    cached normally.
     """
     cached = await _cache_get(user_id)
     if cached is not None:
@@ -174,15 +179,22 @@ async def get_user_capabilities(
 
     from app.models.models import UserCapability
 
+    now = utc_now()
     result = await session.execute(
-        select(UserCapability.module_name).where(
+        select(UserCapability.module_name, UserCapability.expires_at).where(
             UserCapability.user_id == user_id,
             UserCapability.is_active,
+            or_(
+                UserCapability.expires_at.is_(None),
+                UserCapability.expires_at > now,
+            ),
         )
     )
-    modules = {row[0] for row in result.fetchall()}
+    rows = result.fetchall()
+    modules = {row[0] for row in rows}
 
-    await _cache_set(user_id, modules)
+    if not any(row[1] is not None for row in rows):
+        await _cache_set(user_id, modules)
     return modules
 
 
