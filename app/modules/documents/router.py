@@ -23,6 +23,7 @@ from app.core.auto_refresh import ensure_valid_token
 from app.core.capabilities import require_capability
 from app.core.database import get_db
 from app.core.event_bus import EventType, event_bus
+from app.core.log_redaction import safe_exception_log_details
 from app.core.security import StorageUser, green_access, yellow_access
 from app.core.utc import utc_now
 from app.services.document_pipeline import DocumentType, ProcessingStatus, get_document_pipeline
@@ -492,7 +493,7 @@ async def process_document(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error("Vault retrieval failed: %s", e)
+        logger.error("Vault retrieval failed: %s", safe_exception_log_details(e))
         raise HTTPException(
             status_code=502,
             detail={
@@ -620,6 +621,7 @@ async def process_document(
                 "extraction_method": "documents_process_ephemeral",
             }
             await vault_service.mark_processed(
+                owner_user_id=user_id,
                 vault_id=vault_id,
                 extracted_data=extraction_payload,
                 access_token=session_token,
@@ -633,7 +635,7 @@ async def process_document(
                     "Vault extraction overlay write produced no readable extraction overlay for %s", vault_id
                 )
         except Exception as e:
-            logger.warning("Vault extraction overlay write failed (non-critical): %s", e)
+            logger.warning("Vault extraction overlay write failed (non-critical): %s", safe_exception_log_details(e))
 
     # =========================================================================
 
