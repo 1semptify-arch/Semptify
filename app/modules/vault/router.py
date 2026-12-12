@@ -296,7 +296,7 @@ async def upload_document(
     except Exception as e:
         raise_for_storage_error(e, default_detail="Upload failed")
 
-    function_token = issue_function_access_token(
+    function_token = await issue_function_access_token(
         user.user_id,
         context={
             "provider": user.provider,
@@ -304,6 +304,7 @@ async def upload_document(
             "scopes": ["overlay:read", "overlay:write"],
             "document_ids": [vault_doc.vault_id],
         },
+        db=db,
     )
 
     return DocumentResponse(
@@ -453,7 +454,7 @@ async def copy_from_sync_to_vault(
     except Exception as e:
         raise_for_storage_error(e, default_detail="Vault copy failed")
 
-    function_token = issue_function_access_token(
+    function_token = await issue_function_access_token(
         user.user_id,
         context={
             "provider": user.provider,
@@ -461,6 +462,7 @@ async def copy_from_sync_to_vault(
             "scopes": ["overlay:read", "overlay:write"],
             "document_ids": [vault_doc.vault_id],
         },
+        db=db,
     )
 
     return DocumentResponse(

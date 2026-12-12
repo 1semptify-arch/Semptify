@@ -760,6 +760,31 @@ class OAuthState(Base):
 
 
 # =============================================================================
+# Function Access Token (short-lived capability grant)
+# =============================================================================
+
+
+class FunctionAccessToken(Base):
+    """
+    Database-backed function access token state.
+
+    Only the SHA-256 hash of the bearer token is stored. Context is limited to
+    provider/reason/scope/document pointers, never document content or tenant
+    narrative, matching the database boundary rule at the top of this file.
+    """
+
+    __tablename__ = "function_access_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(128), index=True)
+    issued_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTimeTZ, index=True)
+    last_verified_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
+    context: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTimeTZ, nullable=True)
+
+
+# =============================================================================
 # Fraud Analysis Results
 # =============================================================================
 

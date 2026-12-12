@@ -22,6 +22,9 @@
 ## Session — 2026-12-12 — Legacy intake routes unmounted in render_mvp; vault-first intake is the production door (crew-backend, task plan-20261210-legacy-intake-routes-still-mounted-in-pr-6150)
 
 ### Guardrail Engine Run — 2026-12-12T02:58:24+00:00
+## Session — 2026-12-11 — function access tokens made durable across instances (crew-backend, task-cb34af8a)
+
+### Guardrail Engine Run — 2026-12-11T12:14:13+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -367,6 +370,7 @@ pre-existing Ruff findings present in `HEAD` before this change.
 ## Session — 2026-12-12 — Vault sidebar upload error response contract hardened (crew-backend, task task-3dceaa27)
 
 ### Guardrail Engine Run — 2026-12-12T04:11:44+00:00
+### Guardrail Engine Run — 2026-12-11T12:05:57+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -664,6 +668,109 @@ All checks passed.
 
 **Caveat:** this does not redact Document Center `/api/dc/shared/{share_token}` bearer tokens or storage-provider `access_token` query values; those adjacent high-severity leaks were intake-logged as `intake-c15be0a3` and `intake-2cd5cba6` rather than silently expanding scope. `app/modules/legal_share/tests/test_release.py -q --noconftest -o addopts=''` produced no output for more than 70 seconds and was terminated; those tests are not counted in the 33/33 pass. This entry does not claim a full-suite pass.
 
+**Context:** Function access tokens were stored only in process-local
+`FUNCTION_ACCESS_TOKENS` / `FUNCTION_REVOKED_ACCESS_TOKENS` dictionaries, so issuance,
+verification, refresh, and revocation could diverge across multi-instance routing or
+restart. Production has no Redis/Key Value instance configured, while PR #377 had
+already established database-backed storage sessions as the multi-instance precedent.
+Scope was the short-lived function-token subsystem only; the separate legacy storage
+session bridge remained outside this task.
+
+**Done:**
+- Removed the process-local function-token dictionaries and moved issuance,
+  verification, refresh, lookup, and revocation into the async database layer in
+  `app/core/security.py`.
+- Added the `function_access_tokens` SQLAlchemy model and additive Alembic migration
+  `20261211_function_access_tokens`. Only SHA-256 bearer-token hashes are persisted;
+  raw tokens remain response-only secrets.
+- Token context is JSON-normalized before persistence so provider enums and document
+  pointer lists survive cross-process round trips without storing document content or
+  tenant narrative.
+- Token helpers accept the request `AsyncSession` in HTTP paths, matching PR #377's
+  session-helper pattern and avoiding a second SQLite connection inside an open request
+  transaction; direct/service callers can still use an independent session.
+- `/storage/function-token/issue`, `/storage/function-token/verify`, logout, and
+  reconnect-preparation now await the durable helpers and pass their request database
+  session while preserving the sibling task's HMAC cookie-verification semantics.
+- Vault upload/copy/sidebar issuance paths now await token issuance and pass their
+  request database session.
+- Added cross-process regression coverage proving issue in one process can be verified,
+  resolved, and revoked from independent processes, plus endpoint coverage proving the
+  durable row is hash-only and logout revokes it.
+
+**Verified:** Python 3.11.9 `py_compile` clean on every touched Python file;
+`tests/test_function_token_persistence.py --noconftest -o addopts=""` 2/2 passed in
+28.76s on the final code; `tests/test_storage_session_persistence.py -o addopts=""`
+19/19 passed in 19:32; the function-token endpoint round-trip test was rerun on the
+final code and passed in 52.09s; `tests/module_health/test_storage.py
+tests/module_health/test_vault.py -o addopts=""` 2/2 passed in 3:30; targeted Ruff
+clean on the changed security, storage, Alembic, and test files; `git diff --check`
+clean; full guardrail engine all checks passed in 26.96s on the final code;
+`alembic heads` reports the new single head; targeted offline PostgreSQL
+upgrade/downgrade SQL creates/drops only `function_access_tokens` and its two
+indexes. `app.main` imported successfully.
+Final runtime verification used isolated SQLite/local-disk vault state on registered
+ad-hoc port 8025 through IronBee HTTP: issue returned 200 with a token, verify
+returned `valid=true` for `GUruntime1` with the expected context, logout returned
+200, request logs showed all three routes completing without errors, and direct
+SQLite inspection found one hash-only row (raw token absent) whose `revoked_at` was
+set by logout while the storage session row was removed. IronBee's SQLite db driver
+was unavailable because `better-sqlite3` is not installed, so protocol evidence came
+from IronBee and DB inspection used local `sqlite3`.
+
+**Pending:** local branch only; no push or PR is performed under the headless no-push
+rule. The branch was deliberately fast-forwarded through sibling commit `5ca29033`
+before integration so task-94aa7006's HMAC storage cookie hardening is preserved
+rather than overwritten.
+
+## Session — 2026-12-11 — storage cookie authentication contract hardened (crew-backend, task-94aa7006)
+
+**Context:** Follow-up to PR #377's DB-backed storage sessions. Intake found that
+storage endpoints trusted client-supplied `semptify_uid` values without verifying
+the HMAC, so a raw victim user id could make `/storage/status` return that victim's
+provider access token. A folded intake also found `/storage/session/status` importing
+a nonexistent `verify_session_token`, making its cookie check unusable. Scope was the
+storage router's cookie-authentication contract, not the separate security-module
+`semptify_session` system.
+
+**Done:**
+- `app/modules/storage/router.py` now has one canonical `_verified_cookie_user_id()`
+  gate: verify the signed `semptify_uid` HMAC first, strip to the raw user id, then
+  validate provider/role/unique-part structure before any use.
+- Applied that gate before every storage-router cookie use that reads, refreshes,
+  deletes, or mints token/session/integrity state, including `/status`, `/session`,
+  provider status surfaces, reconnect preparation, function-token issue/verify,
+  logout, rehome regeneration, and legal integrity/certificate endpoints.
+- `/storage/session/status` now uses the signed `semptify_uid` plus the DB-backed
+  storage session and `StorageConfig`; the broken `app.core.security.verify_session_token`
+  import path is removed rather than bridged into the separate security-session system.
+- Invalid or tampered cookies return unauthenticated/401 responses without echoing
+  the victim user id and without exposing provider access tokens; missing cookies keep
+  the existing unauthenticated shape.
+- `app/modules/storage/register.py` contract updated to the real input/output contract:
+  input `semptify_uid?`, outputs `has_session`, `is_valid`, `user_id`, `role`,
+  `provider`, `has_storage`.
+- `tests/test_storage_session_persistence.py` adds regression coverage for missing,
+  raw victim, tampered signed, and valid signed cookies across `/status`, `/session`,
+  `/session/status`, reconnect preparation, and function-token issuance.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean;
+`pytest tests/test_storage_session_persistence.py -q --tb=short` reports 18/18 tests
+passed in 22:18. That command exited 1 only because `pytest.ini` force-enabled the
+whole-app coverage gate for the focused run (24.96% < 30%); no test failed.
+`pytest tests/module_health/test_storage.py::test_storage -q --no-cov` 1/1.
+IronBee backend runtime verification used an isolated local SQLite database and
+uvicorn on registered ad-hoc port 8025: missing `/storage/status` cookie returned
+`{"authenticated": false}`; raw victim `semptify_uid=GUruntime01` returned
+`invalid_cookie` with no token; the valid signed cookie returned authenticated
+tenant/session data with only the seeded fake runtime token; raw `/storage/session`
+also returned `invalid_cookie`; signed `/storage/session/status` returned
+`has_session=true`, `is_valid=true`, `has_storage=true`. No production Neon data,
+live tenant data, or real provider OAuth handshake was touched.
+
+**Pending:** local branch `crew-backend/storage-auth-contract-20261211` only; no push
+or PR was performed under the headless no-push rule. Adjacent task-b0aead23 for atomic
+session DB writes remains queued and was intentionally not folded into this scoped fix.
 
 ## Session — 2026-12-11 — resource pool `ai_assisted` provenance contract opened for PR ship (swe-2, task plan-20261210-resource-pool-amend-contract-to-ai-assis-9882)
 

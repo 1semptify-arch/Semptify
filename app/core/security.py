@@ -25,6 +25,7 @@ import secrets
 import string
 import time
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -42,10 +43,10 @@ from app.core.user_context import (
 from app.core.utc import utc_now
 
 try:
-    from sqlalchemy import select
+    from sqlalchemy import delete, select
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from app.models.models import UserRelationship
+    from app.models.models import FunctionAccessToken, UserRelationship
 
     SQLALCHEMY_AVAILABLE = True
 except ImportError:
@@ -392,44 +393,85 @@ def _delete_session(session_id: str) -> bool:
     return False
 
 
-# Short-lived function access tokens (used for overlay/function vault access checks)
-FUNCTION_ACCESS_TOKENS: dict[str, dict] = {}
-FUNCTION_REVOKED_ACCESS_TOKENS: dict[str, datetime] = {}
+# Short-lived function access tokens (used for overlay/function vault access checks).
+# State lives in the database so issuance, verification, refresh, and revocation
+# are consistent across multiple app instances. Raw bearer tokens are never
+# persisted; only their SHA-256 hashes are stored.
 FUNCTION_TOKEN_DEFAULT_TTL_SECONDS = 300
 FUNCTION_TOKEN_REVERIFY_SECONDS = 120
 
 
-def _purge_expired_function_tokens() -> None:
+def _require_function_token_store() -> None:
+    if not SQLALCHEMY_AVAILABLE:
+        raise RuntimeError("SQLAlchemy is required for function access token storage")
+
+
+def _function_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _json_safe_context_value(value):
+    if isinstance(value, dict):
+        return {str(key): _json_safe_context_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe_context_value(item) for item in value]
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if hasattr(value, "value") and hasattr(value, "name"):
+        return value.value
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
+def _json_safe_context(context: dict | None) -> dict:
+    if not context:
+        return {}
+    return {str(key): _json_safe_context_value(value) for key, value in context.items()}
+
+
+def _function_token_db(db: AsyncSession | None = None):
+    if db is not None:
+        return nullcontext(db)
+
+    from app.core.database import get_db_session
+
+    return get_db_session()
+
+
+async def _purge_expired_function_tokens(db) -> None:
     now = utc_now()
-    expired = [
-        token for token, data in FUNCTION_ACCESS_TOKENS.items() if data.get("expires_at") and data["expires_at"] <= now
-    ]
-    for token in expired:
-        FUNCTION_ACCESS_TOKENS.pop(token, None)
-
-    revoked_expired = [token for token, revoked_until in FUNCTION_REVOKED_ACCESS_TOKENS.items() if revoked_until <= now]
-    for token in revoked_expired:
-        FUNCTION_REVOKED_ACCESS_TOKENS.pop(token, None)
+    await db.execute(delete(FunctionAccessToken).where(FunctionAccessToken.expires_at <= now))
 
 
-def issue_function_access_token(
+async def issue_function_access_token(
     user_id: str,
     ttl_seconds: int = FUNCTION_TOKEN_DEFAULT_TTL_SECONDS,
     context: dict | None = None,
+    db: AsyncSession | None = None,
 ) -> dict:
-    """Create a short-lived function token tied to a user session context."""
-    _purge_expired_function_tokens()
+    """Create a durable short-lived function token tied to a user session context."""
+    _require_function_token_store()
+
     now = utc_now()
     expires_at = now + timedelta(seconds=max(30, ttl_seconds))
     token = secrets.token_urlsafe(32)
+    token_hash = _function_token_hash(token)
 
-    FUNCTION_ACCESS_TOKENS[token] = {
-        "user_id": user_id,
-        "issued_at": now,
-        "expires_at": expires_at,
-        "last_verified_at": now,
-        "context": context or {},
-    }
+    async with _function_token_db(db) as token_db:
+        await _purge_expired_function_tokens(token_db)
+        token_db.add(
+            FunctionAccessToken(
+                token_hash=token_hash,
+                user_id=user_id,
+                issued_at=now,
+                expires_at=expires_at,
+                last_verified_at=now,
+                context=_json_safe_context(context),
+                revoked_at=None,
+            )
+        )
+        await token_db.commit()
 
     return {
         "token": token,
@@ -438,77 +480,84 @@ def issue_function_access_token(
     }
 
 
-def verify_function_access_token(
+async def verify_function_access_token(
     user_id: str,
     token: str,
     refresh: bool = False,
     refresh_ttl_seconds: int = FUNCTION_TOKEN_DEFAULT_TTL_SECONDS,
+    db: AsyncSession | None = None,
 ) -> dict:
-    """Validate function token ownership/expiry and optionally refresh validity window."""
-    _purge_expired_function_tokens()
+    """Validate durable token ownership/expiry and optionally refresh its validity window."""
+    _require_function_token_store()
 
-    revoked_until = FUNCTION_REVOKED_ACCESS_TOKENS.get(token)
-    if revoked_until and revoked_until > utc_now():
-        return {
-            "valid": False,
-            "reason": "token_revoked",
-            "reverify_in_seconds": FUNCTION_TOKEN_REVERIFY_SECONDS,
-        }
-
-    token_data = FUNCTION_ACCESS_TOKENS.get(token)
-    if not token_data:
-        return {
-            "valid": False,
-            "reason": "token_missing_or_expired",
-            "reverify_in_seconds": FUNCTION_TOKEN_REVERIFY_SECONDS,
-        }
-
-    if token_data.get("user_id") != user_id:
-        return {
-            "valid": False,
-            "reason": "token_user_mismatch",
-            "reverify_in_seconds": FUNCTION_TOKEN_REVERIFY_SECONDS,
-        }
-
+    token_hash = _function_token_hash(token)
     now = utc_now()
-    expires_at = token_data["expires_at"]
-    if expires_at <= now:
-        FUNCTION_ACCESS_TOKENS.pop(token, None)
+
+    async with _function_token_db(db) as token_db:
+        token_row = await token_db.get(FunctionAccessToken, token_hash)
+
+        if token_row and token_row.revoked_at is not None and token_row.expires_at > now:
+            return {
+                "valid": False,
+                "reason": "token_revoked",
+                "reverify_in_seconds": FUNCTION_TOKEN_REVERIFY_SECONDS,
+            }
+
+        if not token_row:
+            return {
+                "valid": False,
+                "reason": "token_missing_or_expired",
+                "reverify_in_seconds": FUNCTION_TOKEN_REVERIFY_SECONDS,
+            }
+
+        if token_row.user_id != user_id:
+            return {
+                "valid": False,
+                "reason": "token_user_mismatch",
+                "reverify_in_seconds": FUNCTION_TOKEN_REVERIFY_SECONDS,
+            }
+
+        if token_row.expires_at <= now:
+            await token_db.delete(token_row)
+            await token_db.commit()
+            return {
+                "valid": False,
+                "reason": "token_expired",
+                "reverify_in_seconds": FUNCTION_TOKEN_REVERIFY_SECONDS,
+            }
+
+        token_row.last_verified_at = now
+        if refresh:
+            token_row.expires_at = now + timedelta(seconds=max(30, refresh_ttl_seconds))
+        await token_db.commit()
+
         return {
-            "valid": False,
-            "reason": "token_expired",
+            "valid": True,
+            "user_id": user_id,
+            "expires_at": token_row.expires_at.isoformat(),
+            "issued_at": token_row.issued_at.isoformat(),
+            "last_verified_at": token_row.last_verified_at.isoformat(),
             "reverify_in_seconds": FUNCTION_TOKEN_REVERIFY_SECONDS,
+            "context": token_row.context or {},
         }
 
-    token_data["last_verified_at"] = now
-    if refresh:
-        token_data["expires_at"] = now + timedelta(seconds=max(30, refresh_ttl_seconds))
 
-    return {
-        "valid": True,
-        "user_id": user_id,
-        "expires_at": token_data["expires_at"].isoformat(),
-        "issued_at": token_data["issued_at"].isoformat(),
-        "last_verified_at": token_data["last_verified_at"].isoformat(),
-        "reverify_in_seconds": FUNCTION_TOKEN_REVERIFY_SECONDS,
-        "context": token_data.get("context") or {},
-    }
-
-
-def verify_function_token_for_operation(
+async def verify_function_token_for_operation(
     user_id: str,
     token: str,
     action: str,
     document_id: str | None = None,
     refresh: bool = False,
     refresh_ttl_seconds: int = FUNCTION_TOKEN_DEFAULT_TTL_SECONDS,
+    db: AsyncSession | None = None,
 ) -> dict:
     """Validate token and enforce optional scope/document constraints from token context."""
-    base = verify_function_access_token(
+    base = await verify_function_access_token(
         user_id,
         token,
         refresh=refresh,
         refresh_ttl_seconds=refresh_ttl_seconds,
+        db=db,
     )
     if not base.get("valid"):
         return base
@@ -548,35 +597,44 @@ def verify_function_token_for_operation(
     return base
 
 
-def get_function_token_user_id(token: str) -> str | None:
+async def get_function_token_user_id(token: str, db: AsyncSession | None = None) -> str | None:
     """
     Resolve the user_id stored inside a function access token.
 
     Used by header-only Bearer auth flows where no cookie is present.
     Returns None if the token is missing, expired, or revoked.
     """
-    _purge_expired_function_tokens()
-    revoked_until = FUNCTION_REVOKED_ACCESS_TOKENS.get(token)
-    if revoked_until and revoked_until > utc_now():
+    _require_function_token_store()
+
+    async with _function_token_db(db) as token_db:
+        token_row = await token_db.get(FunctionAccessToken, _function_token_hash(token))
+
+    if token_row is None or token_row.revoked_at is not None:
         return None
-    data = FUNCTION_ACCESS_TOKENS.get(token)
-    if data is None:
+    if token_row.expires_at <= utc_now():
         return None
-    if data.get("expires_at") and data["expires_at"] <= utc_now():
-        return None
-    return data.get("user_id")
+    return token_row.user_id
 
 
-def invalidate_function_access_tokens(user_id: str) -> int:
-    """Invalidate all function tokens for a user (used on logout/disconnect/role switch)."""
-    _purge_expired_function_tokens()
-    tokens = [token for token, data in FUNCTION_ACCESS_TOKENS.items() if data.get("user_id") == user_id]
-    for token in tokens:
-        expires_at = FUNCTION_ACCESS_TOKENS[token].get("expires_at")
-        if expires_at:
-            FUNCTION_REVOKED_ACCESS_TOKENS[token] = expires_at
-        FUNCTION_ACCESS_TOKENS.pop(token, None)
-    return len(tokens)
+async def invalidate_function_access_tokens(user_id: str, db: AsyncSession | None = None) -> int:
+    """Invalidate all durable function tokens for a user (logout/disconnect/role switch)."""
+    _require_function_token_store()
+
+    now = utc_now()
+    async with _function_token_db(db) as token_db:
+        await _purge_expired_function_tokens(token_db)
+        result = await token_db.execute(
+            select(FunctionAccessToken).where(
+                FunctionAccessToken.user_id == user_id,
+                FunctionAccessToken.revoked_at.is_(None),
+                FunctionAccessToken.expires_at > now,
+            )
+        )
+        rows = list(result.scalars())
+        for token_row in rows:
+            token_row.revoked_at = now
+        await token_db.commit()
+        return len(rows)
 
 
 def get_session(session_id: str) -> StoredSession | None:
