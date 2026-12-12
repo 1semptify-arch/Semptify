@@ -14,14 +14,15 @@ Contract:
 import logging
 from datetime import UTC, datetime
 
-from app.core.utc import utc_now
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session_factory
 from app.core.key_derivation import decrypt_value
+from app.core.log_redaction import safe_exception_log_details
 from app.core.oauth_token_manager import OAuthToken, token_manager
 from app.core.user_id import parse_user_id
+from app.core.utc import utc_now
 from app.models.models import Session as SessionModel
 
 logger = logging.getLogger(__name__)
@@ -104,11 +105,10 @@ def _try_decrypt(
         return decrypt_value(encrypted, user_id, key_version=key_version), None
     except Exception as e:
         logger.warning(
-            "Failed to decrypt %s for user %s***: %s (%s)",
+            "Failed to decrypt %s for user %s***: %s",
             label,
             user_id[:6],
-            type(e).__name__,
-            e,
+            safe_exception_log_details(e),
         )
         return None, e
 
@@ -198,7 +198,11 @@ async def _refresh_from_db(user_id: str, db: AsyncSession) -> tuple[bool, OAuthT
 
             new_token_data = await refresh_access_token(db, user_id, provider, refresh_token)
         except Exception as e:
-            logger.error(f"Async token refresh raised for user {user_id[:6]}***: {e}", exc_info=True)
+            logger.error(
+                "Async token refresh raised for user %s***: %s",
+                user_id[:6],
+                safe_exception_log_details(e),
+            )
             return False, None, RefreshResult.PROVIDER_ERROR
 
         if not new_token_data:
@@ -219,7 +223,11 @@ async def _refresh_from_db(user_id: str, db: AsyncSession) -> tuple[bool, OAuthT
         return True, new_token, RefreshResult.SUCCESS
 
     except Exception as e:
-        logger.error(f"Error during silent refresh for user {user_id[:6]}***: {e}", exc_info=True)
+        logger.error(
+            "Error during silent refresh for user %s***: %s",
+            user_id[:6],
+            safe_exception_log_details(e),
+        )
         return False, None, RefreshResult.PROVIDER_ERROR
 
 

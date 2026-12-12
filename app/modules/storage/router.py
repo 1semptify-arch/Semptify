@@ -45,7 +45,9 @@ except ImportError:
 from app.core.config import get_settings
 from app.core.cookie_auth import set_auth_cookie, verify_user_id
 from app.core.database import get_db
+from app.core.id_gen import make_id
 from app.core.key_derivation import current_key_version, decrypt_value, encrypt_value
+from app.core.log_redaction import safe_exception_log_details
 from app.core.navigation import navigation
 from app.core.security import (
     invalidate_function_access_tokens,
@@ -299,7 +301,12 @@ async def refresh_access_token(
                 return None
 
             if response.status_code != 200:
-                logger.error(f"Token refresh failed for {provider}: {response.status_code} - {response.text}")
+                logger.error(
+                    "Token refresh failed for %s: error_id=%s http_status=%s",
+                    provider,
+                    make_id("err"),
+                    response.status_code,
+                )
                 return None
 
             token_data = response.json()
@@ -328,7 +335,11 @@ async def refresh_access_token(
             }
 
     except Exception as e:
-        logger.error(f"Token refresh error for {provider}: {e}")
+        logger.error(
+            "Token refresh error for %s: %s",
+            provider,
+            safe_exception_log_details(e),
+        )
         return None
 
 
