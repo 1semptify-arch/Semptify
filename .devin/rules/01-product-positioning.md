@@ -33,13 +33,14 @@ are fine; user-facing login is not.)
 **CARDINAL RULE: Semptify never encrypts user files (Brad, 2026-12-12).**
 Content encryption of user documents is the USER's job, done in their own
 storage if they want it — never Semptify's. Any platform-held key material
-(server secrets, per-user salts, unwrap/sealing keys — including
-"zero-custody" or split-key schemes that still leave the server inside the
-decryption chain) makes Semptify another entity besides the user with
+(server secrets, per-user salts, unwrap/sealing keys, key-escrow or
+access-unlock schemes that let the platform into the vault — including
+"zero-custody" or split-key designs that still leave the server inside the
+deletion chain) makes Semptify another entity besides the user with
 control. That goes against SSOT and is not allowed. Never propose, spec,
-or build vault/content encryption infrastructure unless Brad explicitly
-reverses this rule. Transport security (TLS) is plumbing, not custody,
-and stays.
+or build vault/content encryption or key-custody infrastructure unless
+Brad explicitly reverses this rule. Transport security (TLS) is plumbing,
+not custody, and stays.
 
 **The privacy boundary behind the rule (Brad, 2026-12-10):** we do not WANT
 user information — no names, no emails, no contact details, no behavioral
