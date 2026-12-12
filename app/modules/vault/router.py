@@ -1458,7 +1458,7 @@ async def sidebar_upload(
             f"cause_type={type(e.__context__).__name__ if e.__context__ else None} "
             f"http_status={getattr(e, 'status_code', None)}"
         )
-        raise HTTPException(status_code=500, detail=error_detail)
+        raise HTTPException(status_code=500, detail=error_detail) from None
 
 
 @router.get("/sidebar/stats")
