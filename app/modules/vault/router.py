@@ -7,13 +7,13 @@ SSOT — VAULT RESPONSIBILITIES
 =============================================================================
 The vault STORES and SERVES documents. It does NOT intake them from the UI.
 
-UI uploads:   POST /api/intake/upload/auto   (intake.py is the ONE door in)
-Vault reads:  GET  /api/vault/documents      (list tenant's stored documents)
-Vault fetch:  GET  /api/vault/download/{id}  (retrieve a specific document)
+UI uploads:   POST /api/dc/intake/upload/auto   (document_center is the ONE door in)
+Vault reads:  GET  /api/vault/documents         (list tenant's stored documents)
+Vault fetch:  GET  /api/vault/download/{id}     (retrieve a specific document)
 
 The POST /upload endpoint in this router is for INTERNAL/SERVICE use only.
 It is called by VaultUploadService — never directly from the tenant UI.
-If you are building a UI upload form, point it at /api/intake/upload/auto.
+If you are building a UI upload form, point it at /api/dc/intake/upload/auto.
 
 Storage:
 - Documents stored in USER's cloud storage (Google Drive, Dropbox, OneDrive)

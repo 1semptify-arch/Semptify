@@ -3505,16 +3505,17 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
     ):
         """In-task guide preview for adding a document (RECORD pillar).
 
-        Grammar-to-UI proof of concept: intake_upload_auto carries the
-        first three-step sentence grammar (upload → Semptify reads → check
-        the saved record); the fnav rail renders it as step intents.
+        Grammar-to-UI proof of concept: document_center's dc_vault_intake
+        contract carries the first three-step sentence grammar (upload →
+        Semptify reads → check the saved record); the fnav rail renders it
+        as step intents.
         """
         from app.core.module_contracts import contract_registry
         from app.core.module_gate import is_function_resolved
         from app.modules.ui_composer.explanation import get_explanation_for_guide
         from app.modules.ui_composer.tapering import set_experience_token_cookie
 
-        contract = contract_registry.get("intake", "intake_upload_auto")
+        contract = contract_registry.get("document_center", "dc_vault_intake")
         if contract is None:
             raise HTTPException(status_code=404, detail="Function contract not found")
 

@@ -481,7 +481,7 @@ _register(
     prefix="/api/vault",
     tags=("Document Vault",),
     tier=ProductTier.CORE,
-    dev_notes="Canonical document storage vault. Upload, certify, and serve documents from the user's cloud provider. UI uploads go through /api/intake/upload/auto. Incident endpoints migrated from retired app.modules.vault_all_in_one.router; that module is removed. vault_engine.router is the separate access-control layer and is NOT a duplicate.",
+    dev_notes="Canonical document storage vault. Upload, certify, and serve documents from the user's cloud provider. UI uploads go through /api/dc/intake/upload/auto. Incident endpoints migrated from retired app.modules.vault_all_in_one.router; that module is removed. vault_engine.router is the separate access-control layer and is NOT a duplicate.",
 )
 _register(
     "app.modules.vault_engine.router",
@@ -1379,10 +1379,13 @@ _register(
     lifecycle="stable",
     requires_role=(),
     dev_notes=(
-        "OCR-first intake confirm-loop API — second router inside the document_center "
-        "module (POST /start, GET /{session_id}, POST /{session_id}/answer, "
-        "POST /{session_id}/finalize). Cookie-auth + session-ownership enforced "
-        "inside each handler; sessions are ephemeral in-memory per ADR-0007. "
+        "Vault-first production intake API — second router inside the document_center "
+        "module. Browser upload/process entry points are POST /upload/auto and "
+        "POST /process/vault/{vault_id}; they analyze bytes in memory and write only "
+        "vault state/overlays. The OCR-first confirm-loop API also lives here "
+        "(POST /start, GET /{session_id}, POST /{session_id}/answer, "
+        "POST /{session_id}/finalize). Cookie/session ownership enforced inside "
+        "each handler; sessions are ephemeral in-memory per ADR-0007. "
         "Manifest registration is what mounts it: previously it was only mounted "
         "by an explicit create_app block gated on non-MVP + non-lazy, so the whole "
         "/api/dc/intake tree 404'd under DEPLOY_TARGET=render_mvp and "
@@ -1539,8 +1542,10 @@ def get_mvp_allowed_modules() -> frozenset[str]:
 
     Current policy:
     - All ProductTier.CORE router modules are included (tenant-rights essentials).
-    - app.modules.intake.router is included even though it is EXTENDED, because
-      Pass 1 document intake (OCR + pattern extraction) is part of MVP.
+    - app.modules.intake.router is NOT included in MVP. It is the legacy
+      disk-backed intake surface; production Pass 1 document intake lives in the
+      CORE document_center module at /api/dc/intake/upload/auto and writes only
+      vault state/overlays.
     - app.modules.executive_admin.router is included even though it is DEV,
       because Executive Administration lives privately on semptify.org
       (Brad, 2026-11-08 — supersedes "keep admin off render_mvp" for this
@@ -1561,7 +1566,6 @@ def get_mvp_allowed_modules() -> frozenset[str]:
         _MVP_ALLOWED_MODULES = frozenset(
             core_paths
             | {
-                "app.modules.intake.router",
                 # lane-one PR-D (2026-12-10): document-first anonymous share
                 # links are part of the MVP lane. One entry mounts both the
                 # API router (/api/legal-share) and the pages router

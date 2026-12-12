@@ -1461,6 +1461,132 @@ class DocumentAnalyzer:
 
 
 # =============================================================================
+# PURE PASS-1 ANALYSIS — no engine state, no intake records, no disk I/O
+# =============================================================================
+
+
+def detect_language(text: str) -> LanguageCode:
+    """Simple language detection based on common words."""
+    text_lower = text.lower()
+
+    # Spanish indicators
+    spanish_words = ["el", "la", "de", "que", "en", "los", "del", "por", "con", "para"]
+    spanish_count = sum(1 for w in spanish_words if f" {w} " in f" {text_lower} ")
+
+    # Somali indicators
+    somali_words = ["waa", "oo", "iyo", "ka", "ku", "ayaa", "ah", "uu", "la"]
+    somali_count = sum(1 for w in somali_words if f" {w} " in f" {text_lower} ")
+
+    # Arabic check (presence of Arabic characters)
+    arabic_chars = sum(1 for c in text if "\u0600" <= c <= "\u06ff")
+
+    if arabic_chars > len(text) * 0.1:
+        return LanguageCode.ARABIC
+    if somali_count > 5:
+        return LanguageCode.SOMALI
+    if spanish_count > 5:
+        return LanguageCode.SPANISH
+
+    return LanguageCode.ENGLISH
+
+
+def analyze_text(
+    text: str,
+    filename: str,
+    expected_doc_type: DocumentType | None = None,
+    expected_confidence: float | None = None,
+) -> ExtractionResult:
+    """Run Pass 1 extraction/analysis on text without any intake-engine state.
+
+    This is the same classifier/extractor/issue pipeline the legacy engine uses,
+    lifted to a pure function so vault-first callers can analyze bytes already in
+    memory without creating ``data/intake`` records or working copies.
+    """
+    classifier_type, classifier_confidence = DocumentClassifier.classify(text, filename)
+
+    if expected_doc_type:
+        # Trust the segmenter's title/page-boundary signal for the document
+        # type. The standalone classifier operates on short chunks and can be
+        # thrown off by bundled cover sheets or eviction vocabulary inside a
+        # lease clause, so we use the segmenter type as Pass 1's best signal.
+        doc_type = expected_doc_type
+        type_confidence = expected_confidence if expected_confidence is not None else classifier_confidence
+    else:
+        doc_type = classifier_type
+        type_confidence = classifier_confidence
+
+    language = detect_language(text)
+
+    dates = DataExtractor.extract_dates(text)
+    amounts = DataExtractor.extract_amounts(text)
+    parties = DataExtractor.extract_parties(text, doc_type)
+
+    issues = IssueDetector.detect_issues(text, doc_type, dates, amounts)
+
+    summary = DocumentAnalyzer.generate_summary(text, doc_type, issues)
+    key_points = DocumentAnalyzer.generate_key_points(doc_type, dates, amounts, issues)
+
+    return ExtractionResult(
+        doc_type=doc_type,
+        doc_type_confidence=type_confidence,
+        language=language,
+        full_text=text,
+        page_count=1,
+        word_count=len(text.split()),
+        dates=dates,
+        parties=parties,
+        amounts=amounts,
+        clauses=[],
+        issues=issues,
+        summary=summary,
+        key_points=key_points,
+        extraction_method="text_parse",
+    )
+
+
+@dataclass
+class DocumentBytesAnalysis:
+    """In-memory Pass 1 analysis for one uploaded file."""
+
+    full_text: str
+    page_count: int
+    extractions: list[ExtractionResult]
+
+    @property
+    def primary(self) -> ExtractionResult | None:
+        """The first/primary segment extraction, matching legacy parent behavior."""
+        return self.extractions[0] if self.extractions else None
+
+
+async def analyze_document_bytes(content: bytes, mime_type: str, filename: str) -> DocumentBytesAnalysis:
+    """Extract and analyze document bytes entirely in memory.
+
+    Bundled PDFs still use the Pass 1 segmenter. The first extraction is the
+    primary result (the legacy parent-document behavior); subsequent entries are
+    the typed child segments. No IntakeDocument rows, files, or pipeline-index
+    records are created.
+    """
+    pages = await extract_pages_from_bytes(content, mime_type, filename)
+    full_text = "\n\n".join(pages)
+    segments = DocumentSegmenter.segment(pages, filename)
+
+    extractions = [
+        analyze_text(
+            segment.text or full_text,
+            filename,
+            expected_doc_type=segment.doc_type,
+            expected_confidence=segment.doc_type_confidence,
+        )
+        for segment in segments
+    ]
+    return DocumentBytesAnalysis(
+        full_text=full_text,
+        page_count=len(pages),
+        extractions=extractions,
+    )
+
+
+# =============================================================================
 # INTAKE ENGINE (MAIN CLASS)
 # =============================================================================
 
@@ -1476,6 +1602,19 @@ class DocumentIntakeEngine:
     """
 
     def __init__(self, storage_dir: str = "data/intake"):
+        # Hard fail-closed gate for the Render MVP: this legacy engine persists
+        # working copies and documents.json on server disk. Production MVP
+        # intake must use the vault-first Document Center path, which never
+        # instantiates this class. The gate also protects against stray future
+        # callers in modules that are still mounted.
+        from app.core.product_manifest import is_mvp_deploy
+
+        if is_mvp_deploy():
+            raise RuntimeError(
+                "DocumentIntakeEngine is disabled for DEPLOY_TARGET=render_mvp; "
+                "use app.modules.document_center.vault_intake instead"
+            )
+
         self.storage_dir = Path(storage_dir)
         self.storage_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1713,45 +1852,11 @@ class DocumentIntakeEngine:
         confidence; otherwise we use the title signal so a bundle segment does
         not get re-typed by keyword noise.
         """
-        classifier_type, classifier_confidence = DocumentClassifier.classify(text, filename)
-
-        if expected_doc_type:
-            # Trust the segmenter's title/page-boundary signal for the document
-            # type. The standalone classifier operates on short chunks and can be
-            # thrown off by bundled cover sheets or eviction vocabulary inside a
-            # lease clause, so we use the segmenter type as Pass 1's best signal.
-            doc_type = expected_doc_type
-            type_confidence = expected_confidence if expected_confidence is not None else classifier_confidence
-        else:
-            doc_type = classifier_type
-            type_confidence = classifier_confidence
-
-        language = self._detect_language(text)
-
-        dates = DataExtractor.extract_dates(text)
-        amounts = DataExtractor.extract_amounts(text)
-        parties = DataExtractor.extract_parties(text, doc_type)
-
-        issues = IssueDetector.detect_issues(text, doc_type, dates, amounts)
-
-        summary = DocumentAnalyzer.generate_summary(text, doc_type, issues)
-        key_points = DocumentAnalyzer.generate_key_points(doc_type, dates, amounts, issues)
-
-        return ExtractionResult(
-            doc_type=doc_type,
-            doc_type_confidence=type_confidence,
-            language=language,
-            full_text=text,
-            page_count=1,
-            word_count=len(text.split()),
-            dates=dates,
-            parties=parties,
-            amounts=amounts,
-            clauses=[],
-            issues=issues,
-            summary=summary,
-            key_points=key_points,
-            extraction_method="text_parse",
+        return analyze_text(
+            text,
+            filename,
+            expected_doc_type=expected_doc_type,
+            expected_confidence=expected_confidence,
         )
 
     async def _extract_text(self, content: bytes, mime_type: str, filename: str) -> str:
@@ -1768,27 +1873,7 @@ class DocumentIntakeEngine:
 
     def _detect_language(self, text: str) -> LanguageCode:
         """Simple language detection based on common words."""
-        text_lower = text.lower()
-
-        # Spanish indicators
-        spanish_words = ["el", "la", "de", "que", "en", "los", "del", "por", "con", "para"]
-        spanish_count = sum(1 for w in spanish_words if f" {w} " in f" {text_lower} ")
-
-        # Somali indicators
-        somali_words = ["waa", "oo", "iyo", "ka", "ku", "ayaa", "ah", "uu", "la"]
-        somali_count = sum(1 for w in somali_words if f" {w} " in f" {text_lower} ")
-
-        # Arabic check (presence of Arabic characters)
-        arabic_chars = sum(1 for c in text if "\u0600" <= c <= "\u06ff")
-
-        if arabic_chars > len(text) * 0.1:
-            return LanguageCode.ARABIC
-        if somali_count > 5:
-            return LanguageCode.SOMALI
-        if spanish_count > 5:
-            return LanguageCode.SPANISH
-
-        return LanguageCode.ENGLISH
+        return detect_language(text)
 
     def get_document(self, doc_id: str) -> IntakeDocument | None:
         """Get a document by ID."""

@@ -19,7 +19,7 @@ register_function_group(
             "CANONICAL internal/service upload endpoint. Stores a document in the "
             "user's cloud storage with SHA-256 hash, certificate, and metadata. "
             "Called by VaultUploadService — NOT directly from the tenant UI. "
-            "UI uploads must go through /api/intake/upload/auto."
+            "UI uploads must go through /api/dc/intake/upload/auto."
         ),
         inputs=("file", "user_id", "document_type?", "description?", "tags?"),
         outputs=("document_id", "certificate_id", "sha256_hash", "storage_path"),

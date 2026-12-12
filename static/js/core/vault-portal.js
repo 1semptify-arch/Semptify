@@ -327,7 +327,7 @@ async function uploadToVault(fileCount, skipDetails = false) {
     if (tags) formData.append('tags', tags);
 
     try {
-      const resp = await fetchFn('/api/intake/upload/auto', {
+      const resp = await fetchFn('/api/dc/intake/upload/auto', {
         method: 'POST',
         body: formData
       });

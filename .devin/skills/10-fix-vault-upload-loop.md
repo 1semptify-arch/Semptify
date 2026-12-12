@@ -20,18 +20,19 @@ A `/storage/status` pre-check in `static/js/core/vault-portal.js` redirects befo
 
 1. In `static/js/core/vault-portal.js`:
    - Remove the `/storage/status` pre-check and redirect block.
-   - POST directly to `/api/intake/upload/auto` (or the SSOT upload endpoint) with `user_id` from the cookie.
-2. In `app/modules/intake/router.py` (or the upload endpoint), add the token fallback chain:
+   - POST directly to `/api/dc/intake/upload/auto` (the vault-first production upload endpoint) with `user_id` from the cookie. The server treats the authenticated session as authoritative and ignores client-supplied user ids.
+2. In `app/modules/document_center/intake_router.py` (or the current upload endpoint), keep the token fallback chain:
    ```python
-   real_token = access_token
-   if not real_token or real_token == "auto":
-       real_token = getattr(user, "access_token", None) if user else None
+   real_token = access_token if access_token and access_token != "auto" else None
+   if not real_token:
+       real_token = getattr(user, "access_token", None)
    if not real_token or real_token in ("auto", "no-token"):
        try:
-           from app.core.oauth_token_manager import get_valid_token_for_user
-           real_token = await get_valid_token_for_user(user_id, db)
+           from app.core.auto_refresh import ensure_valid_token
+           _, token_obj, _ = await ensure_valid_token(user.user_id, db)
+           real_token = token_obj.access_token if token_obj else None
        except Exception:
-           pass
+           real_token = None
    ```
 3. Only if the upload fails with `401`, `token_expired`, or `storage_required`, prompt reconnect:
    ```js
@@ -45,5 +46,5 @@ A `/storage/status` pre-check in `static/js/core/vault-portal.js` redirects befo
 
 ## Verification
 
-- `python -m py_compile app/main.py app/modules/intake/router.py`
+- `python -m py_compile app/main.py app/modules/document_center/intake_router.py`
 - Hard refresh, attempt upload, verify no loop.

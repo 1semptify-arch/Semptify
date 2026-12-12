@@ -269,7 +269,7 @@
         fd.append('user_id', cookie('semptify_uid') || cookie('user_id') || 'anon');
         fd.append('username', 'tenant');
         try {
-            const r = await fetch('/api/intake/upload/auto', {
+            const r = await fetch('/api/dc/intake/upload/auto', {
                 method: 'POST',
                 body: fd,
                 credentials: 'include'
