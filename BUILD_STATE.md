@@ -1,3 +1,20 @@
+## Session — 2026-12-12 — Debug maintenance endpoints fail closed without explicit dev opt-in (crew-backend, task task-689b5623)
+
+**Context:** The intake claimed the `render_mvp` deploy target did not mount debug, but live manifest/resolver inspection showed `app.modules.debug.router` is registered as CORE and CORE is part of the production live-tier set. Exposure therefore depended on the process environment, not on module mounting. `Settings.security_mode` still defaults to `open` for ordinary local development, so an absent `SECURITY_MODE` used to satisfy the gate for destructive maintenance endpoints.
+
+**Done:**
+- Added `app.core.config.is_security_mode_explicitly_open()`, which is true only when the `SECURITY_MODE` environment variable itself is set to `open`.
+- `/debug/force-migrate`, `/debug/add-legal-columns`, and `/debug/stamp-alembic-head` now use that explicit opt-in gate; unset and non-open modes return the existing 404 JSON response before any migration or schema work can start.
+- `/debug/seed-test-user` was intentionally left on the existing security-mode path because cookie issuance was explicitly outside this task.
+- Updated the debug module's registered contract description and derived `module_contract.json` so the contract text matches the enforced behavior.
+- Added `tests/test_debug_maintenance_security.py` covering absent/enforced closure and explicit-open reachability without executing real migrations or schema alterations.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean; focused pytest `9/9` passed in 3.45s with `--noconftest --no-cov` because the tests are self-contained protocol tests. Guardrail engine passed all 10 checks in 47.41s. Live uvicorn verification on registered ad-hoc port 8025 used IronBee HTTP POSTs with `SECURITY_MODE` unset and returned 404 `{"error":"not found"}` for all three destructive endpoints. A separate enforced-mode live server also returned 404 for all three; an explicit-open live server with Alembic operations faked in-process returned 200 `step=done` for the two Alembic endpoints, proving the opt-in path remains reachable without mutating a real database.
+
+**Caveat:** this does not harden or change `/debug/seed-test-user`; it still seeds the dev god-mode user/token and sets an auth cookie under its pre-existing gate. Debug module mounting/tier registration was not changed. This entry does not claim a full-suite pass.
+
+**Lock impact:** destructive debug maintenance now requires the presence of `SECURITY_MODE=open` in the process environment rather than inheriting the application's permissive default. Any local runbook that previously omitted the variable and expected these endpoints must set it explicitly; enforced/production behavior remains closed. No other in-flight queue task owns these endpoints, so no dependent task notes were needed.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00

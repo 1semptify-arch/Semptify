@@ -1,7 +1,10 @@
 """Debug router — development-only maintenance endpoints.
 
-All handlers return 404 when SECURITY_MODE is not "open". These routes are
-disabled in production and are only meant for local development and test setup.
+Destructive migration/schema maintenance handlers return 404 unless
+SECURITY_MODE is explicitly set to "open"; an absent variable fails closed even
+though the application-wide settings default is open for local development.
+These routes are disabled in production and are only meant for local
+development and test setup.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.core.config import get_settings
+from app.core.config import get_settings, is_security_mode_explicitly_open
 from app.core.cookie_auth import set_auth_cookie
 from app.core.database import get_session_factory
 from app.core.ssot_guard import ssot_redirect
@@ -29,6 +32,11 @@ def _security_open() -> bool:
     return get_settings().security_mode == "open"
 
 
+def _maintenance_security_open() -> bool:
+    """Require affirmative local-development opt-in for destructive maintenance."""
+    return is_security_mode_explicitly_open()
+
+
 def _not_found():
     return JSONResponse({"error": "not found"}, status_code=404)
 
@@ -36,7 +44,7 @@ def _not_found():
 @router.post("/debug/force-migrate")
 async def debug_force_migrate(request: Request):
     """Force alembic to stamp pre-legal_sub_role then upgrade head."""
-    if not _security_open():
+    if not _maintenance_security_open():
         return _not_found()
 
     info = {"step": "init"}
@@ -44,6 +52,7 @@ async def debug_force_migrate(request: Request):
 
         def _sync_fix():
             from alembic.config import Config
+
             from alembic import command
 
             cfg = Config("alembic.ini")
@@ -74,7 +83,7 @@ async def debug_force_migrate(request: Request):
 @router.post("/debug/add-legal-columns")
 async def debug_add_legal_columns(request: Request):
     """Directly add missing legal_sub_role and bar_license_number columns."""
-    if not _security_open():
+    if not _maintenance_security_open():
         return _not_found()
 
     info = {"step": "init"}
@@ -136,7 +145,7 @@ async def debug_add_legal_columns(request: Request):
 @router.post("/debug/stamp-alembic-head")
 async def debug_stamp_alembic_head(request: Request):
     """Stamp alembic_version to head without running migrations."""
-    if not _security_open():
+    if not _maintenance_security_open():
         return _not_found()
 
     info = {"step": "init"}
@@ -144,6 +153,7 @@ async def debug_stamp_alembic_head(request: Request):
 
         def _sync_stamp():
             from alembic.config import Config
+
             from alembic import command
 
             cfg = Config("alembic.ini")

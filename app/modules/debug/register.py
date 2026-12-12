@@ -8,10 +8,10 @@ register_function_group(
         group_name="debug_maintenance",
         title="Debug Maintenance Endpoints (SSOT)",
         description=(
-            "Dev-only maintenance endpoints gated by SECURITY_MODE=open. "
-            "Force-migrate alembic, add legal columns, stamp alembic head, "
-            "and seed a local test user. All routes return 404 when security "
-            "mode is not open."
+            "Dev-only maintenance endpoints. Force-migrate alembic, add legal "
+            "columns, and stamp alembic head require explicit SECURITY_MODE=open "
+            "so an absent variable fails closed; seeding a local test user remains "
+            "gated by open security mode. Routes return 404 when their gate is closed."
         ),
         inputs=("request",),
         outputs=("result",),
