@@ -67,7 +67,7 @@ PIN, or parameter opens another role in this repo.
 
 ## Where enforcement actually lives
 
-`app/core/onboarding_state.py` is the live enforcement path (consumed by `StorageRequirementMiddleware`). It reads `storage_connected` + `vault_initialized` only.
+`app/core/onboarding_state.py` is the live enforcement path (consumed by `StorageRequirementMiddleware`). It reads all three gates. A user with `storage_connected` and `vault_initialized` but not `document_uploaded` is routed to `/onboarding/vault-setup/inspect`.
 
 `OnboardingGateMiddleware` in `app/modules/onboarding/middleware.py` is **not registered** — `app/main.py` passes `enable_gate_middleware=False`, so `register_onboarding()` skips `add_middleware`. Its `gate_routes` dict is dead code in production and editing it changes nothing at runtime. Two prior agent sessions lost time there. Gate-enforcement changes go in `app/core/onboarding_state.py`.
 
@@ -85,7 +85,7 @@ PIN, or parameter opens another role in this repo.
 
 ## Design notes
 
-- Onboarding is gate-driven, not flag-driven. Route based on `vault_initialized`.
+- Onboarding is gate-driven, not flag-driven. Route based on the first incomplete gate in `storage_connected` → `vault_initialized` → `document_uploaded`.
 - Own OAuth callback at `/onboarding/callback/{provider}` (separate from storage reconnect).
 - Config defaults vault folders from `app/core/vault_paths.py`.
 - Token cached immediately via `token_manager.store_token()`.
