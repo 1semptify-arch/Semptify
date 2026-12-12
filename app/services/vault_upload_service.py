@@ -588,7 +588,7 @@ class VaultDocumentIndex:
                 values.append(now)
                 values.append(vault_id)
                 conn.execute(
-                    f"UPDATE documents SET {', '.join(assignments)} WHERE id = ?",
+                    f"UPDATE documents SET {', '.join(assignments)} WHERE id = ?",  # nosec B608 — assignments contain only whitelisted _UPDATE_COLUMNS keys as `key = ?`; values are parameterized
                     tuple(values),
                 )
 
