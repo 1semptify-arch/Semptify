@@ -1,3 +1,21 @@
+## Session — 2026-12-12 — Unified overlay compose view returns the contracted render spec (crew-backend, task task-830cde66)
+
+**Context:** `UnifiedOverlayManager.compose_document_view()` built the render-specification dictionary and then discarded it, while `DocumentViewResponse` and `/api/unified-overlays/compose-view` could not return the `view_spec` output promised by the `overlays::overlay_compose_view` FunctionGroupContract.
+
+**Done:**
+- Added optional `view_spec` to `DocumentViewResponse` and populated it from the real compose path with `document_id`, `original_path`, `overlays_applied`, `overlay_types`, and `render_instructions`.
+- Kept failure responses fixed and client-safe: failed composition returns no spec and still uses the existing `error_reference` correlation path.
+- Added manager regression coverage for successful specs, redaction ordering, document filtering, and failure absence; added router coverage proving FastAPI response serialization preserves `view_spec`.
+- Logged the separate unused-`DocumentViewRequest` / bare-body-list transport mismatch as `intake-7ad1aa89` and the compose-view creator-ownership hardening question as `intake-363e433f`; the already-known broken external `OverlayClient` imports remain queued as `task-a0c7851c` and were not expanded into this scope.
+
+**Lock impact:** Additive API/schema change only: successful compose-view responses now include a `view_spec` object that callers may use; existing response fields are unchanged and failure responses only gain the explicit nullable field through schema serialization. No route path, auth gate, storage layout, overlay file format, or contract output name changed. Checked the live queue for in-flight unified-overlay work: only the unrelated queued external-SDK import repair (`task-a0c7851c`) exists; it does not depend on the old missing-field behavior and needed no blocking note.
+
+**Verified:** Python 3.11.9 `py_compile` PASS on all touched Python files; targeted Ruff PASS; `pytest tests/test_unified_overlay_manager.py tests/test_document_color_key.py tests/module_health/test_unified_overlays.py -q --no-cov` 26/26 PASS; contract-shape probe PASS (`overlays::overlay_compose_view` still advertises and now matches `view_spec`); `CI=true python tools/guardrail_engine.py` passed all 11 checks in 39.81s. Live isolated uvicorn probe on registered ad-hoc port 8025 used the real router and real manager with memory-backed storage plus dependency-overridden test identity: `POST /api/unified-overlays/compose-view` returned 200 with the seeded overlay id in both `applied_overlays` and `view_spec.overlays_applied`, correct original path/type/render instruction payload, and no external OAuth or tenant data. IronBee backend trace id `f53c30ce99a9b106ad02053802af76da`.
+
+**Caveat:** the probe is a live HTTP/test-auth harness, not a production OAuth proof. The unified-overlays module remains research-tier and is not the live Record-page viewer path. This entry does not claim a full-suite pass.
+
+---
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.

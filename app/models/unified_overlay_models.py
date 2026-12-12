@@ -375,6 +375,10 @@ class DocumentViewResponse(BaseModel):
     success: bool
     document_id: str
     view_url: str | None = None  # Ephemeral watermarked view URL
+    view_spec: dict | None = Field(
+        default=None,
+        description="Render specification for composing the document view on demand",
+    )
     applied_overlays: list[str] = Field(default_factory=list)
     message: str
     error_reference: str | None = Field(

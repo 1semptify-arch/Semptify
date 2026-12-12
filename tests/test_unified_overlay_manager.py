@@ -168,6 +168,7 @@ async def test_compose_document_view_error_response_hides_provider_detail_and_co
 
     assert response.success is False
     assert response.document_id == "doc-1"
+    assert response.view_spec is None
     assert response.applied_overlays == []
     assert response.message == "Document view could not be composed."
     assert re.fullmatch(r"err_[A-Za-z0-9]{16}", response.error_reference or "")
@@ -537,6 +538,20 @@ async def test_compose_document_view_filters_by_document_id(
     assert response.success is True
     assert other.overlay_id not in response.applied_overlays
     assert highlight.overlay_id in response.applied_overlays
+    assert response.view_spec == {
+        "document_id": "doc-1",
+        "original_path": sample_overlay_request.vault_path,
+        "overlays_applied": [highlight.overlay_id],
+        "overlay_types": ["highlight"],
+        "render_instructions": [
+            {
+                "overlay_id": highlight.overlay_id,
+                "type": "highlight",
+                "category": "annotation",
+                "payload": sample_overlay_request.payload,
+            }
+        ],
+    }
 
 
 @pytest.mark.anyio
@@ -569,3 +584,6 @@ async def test_compose_document_view_sorts_redactions_last(
     )
     assert response.success is True
     assert response.applied_overlays[-1] == redaction.overlay_id
+    assert response.view_spec is not None
+    assert response.view_spec["overlays_applied"] == response.applied_overlays
+    assert [item["type"] for item in response.view_spec["render_instructions"]] == ["note", "pii_redaction"]

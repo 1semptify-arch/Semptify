@@ -377,7 +377,7 @@ class UnifiedOverlayManager:
                 overlays.sort(key=lambda x: 1 if get_overlay_category(x.overlay_type) == "redaction" else 0)
 
             # Build view specification
-            {
+            view_spec = {
                 "document_id": document_id,
                 "original_path": overlays[0].vault_path if overlays else None,
                 "overlays_applied": [o.overlay_id for o in overlays],
@@ -388,6 +388,7 @@ class UnifiedOverlayManager:
             return DocumentViewResponse(
                 success=True,
                 document_id=document_id,
+                view_spec=view_spec,
                 applied_overlays=[o.overlay_id for o in overlays],
                 message="Document view composed successfully",
             )
