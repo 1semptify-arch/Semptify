@@ -1,3 +1,13 @@
+## Session — 2026-12-12 — External VaultClient contract drift repaired (crew-backend, task task-19942390)
+
+**Changed:** The external SDK vault file facade now validates vault-relative or canonical `Semptify5.0/Vault/...` paths, maps them to the canonical internal `(subfolder, filename)` contract, and delegates read/upload/delete to `VaultClient.download/upload/delete` instead of the nonexistent `read_file/upload_file/delete_file` methods. Invalid paths, traversal segments, bare filenames, and canonical Semptify paths outside the user document vault fail closed. Added focused regression coverage through the real internal VaultClient/storage-provider seam.
+
+**Verified:** `py_compile` PASS for `app/sdk/external/vault_client.py` and `tests/test_external_vault_client.py`; Ruff PASS on the same files; focused pytest `tests/test_external_vault_client.py tests/test_vault_client.py --no-cov -q` -> 12 passed. The pre-repair baseline for the new tests was 7 failed/1 passed with the expected AttributeError drift. Guardrail `CI=true` PASS (all checks, 70.75s); the contracts registry was byte-restored after the known self-mutating check.
+
+**Pending:** External `list_files` can still enumerate canonical hidden system paths because the internal list contract accepts any Semptify-rooted path; logged as intake-b825d10c rather than expanding this scoped repair. No live cloud-provider OAuth round trip was run.
+
+---
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
