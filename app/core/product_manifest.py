@@ -1170,7 +1170,6 @@ _register(
 )
 _register(
     "app.modules.local_ai.router",
-    prefix="/local-ai",
     tags=("Local AI",),
     tier=ProductTier.DEV,
     lifecycle="dev_only",
