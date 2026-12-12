@@ -107,7 +107,7 @@ Implementation and review rules:
   `semptify_uid` directly with `response.set_cookie()`.
 - The only cookie-issuing auth paths may be the OAuth callback and a deliberately
   confirmed capability-ticket path. Any other endpoint that can emit an auth cookie is a
-  critical security defect.
+  critical security defect, with the single declared exception described below.
 - Missing, expired, malformed, or mismatched proof must fail closed with **no
   `Set-Cookie`**.
 - Every new or changed auth/storage endpoint must include regression coverage proving
@@ -116,6 +116,16 @@ Implementation and review rules:
 - In auth/storage reviews, trace every call to `set_auth_cookie()` and every auth
   `Set-Cookie` header back to fresh cryptographic proof. Treat server-state-only issuance
   as a critical finding, not a design tradeoff.
+- **One declared exception — the local dev seed fixture, which is not an auth path.**
+  `/debug/seed-test-user` exists only for local development workflow and may issue a
+  cookie without requester proof only when ALL of these hold at request time:
+  `SECURITY_MODE=open`; `SEMPTIFY_ENV` explicitly equals `development` (the codebase
+  default is `production`, so an unset or mistyped variable fails closed); and no
+  `DEPLOY_TARGET` is set (canonical deploys pin it — render.yaml sets `render_mvp`).
+  These conditions cannot hold in any deployment target, so the fixture is structurally
+  impossible in production. The gate must be evaluated before any state change, a
+  refusal must write nothing and emit no `Set-Cookie`, and the invariant must keep
+  regression coverage. No other endpoint may use, imitate, or extend this exception.
 - If a future mechanism needs a different proof artifact, amend this rule explicitly in
   the same reviewed change. Never treat a new server-side check as proof by analogy.
 

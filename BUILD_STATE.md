@@ -603,6 +603,35 @@ All checks passed.
 **Caveats:** `tests/test_document_intake.py` under `--noconftest` crashes pytest's capture machinery at teardown (`I/O operation on closed file` — a pre-existing app.main-import/stdout interaction, not a test failure); extraction parity was therefore proven with the direct probe instead. Parity audit evidence: flow orchestration was already dead code (`FLOW_AVAILABLE=False` — `DocumentFlowOrchestrator` does not exist in `app.modules.intake.service`) and deep-OCR queueing was already `not is_mvp_deploy()`-gated off in production, so neither is a regression; legacy notarization was in-memory-only and is superseded by the persistent vault certificate. `data/registry/registry.json` and `data/vault_index/vault_index.json` server-side writes are pre-existing VaultUploadService/registry behavior tracked in the vault-index privacy audit, not this path. Intake logged: `intake-dbf7de6a` (documents pipeline full_text persistence, high), `intake-25ecaa51` (dev-godmode id: download warning, low), `intake-751ad2ad` (seed-test-user 500 on missing context_explanation_entries, low).
 
 **Lock impact:** `POST /api/intake/upload/auto` and `POST /api/intake/process/vault/{id}` no longer exist under render_mvp — any in-flight task depending on those routes in production must retarget to `/api/dc/intake/upload/auto` and `/api/dc/intake/process/vault/{vault_id}`. Response shape is compatible (`id`/`vault_id`/`doc_type`/`issues_found`/`extracted_data`); `status` is now `complete` instead of `processing`, segments carry `segment_index` instead of child intake ids, and `document_type`/`description`/`tags` form fields are accepted but not persisted. `DocumentIntakeEngine` cannot be instantiated under render_mvp — nothing mounted in MVP may construct it.
+## Session — 2026-12-11 — Debug seed endpoint gated to explicit local dev; SDK cookie helper consolidated (crew-backend, task task-4cd71a0f)
+
+**Context:** The cookie-proof standing rule (PR #380) made `/debug/seed-test-user`
+minting `semptify_uid` from `SECURITY_MODE=open` alone a critical defect, and exposed
+`app/sdk/auth/cookie.py` as a parallel issuer whose attributes diverged from core
+(30-day vs 1-year lifetime, httponly=True vs the deliberate JS-readable False, no
+atomic idle marker). Dispatch constraint: preserve Brad's one-click local login but
+close production ambiguity.
+
+**Done:**
+- `/debug/seed-test-user` now refuses unless ALL of `SECURITY_MODE=open`,
+  `SEMPTIFY_ENV=development` (explicit — unset defaults to production), and no
+  `DEPLOY_TARGET` hold at request time. Canonical deploys pin `DEPLOY_TARGET=render_mvp`,
+  so the fixture is structurally impossible in production. The gate runs before any
+  state change; refusal writes nothing and emits no `Set-Cookie`.
+- `app/sdk/auth/cookie.py::set_auth_cookie` is now a compatibility adapter delegating
+  to `app.core.cookie_auth.set_auth_cookie` — the single issuing authority. Divergent
+  module-private constants removed; the atomic idle marker now rides along.
+- AGENTS.md standing rule amended with the single declared dev exception (the rule
+  itself requires amendment in the same reviewed change); review skill + prompt
+  mirrors updated; debug module contract + derived JSON updated.
+- Seeded user id extracted to `DEV_SEED_USER_ID`; redirect now uses
+  `navigation.get_stage("record_journal_create")` instead of a hardcoded path.
+- New `tests/test_debug_seed_cookie_proof.py` (7 tests): every production-like
+  combination fails closed with no cookie and no database write; full dev mode issues
+  exactly the core cookie contract; SDK adapter proven to delegate.
+
+**Verified:** see handoffs/task-4cd71a0f-report.md — py_compile, focused pytest 7/7,
+targeted guardrail checks, and full-app smoke through the real middleware chain.
 
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 

@@ -3,14 +3,20 @@
 Destructive migration/schema maintenance handlers return 404 unless
 SECURITY_MODE is explicitly set to "open"; an absent variable fails closed even
 though the application-wide settings default is open for local development.
-These routes are disabled in production and are only meant for local
-development and test setup.
+All handlers return 404 when SECURITY_MODE is not "open". These routes are
+disabled in production and are only meant for local development and test setup.
+
+/debug/seed-test-user is stricter: it mints an auth cookie without requester
+proof, so in addition to SECURITY_MODE=open it requires SEMPTIFY_ENV=development
+and no DEPLOY_TARGET — structurally impossible in any deployment (AGENTS.md
+"Standing Security Rule — Cookie Issuance Requires Fresh Cryptographic Proof").
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import traceback as _tb
 
 from fastapi import APIRouter, Request
@@ -20,12 +26,17 @@ from sqlalchemy import text
 from app.core.config import get_settings, is_security_mode_explicitly_open
 from app.core.cookie_auth import set_auth_cookie
 from app.core.database import get_session_factory
+from app.core.navigation import navigation
 from app.core.ssot_guard import ssot_redirect
 from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["debug"])
+
+# Identity seeded by /debug/seed-test-user. Local development fixture only —
+# never a real tenant. Tests import this constant rather than duplicating it.
+DEV_SEED_USER_ID = "GUbGQUTpK6"
 
 
 def _security_open() -> bool:
@@ -35,6 +46,30 @@ def _security_open() -> bool:
 def _maintenance_security_open() -> bool:
     """Require affirmative local-development opt-in for destructive maintenance."""
     return is_security_mode_explicitly_open()
+
+
+def _dev_seed_mode_open() -> bool:
+    """True only in an explicitly local development instance.
+
+    /debug/seed-test-user mints ``semptify_uid`` without requester proof — the
+    single declared exception to the cookie-proof standing rule in AGENTS.md.
+    The exception is only valid when production is structurally impossible:
+
+    - SECURITY_MODE must be "open" (the existing debug gate); and
+    - SEMPTIFY_ENV must be explicitly "development" — the codebase default is
+      "production", so an unset or mistyped variable fails closed; and
+    - DEPLOY_TARGET must be unset — canonical deploys pin it (render.yaml sets
+      ``render_mvp``), so no deployment target can ever pass this gate.
+
+    All three must hold. Anything else fails closed with no Set-Cookie.
+    """
+    if not _security_open():
+        return False
+    if os.getenv("SEMPTIFY_ENV", "production").strip().lower() != "development":
+        return False
+    if os.getenv("DEPLOY_TARGET"):
+        return False
+    return True
 
 
 def _not_found():
@@ -180,8 +215,13 @@ async def debug_stamp_alembic_head(request: Request):
 @router.get("/debug/seed-test-user")
 @router.post("/debug/seed-test-user")
 async def debug_seed_test_user(request: Request):
-    """Dev-only: seed a local tenant user and log the browser in."""
-    if not _security_open():
+    """Dev-only: seed a local tenant user and log the browser in.
+
+    Mints an auth cookie without requester proof, so the explicit local-dev
+    gate is evaluated before ANY state change — a refusal writes nothing and
+    sets no cookie.
+    """
+    if not _dev_seed_mode_open():
         return _not_found()
 
     info = {"step": "init"}
@@ -190,7 +230,7 @@ async def debug_seed_test_user(request: Request):
         factory = get_session_factory()
         async with factory() as db:
             # Check if user exists
-            result = await db.execute(text("SELECT id FROM users WHERE id = :uid"), {"uid": "GUbGQUTpK6"})
+            result = await db.execute(text("SELECT id FROM users WHERE id = :uid"), {"uid": DEV_SEED_USER_ID})
             existing = result.scalar_one_or_none()
 
             if existing:
@@ -204,7 +244,7 @@ async def debug_seed_test_user(request: Request):
                         "updated_at = :now "
                         "WHERE id = :uid"
                     ),
-                    {"uid": "GUbGQUTpK6", "groups": "storage_connected,vault_initialized,document_uploaded", "now": now},
+                    {"uid": DEV_SEED_USER_ID, "groups": "storage_connected,vault_initialized,document_uploaded", "now": now},
                 )
                 info["action"] = "updated"
             else:
@@ -217,7 +257,7 @@ async def debug_seed_test_user(request: Request):
                         ":groups, :now1, :now2)"
                     ),
                     {
-                        "uid": "GUbGQUTpK6",
+                        "uid": DEV_SEED_USER_ID,
                         "sid": "test-storage-user-id",
                         "groups": "storage_connected,vault_initialized,document_uploaded",
                         "now1": now,
@@ -233,7 +273,7 @@ async def debug_seed_test_user(request: Request):
                 text(
                     "SELECT id, primary_provider, default_role, completed_groups FROM users WHERE id = :uid"
                 ),
-                {"uid": "GUbGQUTpK6"},
+                {"uid": DEV_SEED_USER_ID},
             )
             row = result.fetchone()
             if row:
@@ -257,7 +297,7 @@ async def debug_seed_test_user(request: Request):
             from app.core.oauth_token_manager import OAuthToken, get_token_manager
 
             get_token_manager().store_token(
-                "GUbGQUTpK6",
+                DEV_SEED_USER_ID,
                 OAuthToken(
                     access_token="dev-godmode-token",
                     refresh_token=None,
@@ -270,8 +310,9 @@ async def debug_seed_test_user(request: Request):
             info["token_error"] = str(tok_exc)
 
         # Log the browser in as the seeded user.
-        redirect = ssot_redirect("/gui/record/journal/create", context="debug seed-test-user")
-        set_auth_cookie(redirect, "GUbGQUTpK6")
+        journal_create = navigation.get_stage("record_journal_create")
+        redirect = ssot_redirect(journal_create.path, context="debug seed-test-user")
+        set_auth_cookie(redirect, DEV_SEED_USER_ID)
         return redirect
 
     except Exception as exc:

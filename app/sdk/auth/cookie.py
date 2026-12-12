@@ -7,15 +7,16 @@ Format:  <user_id>.<hmac_signature>
 Example: GU7x9kM2pQ.a3f8c2d1e4b7...
 
 Zero framework dependencies in the core logic.
-Framework-specific helpers (set_auth_cookie) accept a response object generically.
 
-Wraps app.core.cookie_auth — single source of truth stays in core.
+Wraps app.core.cookie_auth — single source of truth stays in core. There is
+no separate SDK cookie writer: issuance delegates to the core single issuing
+authority so cookie name, lifetime, flags, and the atomic idle marker can
+never diverge (see AGENTS.md — "Standing Security Rule: Cookie Issuance
+Requires Fresh Cryptographic Proof").
 """
 
+from app.core.cookie_auth import set_auth_cookie as _core_set_auth_cookie
 from app.core.cookie_auth import sign_user_id, verify_user_id
-
-COOKIE_NAME = "semptify_uid"
-COOKIE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
 
 
 class CookieAuth:
@@ -41,20 +42,21 @@ def set_auth_cookie(response, user_id: str, secure: bool = True) -> str:
     """
     Set the HMAC-signed auth cookie on a response object.
 
+    Compatibility adapter over ``app.core.cookie_auth.set_auth_cookie`` — the
+    single issuing authority. All cookie attributes (name, lifetime, path,
+    httponly, samesite) and the atomic idle-session marker are owned by core;
+    this adapter adds nothing and subtracts nothing.
+
+    Issuance is still restricted to the approved proof paths in the AGENTS.md
+    standing rule — using this adapter does not make an endpoint an auth path.
+
     Works with FastAPI Response, Starlette Response, or any object
     with a set_cookie() method.
 
     Returns the signed cookie value.
     """
     signed = sign_user_id(user_id)
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=signed,
-        max_age=COOKIE_MAX_AGE,
-        httponly=True,
-        secure=secure,
-        samesite="lax",
-    )
+    _core_set_auth_cookie(response, user_id, secure=secure)
     return signed
 
 
