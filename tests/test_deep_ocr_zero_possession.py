@@ -253,7 +253,7 @@ async def test_reprocess_sanitizes_legacy_payload_before_requeue(monkeypatch):
             return obj
 
         async def commit(self):
-            return None
+            return
 
     @asynccontextmanager
     async def fake_db_session():

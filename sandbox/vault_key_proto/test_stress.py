@@ -662,7 +662,7 @@ class InsecureNoBirthLockBackend:
         return "insecure-control-token"
 
     def release(self, user_id, token):
-        return None
+        return
 
 
 pc = MockProvider()

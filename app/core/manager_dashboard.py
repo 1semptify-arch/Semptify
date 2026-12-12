@@ -168,7 +168,8 @@ def get_pending_signatures(organization_id: str, db_session) -> list[dict[str, A
     tracking cannot be scanned cross-tenant. Returns empty until a
     share-grant-based signature flow exists.
     """
-    return []
+    pending: list[dict[str, Any]] = []
+    return pending
 
 
 def get_recent_activity(organization_id: str, db_session, limit: int = 20) -> list[dict[str, Any]]:
@@ -186,7 +187,8 @@ def get_recent_activity(organization_id: str, db_session, limit: int = 20) -> li
     # Zero-possession: tenant document uploads are not visible server-side —
     # the server holds no document manifest. Activity fed by explicit share
     # events belongs to a future share-grant feed, not a table scan.
-    return []
+    activities: list[dict[str, Any]] = []
+    return activities
 
 
 def format_time_ago(dt: datetime | None) -> str:

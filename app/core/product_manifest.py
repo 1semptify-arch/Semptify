@@ -1169,6 +1169,14 @@ _register(
     log_message="Agent Orchestrator router active — /api/agent-orchestrator (admin-only)",
 )
 _register(
+    "app.modules.local_ai.router",
+    prefix="/local-ai",
+    tags=("Local AI",),
+    tier=ProductTier.DEV,
+    lifecycle="dev_only",
+    dev_notes="Generic local-AI backend bridge (Ollama/LM Studio/etc.). Router is factory-built via create_router(LocalAIConfig); products opt in by calling register_local_ai. Manifest entry exists so the FunctionGroupContracts in register.py satisfy contract_route_check; _load_router skips cleanly until a module-level router is provided.",
+)
+_register(
     "app.modules.dev_lab.ideas",
     prefix="/dev/lab/ideas",
     tags=("Dev Ideas",),
