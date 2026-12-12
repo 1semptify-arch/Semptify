@@ -1,3 +1,13 @@
+## Session — 2026-12-12 — Alembic migration heads merged into one production path (crew-backend / task-5a0a223f)
+
+**Changed:** Added no-op merge revision `20261212_merge_migration_heads`, joining the three post-merge-train heads `20261211_function_access_tokens`, `20261212_drop_vault_manifest`, and `20261212_scrub_deep_ocr_payload`. Added `tests/test_alembic_migration_graph.py` so a future parallel migration branch fails loudly if it reintroduces multiple heads or drops the zero-possession lineage out of the production path.
+
+**Lock impact:** Alembic's single current head is now `20261212_merge_migration_heads`. Any migration branch authored from the pre-merge three-head base must rebase onto this head or be merged under it; downstream migration work should not treat `20261110_voice_post_flags` as the current head. No runtime schema changed in this commit, and the destructive zero-possession migrations remain prepared-but-not-run by this agent.
+
+**Verified:** `py_compile` PASS for every file in `alembic/versions/`; Ruff PASS on the scoped Python files; `alembic heads` PASS with exactly `20261212_merge_migration_heads (head)`; Alembic topology validation PASS with all three branch migrations preceding the merge head; focused pytest PASS — `tests/test_alembic_migration_graph.py` 2/2, `tests/test_function_token_persistence.py` plus the Deep OCR cleanup migration test 3/3; guardrail PASS (11/11 checks, with `module_contracts_index.json` byte-restored afterward because this base's check rewrites it). Adjacent full-file deep-OCR run: 7 passed / 1 pre-existing failure in `test_reprocess_sanitizes_legacy_payload_before_requeue`, logged as `intake-8ac0deb1` rather than fixed outside scope.
+
+**Pending:** No production database was touched and no destructive migration was executed here. The next deploy migration run should upgrade through all three December branches and then stamp the merge head; production application remains an ops/deploy act.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
