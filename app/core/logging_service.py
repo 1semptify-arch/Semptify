@@ -45,6 +45,8 @@ def _make_log_entry(record: logging.LogRecord) -> dict[str, Any]:
 
     if record.exc_info:
         entry["exception"] = logging.Formatter().formatException(record.exc_info)
+    elif record.exc_text:
+        entry["exception"] = record.exc_text
 
     for key in [
         "request_id",
