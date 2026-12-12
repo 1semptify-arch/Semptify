@@ -13,6 +13,9 @@
 ## Session — 2026-12-12 — Phase 0 freeze: mesh/positronic/telemetry frozen in production profiles, event bus is receipt-only (crew-backend, task module-arch-phase0-backend-freeze-20261211)
 
 ### Guardrail Engine Run — 2026-12-12T08:01:53+00:00
+## Session — 2026-12-12 — dead no-account deletion scaffold removed (crew-backend, task remove-dead-account-scaffold-20261212)
+
+### Guardrail Engine Run — 2026-12-12T11:45:08+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -205,6 +208,51 @@ callables, not bearer-ops targets. This entry does not claim a full-suite pass.
 **Lock impact:** cross-module behavior change — any in-flight work that publishes events carrying `filename`/`original_filename`/`safe_filename`/`storage_path`/`file_path`/`content`/`document_content`/`extracted_text`/`full_text`/`ocr_text`/`text`/`summary`/`results`/`events` will find those keys missing downstream (nested dicts included); anything reading `EventBus.get_history()` receives receipt-only data; `PositronicMesh.start_workflow` is now `Optional`. Out of scope per dispatch: D5/truthful-narration wording, lane-one slice files, onboarding surfaces. The pre-existing `/ws/broadcast` endpoint that lets any authenticated tenant push to all users was intake-logged as `intake-2571c03a`, not fixed here.
 
 **Verified:** `py_compile` clean on all 15 touched files. Focused pytest through canonical conftest: `tests/test_phase0_freeze.py` 9/9 in 0.53s (module shadows the autouse create_all fixture, which hard-blocks aiosqlite on this Windows host — pre-existing harness issue, see crew memory). Via `--noconftest` per crew-memory pattern: phase0+runtime_profile+telemetry_hooks 44/45 (the one failure is the pre-existing `json_handler` TypeError test, which only raises when root logging is INFO-enabled — a harness logging artifact, confirmed unchanged behavior), narrator+lane_one 10/10. Direct probes: `render_mvp` boot smoke resolves the profile with all three freeze flags off; brain websocket `trigger_workflow` returns `workflow_id=None` under `render_mvp` and a real id under `full`; mesh/brain/telemetry all activate under `LOAD_PROFILE=full` and stay inert under `render_mvp`; telemetry metadata is scrubbed even when enabled. Guardrail engine results in the run block at the top of this entry.
+**Context:** Brad approved removal of the wrong-fit no-account machinery on
+2026-12-12. Settings rendered a "Delete account" control that posted to
+`/settings/delete-account`, but no such server route existed. The two core
+GDPR/data-deletion files were dormant scaffold: no production callers, no
+registered routes, and one was internally broken against the current vault
+contract. Certificate/keyed-row retention is explicitly not decided here and
+remains Brad's separate blocker `task-0c549cf7`.
+
+**Done:**
+- `app/templates/pages/settings.html` no longer renders the dead Delete-account
+  row, confirmation dialog, or client-side `POST /settings/delete-account` call.
+  The now-unused danger-button CSS went with it. The same user-facing section now
+  says Profile rather than Account; save, reset, storage-row, privacy, and
+  notification behavior are otherwise unchanged.
+- Removed `app/core/gdpr_compliance.py` and `app/core/data_deletion.py` with
+  `git rm` after a worktree-wide scan showed no live production imports or route
+  registration. No quarantine copy was retained because the scaffold itself was
+  the wrong-fit machinery Brad ordered removed.
+- Removed the direct lifecycle test for `DataDeletionManager` from
+  `tests/test_coverage_core_services.py` and added
+  `tests/test_no_account_erasure_scaffold.py`, a focused regression guard covering
+  the absent settings action, absent template route references, absent modules,
+  and absence of live Python references to the removed scaffold.
+- Onboarding, certificate retention, keyed-row erasure posture, storage-backed
+  settings persistence, and the existing save/reset endpoints were not changed.
+
+**Verified:** `py_compile` clean on `app/main.py`,
+`tests/test_coverage_core_services.py`, and `tests/test_no_account_erasure_scaffold.py`.
+Focused pytest passed 20/20: `tests/test_no_account_erasure_scaffold.py` 3/3 and
+`tests/test_coverage_core_services.py` 17/17. Jinja parsing of
+`pages/settings.html` passed. A live route-registry scan found only `/settings`
+and `/settings/reset`, with no delete-account route. Isolated uvicorn runtime
+verification on port 8027 returned 200 for `/settings` with a synthetic signed
+storage cookie; the rendered HTML had no delete-account button, copy, route call,
+or remaining lowercase `account` wording, while the save and reset client calls
+were still present. A real `POST /settings/delete-account` against that running
+app returned 404. IronBee browser verification against the same running app
+(using the dev-only seeded local tenant) showed the Settings page with Profile,
+Save changes, and Reset as the only danger-zone action; DOM assertions found no
+delete-account button, copy, route call, or visible `account` wording, confirmed
+Save before Reset in the eye path, captured bottom-of-page screenshot evidence,
+and found zero browser console errors. Targeted Ruff is clean on the new
+regression test; `tests/test_coverage_core_services.py` retains the same three
+pre-existing Ruff findings present in `HEAD` before this change.
+`git diff --check` is clean.
 
 
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)

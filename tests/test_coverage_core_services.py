@@ -236,27 +236,6 @@ def test_advanced_rate_limiter_paths():
     assert limiter.get_client_status("user", "127.0.0.1") == {}
 
 
-def test_data_deletion_manager_lifecycle():
-    from app.core.data_deletion import DataDeletionManager, DeletionScope, DeletionStatus
-
-    manager = DataDeletionManager()
-    request_id = manager.create_deletion_request("user", DeletionScope.USER_DATA, reason="request")
-    request = manager.get_deletion_request(request_id)
-    assert request.status == DeletionStatus.PENDING
-    assert manager.get_user_deletion_requests("user") == [request]
-    assert manager.execute_deletion(request_id) is True
-    assert request.status == DeletionStatus.COMPLETED
-    assert manager.execute_deletion(request_id) is False
-    cancelled_id = manager.create_deletion_request("user", DeletionScope.ALL_DOCUMENTS)
-    assert manager.cancel_deletion_request(cancelled_id) is True
-    assert manager.cancel_deletion_request("missing") is False
-    summary = manager.get_deletion_summary("user")
-    assert summary["total_requests"] == 2
-    assert summary["completed"] == 1
-    assert summary["pending"] == 0
-    assert manager.execute_deletion("missing") is False
-
-
 def test_route_guard_contract_and_request_paths(monkeypatch):
     from app.core.page_contracts import UserRole
     from app.core.route_guards import GuardResult, RouteGuard
