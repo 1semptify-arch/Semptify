@@ -441,6 +441,10 @@ async def process_document(
     6. ✅ EMIT EVENTS - Brain, event bus
     7. ✅ INDEX FOR SEARCH - Add to process-local inverted index
 
+    Note: vault upload auto-registers documents with a SEM registry ID. There is
+    no server-side case/IP enrichment step — privacy containment keeps case
+    associations in the tenant's own vault overlays.
+
     Upload first: POST /api/vault/upload → returns vault_id
     Then process: POST /api/documents/process with vault_id
     """

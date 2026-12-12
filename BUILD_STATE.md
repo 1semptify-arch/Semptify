@@ -16,6 +16,9 @@
 ## Session — 2026-12-12 — dead no-account deletion scaffold removed (crew-backend, task remove-dead-account-scaffold-20261212)
 
 ### Guardrail Engine Run — 2026-12-12T11:45:08+00:00
+## Session — 2026-12-11 — Document registry privacy containment ledger closeout (crew-backend, task task-07a98d10)
+
+### Guardrail Engine Run — 2026-12-11T19:50:27+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -254,6 +257,31 @@ regression test; `tests/test_coverage_core_services.py` retains the same three
 pre-existing Ruff findings present in `HEAD` before this change.
 `git diff --check` is clean.
 
+**Context:** The legacy server-side document registry persisted `data/registry/registry.json` in the canonical module checkout: 91,845 bytes and 87 entries containing tenant filenames, case numbers, user ids, custody IP/device data, storage paths, intake links, and tenant-authored free text. That file was outside the privacy controls and made the zero-possession claim false. Chief TRACK reopened task-07a98d10 only because implementation commit `2002e95b` lacked its required BUILD_STATE ledger entry; this entry documents the already-committed implementation and is not implementation rework.
+
+**Done in implementation commit `2002e95b`:**
+- Converted the runtime document registry to process memory only: `_load_registry()` and `_save_registry()` are deliberate no-ops, `data/registry/registry.json` is neither read nor written, and the backward-compatible `storage_dir` argument is never opened for persistence.
+- Subtracted tenant-authored and never-collected data at the service boundary: original filenames, case numbers, intake document links, storage paths, custody IP addresses, device information, free-text custody details, free-text version changes, flag reasons, and forgery evidence are discarded or forcibly nulled rather than trusted from callers or models.
+- Replaced the old integrity metadata preimage with privacy-safe `registry-metadata-v2` preimage data (`document_id`, file size, MIME type, and registration timestamp only); document ids and content hashes still allow integrity verification without storing filenames or case metadata.
+- Re-scoped duplicate detection per tenant so identical content uploaded by different tenants is not correlated through a global hash oracle.
+- Removed dead registry enrichment plumbing from `app/modules/documents/router.py` and made `enrich_document()` a privacy-preserving no-op for backward compatibility.
+- Added `scripts/scrub_document_registry.py` as exact cleanup preparation for legacy copies: dry-run by default, output-file mode non-destructive, and in-place mode requires an explicit double confirmation. The script was tested only against synthetic copies.
+
+**Route/contract lock impact:**
+- The registry route surface intentionally remains mounted, but server-side case indexing is inert: `POST /api/registry/documents/{doc_id}/case`, `GET /api/registry/cases/{case_number}/documents`, `GET /api/registry/cases`, and `GET /api/registry/documents?case_number=...` now return explicit `410 Gone` responses instead of reading or writing server-side case associations.
+- `GET /api/registry/documents` still returns only the authenticated user's memory-resident documents; case filtering is refused rather than silently ignored.
+- `app/modules/registry/register.py` descriptions for `registry_associate_case`, `registry_case_documents`, and `registry_cases` were updated in the same implementation commit to `DISABLED — returns 410 Gone`, because the contract registry is SSOT for behavioral truth rather than mere route coverage.
+- This is a breaking-but-honest API behavior change inside the locked route surface: paths were not removed or renamed, so route/contract conformance should continue to pass, while the contract descriptions now prevent the SSOT from claiming disabled case-index behavior is live. Durable case associations belong in tenant vault overlays, not in a replacement server-side index.
+
+**Verified:**
+- Ledger audit re-read exact branch HEAD `2002e95b` in `modules/worktrees/app-semptify-fastapi-docregistry-20261211`; the seven committed files match the implementation summary above, with no implementation drift found.
+- Ledger-closeout `py_compile` PASS on all seven scoped Python files: `app/services/document_registry.py`, `app/modules/registry/router.py`, `app/modules/registry/register.py`, `app/modules/documents/router.py`, `scripts/scrub_document_registry.py`, `tests/test_document_registry.py`, and `tests/test_document_registry_privacy.py`.
+- Ledger-closeout pytest rerun on the exact branch: `pytest tests/test_document_registry.py tests/test_document_registry_privacy.py -q --no-cov` -> **79 passed, 1 warning in 30.48s**.
+- The real legacy `modules/app-semptify-fastapi/data/registry/registry.json` remains untouched: 91,845 bytes, 87 entries, SHA-256 `37eb75dce160c1932d9d66dc5fc5f86197474d335514b0f5992f62bd29d229fb`. It was not rewritten, scrubbed, or deleted in either the implementation or this ledger closeout.
+
+**Caveat:** Registry records are process-memory-only, so restart loses registry state. An opaque `user_id` remains transiently in memory for ownership enforcement. The legacy 87-entry file still exists in the canonical module checkout by design; actual scrub/deletion is a separate Brad-approved data operation, not part of this containment. Adjacent authorization gaps remain tracked as intake-1795a5c5 and intake-68d618c1.
+
+---
 
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
