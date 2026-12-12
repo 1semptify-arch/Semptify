@@ -36,7 +36,7 @@ class BatchRequest(BaseModel):
     """Batch operation request."""
 
     operation_type: str = Field(
-        ..., description="Operation type: upload, delete, export, import, move, copy, tag, analyze, preview"
+        ..., description="Operation type: upload, export, import, move, copy, tag, analyze, preview"
     )
     items: list[dict[str, Any]] = Field(..., description="List of items to process")
     settings: dict[str, Any] | None = Field(None, description="Operation settings")
@@ -74,7 +74,6 @@ async def create_batch_operation_endpoint(
 
     Supported operations:
     - upload: Bulk document upload
-    - delete: Bulk document deletion
     - export: Bulk document export
     - import: Bulk document import
     - move: Bulk document move
@@ -362,53 +361,6 @@ async def execute_batch_upload(operation_id: str, user: StorageUser = Depends(re
 
 
 # =============================================================================
-# Batch Delete Endpoints
-# =============================================================================
-
-
-@router.post("/delete/prepare")
-async def prepare_batch_delete(document_ids: list[str], user: StorageUser = Depends(red_access)):
-    """
-    Prepare a batch delete operation.
-    """
-    try:
-        if len(document_ids) > 500:
-            raise HTTPException(status_code=400, detail="Maximum 500 documents per batch delete")
-
-        # Create delete items
-        delete_items = []
-        for doc_id in document_ids:
-            delete_items.append(
-                {
-                    "type": "document",
-                    "data": {"document_id": doc_id, "delete_from_storage": True, "delete_from_database": True},
-                }
-            )
-
-        # Create batch delete operation
-        operation_id = create_batch_operation(
-            operation_type="delete",
-            user_id=user.user_id,
-            items=delete_items,
-            settings={"batch_size": 20, "delay_between_batches": 0.1, "require_confirmation": True},
-        )
-
-        return {
-            "success": True,
-            "operation_id": operation_id,
-            "documents_count": len(document_ids),
-            "confirmation_required": True,
-            "warning": f"This will permanently delete {len(document_ids)} documents",
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Prepare batch delete failed: {e}")
-        raise HTTPException(status_code=500, detail="Failed to prepare batch delete")
-
-
-# =============================================================================
 # Batch Export Endpoints
 # =============================================================================
 
@@ -482,13 +434,6 @@ async def get_supported_operations():
                 "description": "Upload multiple documents at once",
                 "max_items": 100,
                 "settings": ["batch_size", "delay_between_batches", "max_file_size"],
-            },
-            {
-                "type": "delete",
-                "name": "Bulk Delete",
-                "description": "Delete multiple documents at once",
-                "max_items": 500,
-                "settings": ["batch_size", "require_confirmation"],
             },
             {
                 "type": "export",

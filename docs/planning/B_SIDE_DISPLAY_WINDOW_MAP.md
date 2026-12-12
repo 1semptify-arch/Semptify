@@ -1205,8 +1205,8 @@ system-supplied inputs are excluded from controls (never user-facing).
 
 
 #### `batch` — Batch · tier ADMIN
-- Layout: app/modules/batch/ — 11 registered function groups (batch_create_batch_operation_endpoint, batch_start_batch_operation_endpoint, batch_cancel_batch_operation_endpoint, batch_get_batch_operation_endpoi
-- **11 functions** · 0 distinct controls (0 required uses, 0 optional uses)
+- Layout: app/modules/batch/ — 10 registered function groups (batch_create_batch_operation_endpoint, batch_start_batch_operation_endpoint, batch_cancel_batch_operation_endpoint, batch_get_batch_operation_endpoi
+- **10 functions** · 0 distinct controls (0 required uses, 0 optional uses)
 
 | Function | Controls (bold=required, italic=option) | B-side output |
 |---|---|---|
@@ -1218,7 +1218,6 @@ system-supplied inputs are excluded from controls (never user-facing).
 | `batch_batch_statistics_endpoint` — Batch Get Batch Statistics Endpoint (GET) (SSOT) | — | result |
 | `batch_prepare_batch_upload` — Batch Prepare Batch Upload (POST) (SSOT) | — | result |
 | `batch_execute_batch_upload` — Batch Execute Batch Upload (POST) (SSOT) | — | result |
-| `batch_prepare_batch_delete` — Batch Prepare Batch Delete (POST) (SSOT) | — | result |
 | `batch_prepare_batch_export` — Batch Prepare Batch Export (POST) (SSOT) | — | result |
 | `batch_supported_operations` — Batch Get Supported Operations (GET) (SSOT) | — | result |
 
