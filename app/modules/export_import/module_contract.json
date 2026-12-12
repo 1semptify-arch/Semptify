@@ -1,15 +1,15 @@
 {
   "module_name": "Export Import",
-  "layout": "app/modules/export_import/ — 12 registered function groups (export_import_export_request_endpoint, export_import_process_export_endpoint, export_import_export_status_endpoint, export_import_download_export_endpoint, export_import_user_exports_endpoint, export_import_export_endpoint, export_import_prepare_import_endpoint, export_import_upload_import_file_endpoint, export_import_process_import_endpoint, export_import_export_statistics_endpoint, export_import_supported_formats_endpoint, export_import_cleanup_exports_endpoint). Derived record: page layout not yet described.",
+  "layout": "app/modules/export_import/ — quarantined compatibility shell with 12 registered endpoint function groups, no page surface, and no server artifact lifecycle.",
   "inputs": [],
   "input_audit": [],
   "preview_state": null,
   "review_state": null,
   "output_type": "other",
-  "output_how": "Registered function groups return named outputs (result) via the module's routes/services.",
-  "output_where": "app.modules.export_import function outputs",
-  "output_why": "Serves the Export Import functions declared in its FunctionGroupContracts.",
-  "process_description": "POST /export/request POST /export/{export_id}/process GET /export/{export_id} GET /export/{export_id}/download GET /exports DELETE /export/{export_id} POST /import/prepare POST /import/upload/{import_id} POST /import/{import_id}/process GET /export/statistics Get list of supported export and import formats. POST /cleanup",
-  "process_context": "Derived record. Invoked via the export_import module's registered routes and dependencies.",
+  "output_how": "No legacy job output is produced. /supported-formats returns a JSON quarantine description; all job endpoints return HTTP 410.",
+  "output_where": "HTTP responses only; no server-side export/import artifacts",
+  "output_why": "Preserves a fail-closed compatibility surface while directing users to the tenant-owned /api/vault/export archive.",
+  "process_description": "QUARANTINED 410 — POST /export/request QUARANTINED 410 — POST /export/{export_id}/process QUARANTINED 410 — GET /export/{export_id} QUARANTINED 410 — GET /export/{export_id}/download QUARANTINED 410 — GET /exports QUARANTINED 410 — DELETE /export/{export_id} QUARANTINED 410 — POST /import/prepare QUARANTINED 410 — POST /import/upload/{import_id} (no multipart parsing) QUARANTINED 410 — POST /import/{import_id}/process QUARANTINED 410 — GET /export/statistics Describe the export/import quarantine and canonical vault export path. QUARANTINED 410 — POST /cleanup",
+  "process_context": "Quarantined legacy compatibility surface. Invoked only through /api/export-import routes; canonical document export is /api/vault/export.",
   "narrative_events": []
 }

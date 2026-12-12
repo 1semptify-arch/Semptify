@@ -1,680 +1,107 @@
+"""Legacy export/import quarantine boundary.
+
+The pre-teardown GDPR export/import scaffold wrote export bundles and import
+uploads to server temporary storage. That is incompatible with Semptify's
+zero-possession boundary, so this module now fails closed. The canonical
+tenant-owned document export is ``/api/vault/export``; a broader record-export
+surface requires its own approved vault-native design.
 """
-Data Export/Import System - GDPR Compliant Data Management
-=======================================================
 
-Handles data export and import operations with GDPR compliance and validation.
-"""
+from __future__ import annotations
 
-import asyncio
-import csv
-import hashlib
-import json
-import logging
-import os
-import tempfile
-import zipfile
-from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
-from enum import Enum
-from typing import Any
+from typing import Any, NoReturn
 
-from app.core.utc import utc_now
-
-logger = logging.getLogger(__name__)
+CANONICAL_DOCUMENT_EXPORT = "/api/vault/export"
+QUARANTINE_ERROR = "legacy_export_import_quarantined"
+QUARANTINE_MESSAGE = (
+    "Legacy server-side export/import is quarantined. "
+    "Use /api/vault/export for the tenant-owned document archive."
+)
 
 
-class ExportFormat(Enum):
-    """Data export formats."""
-
-    JSON = "json"
-    CSV = "csv"
-    ZIP = "zip"
-    PDF = "pdf"
+class ExportImportQuarantinedError(RuntimeError):
+    """Raised when code tries to use the retired server-side export/import path."""
 
 
-class ImportFormat(Enum):
-    """Data import formats."""
-
-    JSON = "json"
-    CSV = "csv"
-    ZIP = "zip"
-
-
-class ExportType(Enum):
-    """Data export types."""
-
-    ALL_DATA = "all_data"
-    DOCUMENTS_ONLY = "documents_only"
-    TIMELINE_ONLY = "timeline_only"
-    CONTACTS_ONLY = "contacts_only"
-    USER_PROFILE = "user_profile"
-    AUDIT_LOG = "audit_log"
-
-
-@dataclass
-class ExportRequest:
-    """Data export request."""
-
-    export_id: str
-    user_id: str
-    export_type: ExportType
-    format: ExportFormat
-    filters: dict[str, Any]
-    created_at: datetime
-    status: str = "pending"
-    completed_at: datetime | None = None
-    file_path: str | None = None
-    download_url: str | None = None
-    expires_at: datetime | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
-class ImportRequest:
-    """Data import request."""
-
-    import_id: str
-    user_id: str
-    import_type: str
-    format: ImportFormat
-    created_at: datetime
-    file_path: str | None = None
-    validation_required: bool = True
-    status: str = "pending"
-    processed_at: datetime | None = None
-    items_processed: int = 0
-    items_failed: int = 0
-    errors: list[str] = None
-
-    def __post_init__(self):
-        if self.errors is None:
-            self.errors = []
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+def quarantine_detail() -> dict[str, Any]:
+    """Machine-readable quarantine status shared by the API and tests."""
+    return {
+        "error": QUARANTINE_ERROR,
+        "message": QUARANTINE_MESSAGE,
+        "canonical_document_export": CANONICAL_DOCUMENT_EXPORT,
+        "server_side_artifacts": False,
+        "import_supported": False,
+    }
 
 
 class DataExportImportManager:
-    """Manages data export and import operations."""
+    """Fail-closed compatibility shell for the removed export/import manager.
+
+    No export or import jobs can be created here. The empty job dictionaries
+    remain only so read-only introspection keeps its historical shape without
+    reintroducing server-side artifacts.
+    """
 
     def __init__(self):
-        self.active_exports: dict[str, ExportRequest] = {}
-        self.active_imports: dict[str, ImportRequest] = {}
+        self.active_exports: dict[str, dict[str, Any]] = {}
+        self.active_imports: dict[str, dict[str, Any]] = {}
 
-        # Statistics
-        self.stats = {
+    @staticmethod
+    def _fail_closed(operation: str) -> NoReturn:
+        raise ExportImportQuarantinedError(f"Legacy export/import {operation} is quarantined")
+
+    def create_export_request(
+        self, user_id: str, export_type: Any, format: Any, filters: dict[str, Any] | None = None
+    ) -> str:
+        """Reject legacy export-job creation before user data is touched."""
+        self._fail_closed("export creation")
+
+    def create_import_request(
+        self, user_id: str, import_type: str, format: Any, validation_required: bool = True
+    ) -> str:
+        """Reject legacy import-job creation before user data is touched."""
+        self._fail_closed("import creation")
+
+    async def process_export_request(self, export_id: str) -> bool:
+        """Reject legacy export processing; no server artifact is produced."""
+        self._fail_closed("export processing")
+
+    def get_export_request(self, export_id: str) -> dict[str, Any] | None:
+        """Return a tracked legacy export request if one was injected in memory."""
+        return self.active_exports.get(export_id)
+
+    def get_user_exports(self, user_id: str) -> list[dict[str, Any]]:
+        """Return tracked exports for one user; normally empty because creation is closed."""
+        return [request for request in self.active_exports.values() if request.get("user_id") == user_id]
+
+    def cleanup_expired_exports(self) -> None:
+        """Reject legacy cleanup because no server artifact lifecycle exists."""
+        self._fail_closed("cleanup")
+
+    def get_statistics(self) -> dict[str, Any]:
+        """Report truthful zeroed statistics plus the quarantine boundary."""
+        return {
+            "quarantined": True,
+            "active_exports": len(self.active_exports),
+            "active_imports": len(self.active_imports),
             "total_exports": 0,
             "completed_exports": 0,
             "total_imports": 0,
             "completed_imports": 0,
             "exported_documents": 0,
             "imported_documents": 0,
-        }
-
-        # Export retention (days)
-        self.export_retention_days = 7
-
-    def create_export_request(
-        self, user_id: str, export_type: ExportType, format: ExportFormat, filters: dict[str, Any] = None
-    ) -> str:
-        """Create a new export request."""
-        export_id = f"export_{utc_now().strftime('%Y%m%d_%H%M%S')}_{hashlib.md5(user_id.encode()).hexdigest()[:8]}"  # noqa: S324 - non-security unique id
-
-        request = ExportRequest(
-            export_id=export_id,
-            user_id=user_id,
-            export_type=export_type,
-            format=format,
-            filters=filters or {},
-            created_at=utc_now(),
-        )
-
-        self.active_exports[export_id] = request
-        self.stats["total_exports"] += 1
-
-        logger.info(f"Created export request {export_id} for user {user_id}")
-        return export_id
-
-    def create_import_request(
-        self, user_id: str, import_type: str, format: ImportFormat, validation_required: bool = True
-    ) -> str:
-        """Create a new import request."""
-        import_id = f"import_{utc_now().strftime('%Y%m%d_%H%M%S')}_{hashlib.md5(user_id.encode()).hexdigest()[:8]}"  # noqa: S324 - non-security unique id
-
-        request = ImportRequest(
-            import_id=import_id,
-            user_id=user_id,
-            import_type=import_type,
-            format=format,
-            validation_required=validation_required,
-            created_at=utc_now(),
-        )
-
-        self.active_imports[import_id] = request
-        self.stats["total_imports"] += 1
-
-        logger.info(f"Created import request {import_id} for user {user_id}")
-        return import_id
-
-    async def process_export_request(self, export_id: str) -> bool:
-        """Process an export request."""
-        if export_id not in self.active_exports:
-            return False
-
-        request = self.active_exports[export_id]
-        request.status = "processing"
-
-        try:
-            # Get user data based on export type
-            if request.export_type == ExportType.ALL_DATA:
-                export_data = await self._export_all_user_data(request.user_id, request.filters)
-            elif request.export_type == ExportType.DOCUMENTS_ONLY:
-                export_data = await self._export_documents(request.user_id, request.filters)
-            elif request.export_type == ExportType.TIMELINE_ONLY:
-                export_data = await self._export_timeline(request.user_id, request.filters)
-            elif request.export_type == ExportType.CONTACTS_ONLY:
-                export_data = await self._export_contacts(request.user_id, request.filters)
-            elif request.export_type == ExportType.USER_PROFILE:
-                export_data = await self._export_user_profile(request.user_id)
-            elif request.export_type == ExportType.AUDIT_LOG:
-                export_data = await self._export_audit_log(request.user_id, request.filters)
-            else:
-                raise ValueError(f"Unsupported export type: {request.export_type}")
-
-            # Generate export file
-            file_path = await self._generate_export_file(export_data, request)
-            request.file_path = file_path
-            request.status = "completed"
-            request.completed_at = utc_now()
-            request.expires_at = utc_now() + timedelta(days=self.export_retention_days)
-
-            # Generate download URL
-            request.download_url = f"/export/download/{export_id}"
-
-            # Update statistics
-            self.stats["completed_exports"] += 1
-            if request.export_type in [ExportType.ALL_DATA, ExportType.DOCUMENTS_ONLY]:
-                self.stats["exported_documents"] += len(export_data.get("documents", []))
-
-            logger.info(f"Completed export {export_id}")
-            return True
-
-        except Exception as e:
-            request.status = "failed"
-            request.completed_at = utc_now()
-            logger.error(f"Export {export_id} failed: {e}")
-            return False
-
-    async def _export_all_user_data(self, user_id: str, filters: dict[str, Any]) -> dict[str, Any]:
-        """Export all user data."""
-        # Get all data types
-        documents = await self._export_documents(user_id, filters)
-        timeline = await self._export_timeline(user_id, filters)
-        contacts = await self._export_contacts(user_id, filters)
-        profile = await self._export_user_profile(user_id)
-        audit_log = await self._export_audit_log(user_id, filters)
-
-        return {
-            "export_type": "all_data",
-            "user_id": user_id,
-            "exported_at": utc_now().isoformat(),
-            "documents": documents.get("documents", []),
-            "timeline": timeline.get("events", []),
-            "contacts": contacts.get("contacts", []),
-            "user_profile": profile,
-            "audit_log": audit_log.get("events", []),
-            "filters": filters,
-        }
-
-    async def _export_documents(self, user_id: str, filters: dict[str, Any]) -> dict[str, Any]:
-        """Export user documents from the tenant's own vault.db manifest.
-
-        Zero-possession: there is no server-side document table. Metadata is
-        read live from the tenant's vault and exported straight into the
-        download bundle."""
-        try:
-            from app.services.vault_upload_service import get_vault_service
-
-            documents = await get_vault_service().get_user_documents(user_id)
-
-            def _parse_iso(value) -> datetime | None:
-                try:
-                    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-                except (ValueError, TypeError):
-                    return None
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=UTC)
-                return parsed
-
-            # Apply filters
-            if "date_from" in filters:
-                date_from = _parse_iso(filters["date_from"])
-                if date_from is not None:
-                    documents = [
-                        d for d in documents
-                        if (_parse_iso(d.uploaded_at) or datetime.min.replace(tzinfo=UTC)) >= date_from
-                    ]
-
-            if "date_to" in filters:
-                date_to = _parse_iso(filters["date_to"])
-                if date_to is not None:
-                    documents = [
-                        d for d in documents
-                        if (_parse_iso(d.uploaded_at) or datetime.min.replace(tzinfo=UTC)) <= date_to
-                    ]
-
-            if "document_types" in filters:
-                doc_types = set(filters["document_types"])
-                documents = [d for d in documents if (d.document_type or "") in doc_types]
-
-            # Convert to export format
-            export_documents = []
-            for doc in documents:
-                export_documents.append(
-                    {
-                        "id": doc.vault_id,
-                        "filename": doc.filename or doc.safe_filename,
-                        "document_type": doc.document_type,
-                        "file_size": doc.file_size,
-                        "sha256_hash": doc.sha256_hash,
-                        "created_at": doc.uploaded_at or None,
-                        "updated_at": None,
-                        "metadata": {"storage_provider": doc.storage_provider, "storage_path": doc.storage_path},
-                    }
-                )
-
-            return {
-                "export_type": "documents",
-                "user_id": user_id,
-                "exported_at": utc_now().isoformat(),
-                "documents": export_documents,
-                "total_count": len(export_documents),
-                "filters": filters,
-            }
-
-        except Exception as e:
-            logger.error(f"Document export failed: {e}")
-            return {"documents": [], "error": str(e)}
-
-    async def _export_timeline(self, user_id: str, filters: dict[str, Any]) -> dict[str, Any]:
-        """Export user timeline events."""
-        try:
-            from app.services.timeline_store import list_events_for_user_id
-
-            events = await list_events_for_user_id(user_id)
-
-            # Apply filters
-            if "date_from" in filters:
-                date_from = datetime.fromisoformat(filters["date_from"])
-                events = [e for e in events if e.event_date and e.event_date >= date_from]
-
-            if "date_to" in filters:
-                date_to = datetime.fromisoformat(filters["date_to"])
-                events = [e for e in events if e.event_date and e.event_date <= date_to]
-
-            if "event_types" in filters:
-                event_types = set(filters["event_types"])
-                events = [e for e in events if e.event_type in event_types]
-
-            # Convert to export format
-            export_events = []
-            for event in events:
-                export_events.append(
-                    {
-                        "id": event.id,
-                        "title": event.title,
-                        "description": event.description,
-                        "event_type": event.event_type,
-                        "event_date": event.event_date.isoformat() if event.event_date else None,
-                        "created_at": event.created_at.isoformat() if event.created_at else None,
-                        "is_evidence": event.is_evidence,
-                        "metadata": {"location": event.location, "people_present": event.who_involved},
-                    }
-                )
-
-            return {
-                "export_type": "timeline",
-                "user_id": user_id,
-                "exported_at": utc_now().isoformat(),
-                "events": export_events,
-                "total_count": len(export_events),
-                "filters": filters,
-            }
-
-        except Exception as e:
-            logger.error(f"Timeline export failed: {e}")
-            return {"events": [], "error": str(e)}
-
-    async def _export_contacts(self, user_id: str, filters: dict[str, Any]) -> dict[str, Any]:
-        """Export user contacts (vault overlays)."""
-        try:
-            from app.modules.contacts.service import list_contacts_for_user_id
-
-            contact_overlays, _total = await list_contacts_for_user_id(user_id, active_only=False)
-
-            # Apply filters
-            if "contact_types" in filters:
-                contact_types = filters["contact_types"]
-                contact_overlays = [
-                    o for o in contact_overlays if o.payload.get("role") in contact_types
-                ]
-
-            # Convert to export format
-            export_contacts = []
-            for contact in contact_overlays:
-                p = contact.payload
-                addr_parts = [
-                    p.get("address_line1"),
-                    p.get("address_line2"),
-                    p.get("city"),
-                    p.get("state"),
-                    p.get("zip_code"),
-                ]
-                export_contacts.append(
-                    {
-                        "id": contact.overlay_id,
-                        "name": p.get("name"),
-                        "role": p.get("role"),
-                        "organization": p.get("organization"),
-                        "phone": p.get("phone"),
-                        "email": p.get("email"),
-                        "address": ", ".join(part for part in addr_parts if part) or None,
-                        "notes": p.get("notes"),
-                        "created_at": p.get("created_at") or contact.created_at.isoformat(),
-                        "updated_at": p.get("updated_at") or (contact.updated_at.isoformat() if contact.updated_at else None),
-                    }
-                )
-
-            return {
-                "export_type": "contacts",
-                "user_id": user_id,
-                "exported_at": utc_now().isoformat(),
-                "contacts": export_contacts,
-                "total_count": len(export_contacts),
-                "filters": filters,
-            }
-
-        except Exception as e:
-            logger.error(f"Contacts export failed: {e}")
-            return {"contacts": [], "error": str(e)}
-
-    async def _export_user_profile(self, user_id: str) -> dict[str, Any]:
-        """Export user profile information."""
-        try:
-            from sqlalchemy import select
-
-            from app.core.database import get_db_session
-            from app.models.models import User as UserModel
-
-            async with get_db_session() as session:
-                query = select(UserModel).where(UserModel.id == user_id)
-                result = await session.execute(query)
-                user = result.scalar_one_or_none()
-
-                if not user:
-                    return {"error": "User not found"}
-
-                # Export user profile (excluding sensitive data)
-                profile = {
-                    "export_type": "user_profile",
-                    "user_id": user_id,
-                    "exported_at": utc_now().isoformat(),
-                    "profile": {
-                        "email": user.email,
-                        "created_at": user.created_at.isoformat() if user.created_at else None,
-                        "last_login": user.last_login.isoformat() if user.last_login else None,
-                        "preferences": user.preferences or {},
-                        "storage_provider": user.provider,
-                        "subscription_tier": getattr(user, "subscription_tier", "basic"),
-                    },
-                }
-
-                return profile
-
-        except Exception as e:
-            logger.error(f"User profile export failed: {e}")
-            return {"error": str(e)}
-
-    async def _export_audit_log(self, user_id: str, filters: dict[str, Any]) -> dict[str, Any]:
-        """Export user audit log."""
-        try:
-            from app.core.audit_logger import get_audit_logger
-
-            audit_logger = get_audit_logger()
-
-            # Get audit events with filters
-            date_from = datetime.fromisoformat(filters["date_from"]) if "date_from" in filters else None
-            date_to = datetime.fromisoformat(filters["date_to"]) if "date_to" in filters else None
-            event_types = filters.get("event_types", [])
-
-            audit_events = audit_logger.get_user_events(user_id, event_types, date_from, date_to)
-
-            return {
-                "export_type": "audit_log",
-                "user_id": user_id,
-                "exported_at": utc_now().isoformat(),
-                "events": [event.to_dict() for event in audit_events],
-                "total_count": len(audit_events),
-                "filters": filters,
-            }
-
-        except Exception as e:
-            logger.error(f"Audit log export failed: {e}")
-            return {"events": [], "error": str(e)}
-
-    async def _generate_export_file(self, data: dict[str, Any], request: ExportRequest) -> str:
-        """Generate export file based on format."""
-        # Create temporary file
-        temp_dir = tempfile.mkdtemp()
-        filename = f"{request.export_id}.{request.format.value}"
-        file_path = os.path.join(temp_dir, filename)
-
-        try:
-            if request.format == ExportFormat.JSON:
-                await self._generate_json_export(data, file_path)
-            elif request.format == ExportFormat.CSV:
-                await self._generate_csv_export(data, file_path)
-            elif request.format == ExportFormat.ZIP:
-                await self._generate_zip_export(data, file_path)
-            elif request.format == ExportFormat.PDF:
-                await self._generate_pdf_export(data, file_path)
-            else:
-                raise ValueError(f"Unsupported export format: {request.format}")
-
-            return file_path
-
-        except Exception as e:
-            # Clean up on error
-            if os.path.exists(file_path):
-                os.remove(file_path)
-            raise e
-
-    async def _generate_json_export(self, data: dict[str, Any], file_path: str):
-        """Generate JSON export file."""
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False, default=str)
-
-    async def _generate_csv_export(self, data: dict[str, Any], file_path: str):
-        """Generate CSV export file."""
-        # CSV export is mainly for documents and contacts
-        if "documents" in data:
-            await self._generate_documents_csv(data["documents"], file_path)
-        elif "contacts" in data:
-            await self._generate_contacts_csv(data["contacts"], file_path)
-        else:
-            # Generic CSV export
-            with open(file_path, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(["Key", "Value"])
-                for key, value in data.items():
-                    if isinstance(value, (list, dict)):
-                        value = json.dumps(value)
-                    writer.writerow([key, value])
-
-    async def _generate_documents_csv(self, documents: list[dict[str, Any]], file_path: str):
-        """Generate documents CSV export."""
-        with open(file_path, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-
-            # Header
-            writer.writerow(
-                ["ID", "Filename", "Document Type", "File Size", "SHA256 Hash", "Created At", "Storage Provider"]
-            )
-
-            # Data rows
-            for doc in documents:
-                writer.writerow(
-                    [
-                        doc.get("id", ""),
-                        doc.get("filename", ""),
-                        doc.get("document_type", ""),
-                        doc.get("file_size", ""),
-                        doc.get("sha256_hash", ""),
-                        doc.get("created_at", ""),
-                        doc.get("metadata", {}).get("storage_provider", ""),
-                    ]
-                )
-
-    async def _generate_contacts_csv(self, contacts: list[dict[str, Any]], file_path: str):
-        """Generate contacts CSV export."""
-        with open(file_path, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-
-            # Header
-            writer.writerow(["ID", "Name", "Role", "Organization", "Phone", "Email", "Address", "Notes", "Created At"])
-
-            # Data rows
-            for contact in contacts:
-                writer.writerow(
-                    [
-                        contact.get("id", ""),
-                        contact.get("name", ""),
-                        contact.get("role", ""),
-                        contact.get("organization", ""),
-                        contact.get("phone", ""),
-                        contact.get("email", ""),
-                        contact.get("address", ""),
-                        contact.get("notes", ""),
-                        contact.get("created_at", ""),
-                    ]
-                )
-
-    async def _generate_zip_export(self, data: dict[str, Any], file_path: str):
-        """Generate ZIP export file."""
-        with zipfile.ZipFile(file_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
-            # Add JSON data
-            json_data = json.dumps(data, indent=2, ensure_ascii=False, default=str)
-            zip_file.writestr("data.json", json_data)
-
-            # Add documents if available
-            if "documents" in data:
-                documents_dir = "documents/"
-                for doc in data["documents"]:
-                    # In a real implementation, this would download actual files
-                    # For now, just add metadata
-                    doc_metadata = json.dumps(doc, indent=2)
-                    zip_file.writestr(f"{documents_dir}{doc.get('id', 'unknown')}.json", doc_metadata)
-
-    async def _generate_pdf_export(self, data: dict[str, Any], file_path: str):
-        """Generate PDF export file."""
-        # This would require a PDF library like ReportLab
-        # For now, create a simple text-based PDF
-        try:
-            from reportlab.lib.pagesizes import letter
-            from reportlab.lib.styles import getSampleStyleSheet
-            from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
-
-            doc = SimpleDocTemplate(file_path, pagesize=letter)
-            styles = getSampleStyleSheet()
-            story = []
-
-            # Title
-            title = Paragraph(f"Data Export - {data.get('export_type', 'Unknown')}", styles["Title"])
-            story.append(title)
-            story.append(Spacer(1, 12))
-
-            # Content
-            if "documents" in data:
-                story.append(Paragraph("Documents", styles["Heading2"]))
-                for doc in data["documents"][:10]:  # Limit to first 10
-                    doc_text = f"{doc.get('filename', 'Unknown')} - {doc.get('document_type', 'Unknown')}"
-                    story.append(Paragraph(doc_text, styles["Normal"]))
-                    story.append(Spacer(1, 6))
-
-            doc.build(story)
-
-        except ImportError:
-            # Fallback to text file if reportlab not available
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(f"Data Export - {data.get('export_type', 'Unknown')}\n\n")
-                f.write(json.dumps(data, indent=2, ensure_ascii=False, default=str))
-
-    def get_export_request(self, export_id: str) -> dict[str, Any] | None:
-        """Get export request details."""
-        if export_id not in self.active_exports:
-            return None
-
-        return self.active_exports[export_id].to_dict()
-
-    def get_user_exports(self, user_id: str) -> list[dict[str, Any]]:
-        """Get all export requests for a user."""
-        user_exports = []
-
-        for export_request in self.active_exports.values():
-            if export_request.user_id == user_id:
-                user_exports.append(export_request.to_dict())
-
-        # Sort by creation time (newest first)
-        user_exports.sort(key=lambda x: x["created_at"], reverse=True)
-        return user_exports
-
-    def cleanup_expired_exports(self):
-        """Clean up expired export files."""
-        current_time = utc_now()
-        expired_exports = []
-
-        for export_id, request in self.active_exports.items():
-            if (
-                request.expires_at
-                and current_time > request.expires_at
-                and request.file_path
-                and os.path.exists(request.file_path)
-            ):
-                expired_exports.append(export_id)
-
-                # Remove file
-                try:
-                    os.remove(request.file_path)
-                    logger.info(f"Removed expired export file {export_id}")
-                except Exception as e:
-                    logger.error(f"Failed to remove expired export file {export_id}: {e}")
-
-        # Remove expired requests from active list
-        for export_id in expired_exports:
-            del self.active_exports[export_id]
-
-    def get_statistics(self) -> dict[str, Any]:
-        """Get export/import statistics."""
-        return {
-            "active_exports": len(self.active_exports),
-            "active_imports": len(self.active_imports),
-            "total_exports": self.stats["total_exports"],
-            "completed_exports": self.stats["completed_exports"],
-            "total_imports": self.stats["total_imports"],
-            "completed_imports": self.stats["completed_imports"],
-            "exported_documents": self.stats["exported_documents"],
-            "imported_documents": self.stats["imported_documents"],
+            "server_side_export_artifacts": False,
+            "server_side_import_storage": False,
+            "export_retention_days": 0,
+            "canonical_document_export": CANONICAL_DOCUMENT_EXPORT,
         }
 
 
-# Global export/import manager instance
 _export_import_manager: DataExportImportManager | None = None
 
 
 def get_export_import_manager() -> DataExportImportManager:
-    """Get the global export/import manager instance."""
+    """Get the process-local fail-closed manager."""
     global _export_import_manager
 
     if _export_import_manager is None:
@@ -683,54 +110,40 @@ def get_export_import_manager() -> DataExportImportManager:
     return _export_import_manager
 
 
-# Helper functions
-def create_export_request(user_id: str, export_type: str, format: str, filters: dict[str, Any] = None) -> str:
-    """Create a new export request."""
-    manager = get_export_import_manager()
+def create_export_request(
+    user_id: str, export_type: Any, format: Any, filters: dict[str, Any] | None = None
+) -> str:
+    """Fail closed for legacy callers."""
+    return get_export_import_manager().create_export_request(user_id, export_type, format, filters)
 
-    export_type_enum = ExportType(export_type)
-    format_enum = ExportFormat(format)
 
-    return manager.create_export_request(user_id, export_type_enum, format_enum, filters)
+def create_import_request(
+    user_id: str, import_type: str, format: Any, validation_required: bool = True
+) -> str:
+    """Fail closed for legacy callers."""
+    return get_export_import_manager().create_import_request(user_id, import_type, format, validation_required)
 
 
 async def process_export_request(export_id: str) -> bool:
-    """Process an export request."""
-    manager = get_export_import_manager()
-    return await manager.process_export_request(export_id)
+    """Fail closed for legacy callers."""
+    return await get_export_import_manager().process_export_request(export_id)
 
 
 def get_export_request(export_id: str) -> dict[str, Any] | None:
-    """Get export request details."""
-    manager = get_export_import_manager()
-    return manager.get_export_request(export_id)
+    """Return a tracked export request, normally None because creation is closed."""
+    return get_export_import_manager().get_export_request(export_id)
 
 
 def get_user_exports(user_id: str) -> list[dict[str, Any]]:
-    """Get all export requests for a user."""
-    manager = get_export_import_manager()
-    return manager.get_user_exports(user_id)
+    """Return tracked exports for a user, normally empty because creation is closed."""
+    return get_export_import_manager().get_user_exports(user_id)
 
 
-def cleanup_expired_exports():
-    """Clean up expired export files."""
-    manager = get_export_import_manager()
-    manager.cleanup_expired_exports()
+def cleanup_expired_exports() -> None:
+    """Fail closed for legacy cleanup callers."""
+    get_export_import_manager().cleanup_expired_exports()
 
 
 def get_export_statistics() -> dict[str, Any]:
-    """Get export/import statistics."""
-    manager = get_export_import_manager()
-    return manager.get_statistics()
-
-
-# Background cleanup task
-async def start_export_cleanup_task():
-    """Start background task for cleaning up expired exports."""
-    while True:
-        try:
-            cleanup_expired_exports()
-            await asyncio.sleep(3600)  # Run every hour
-        except Exception as e:
-            logger.error(f"Export cleanup task error: {e}")
-            await asyncio.sleep(300)  # Retry after 5 minutes
+    """Return truthful quarantine statistics."""
+    return get_export_import_manager().get_statistics()
