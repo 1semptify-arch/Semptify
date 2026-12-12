@@ -37,7 +37,6 @@ from pathlib import Path
 from typing import Any
 
 from app.core.vault_paths import SYSTEM_FOLDER, VAULT_DB_FILE
-
 from app.sdk.vault.errors import VaultError
 
 logger = logging.getLogger(__name__)
@@ -95,9 +94,11 @@ def _apply_pending_migrations(conn: sqlite3.Connection) -> list[int]:
         # parent table otherwise cascades into child tables). The pragma is
         # toggled outside the transaction; inside one it is a no-op.
         fk_off = script.lstrip().startswith("-- @fk_off")
+        # S608 false positive: `number` is int-cast from a ^(\d+) migration
+        # filename, never caller-controlled SQL text. Parameter binding cannot
+        # participate in the executescript transaction that must contain it.
         version_stmt = (
-            "INSERT OR REPLACE INTO vault_meta (key, value)"
-            f" VALUES ('schema_version', '{number}');"
+            f"INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('schema_version', '{number}');"  # noqa: S608
         )
         try:
             if fk_off:
