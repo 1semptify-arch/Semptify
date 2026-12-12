@@ -1,3 +1,656 @@
+## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
+
+**Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
+
+**Done:**
+- Merged every unmerged local branch into `merge-train/2026-12-12` (316 commits ahead of origin/main at push time).
+- Privacy/security-first ordering honored; BUILD_STATE ledger checked per branch.
+- Conflicts resolved manually: kept HEAD's vault.db/tenant-only/role-home architecture wherever branches predated it; ported genuinely-new work forward (safe_exception_log_details call sites, local_ai contract tiers, strict debug seed-cookie gate, durable function tokens, unified vault folder creation, legacy-intake unmount, no-encryption cardinal rule).
+- ~25 branches closed as superseded via `-s ours` (all patches already in HEAD per `git cherry`, or shipped via later PRs #248/#250/#268/#282/#339/#346/#347).
+- Stale VaultIndexDB-era tests dropped where the code they tested no longer exists; follow-up `rewrite-vault-tenant-delete-tests-20261212` tracks coverage rewrite.
+- Two active dispatch branches (task-afc584ee, task-bdf0f9ff) intentionally left unmerged — live worker worktrees.
+
+**Verified:** `compileall app` clean; focused pytest 87/87 across merge-critical suites (log redaction, seed-cookie proof, function-token + storage-session persistence, runtime profile, onboarding state, vault manager sequence).
+
+## Session — 2026-12-12 — Pretend-success batch delete contained (crew-backend, task task-017870c7)
+
+### Guardrail Engine Run — 2026-12-12T10:55:37+00:00
+## Session — 2026-12-12 — Unified overlay failure responses sanitized (crew-backend, task task-62e360f4)
+
+### Guardrail Engine Run — 2026-12-12T08:12:45+00:00
+## Session — 2026-12-12 — Documents pipeline zero-possession boundary (crew-backend, task task-78f344e4)
+
+### Guardrail Engine Run — 2026-12-12T05:42:32+00:00
+## Session — 2026-12-12 — Admin ops endpoints pass storage requirement middleware (crew-backend, task task-f5723e05)
+
+### Guardrail Engine Run — 2026-12-12T10:23:58+00:00
+## Session — 2026-12-12 — Phase 0 freeze: mesh/positronic/telemetry frozen in production profiles, event bus is receipt-only (crew-backend, task module-arch-phase0-backend-freeze-20261211)
+
+### Guardrail Engine Run — 2026-12-12T08:01:53+00:00
+## Session — 2026-12-12 — dead no-account deletion scaffold removed (crew-backend, task remove-dead-account-scaffold-20261212)
+
+### Guardrail Engine Run — 2026-12-12T11:45:08+00:00
+## Session — 2026-12-11 — Document registry metadata authorization gates (crew-backend, task task-e372d43c)
+
+### Guardrail Engine Run — 2026-12-11T23:05:39+00:00
+## Session — 2026-12-12 — Legacy intake routes unmounted in render_mvp; vault-first intake is the production door (crew-backend, task plan-20261210-legacy-intake-routes-still-mounted-in-pr-6150)
+
+### Guardrail Engine Run — 2026-12-12T02:58:24+00:00
+## Session — 2026-12-11 — function access tokens made durable across instances (crew-backend, task-cb34af8a)
+
+### Guardrail Engine Run — 2026-12-11T12:14:13+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Changed:** Closed the registry metadata API authorization surface on top of the memory-only containment branch. Registration now uses the authenticated session as the authoritative owner, rejects a mismatched legacy `user_id` form value with 403, and requires yellow access. POST verify and flag require yellow access plus ownership; GET verify/hash require green access plus ownership. `/api/registry/flagged`, `/api/registry/quarantined`, and `/api/registry/stats` are cross-tenant GOVERN/ops surfaces behind `require_admin`. Registry ownership checks now share one helper, quarantined review no longer scans private registry state directly, and `DocumentRegistry.get_document()` no longer mutates `last_accessed_at` as a hidden read side effect; explicit `record_access()` remains the access-recording path.
+
+**Lock impact:** Breaking-but-intentional API authorization change: anonymous callers can no longer register, verify, hash, or flag registry documents; legacy form-supplied `user_id` is compatibility-only and cannot select a different tenant; tenant users can no longer read cross-tenant flagged/quarantined/stats metadata and must use owner-scoped `/api/registry/documents?status=...` for their own records. Ops callers need the admin credential for the three global surfaces. No route paths were removed or renamed. `DocumentRegistry.get_document()` still returns the same object type, but callers must not rely on it as an implicit access timestamp writer. Checked the live queue for affected open/in-progress registry work; no dependent task needed a note. Related systemic upstream finding logged as intake-2dd25cac: in enforced mode the storage middleware still blocks bearer-only admin ops calls outside `/admin/api/` before `require_admin` can run.
+
+**Verified:** `py_compile` PASS on all scoped Python files; Ruff PASS on the same files; focused pytest `tests/test_document_registry.py tests/test_document_registry_privacy.py -q --no-cov` -> 87 passed. Runtime probe on enforced-mode uvicorn at registered ad-hoc port 8025: owner register/verify/hash/flag returned 200, cross-tenant verify/hash/flag returned 403 without hashes, mismatched registration `user_id` returned 403, tenant flagged/quarantined/stats returned 401 admin-auth-required, and admin-credential flagged/quarantined/stats returned 200. Guardrail result is recorded above by the guardrail engine.
+
+**Pending:** Registry records remain process-memory-only. Admin bearer-only reachability through enforced-mode storage middleware is intentionally not fixed here because it is a systemic admin-surface design issue now tracked as intake-2dd25cac. Static enum endpoints remain public because they expose no tenant metadata.
+
+---
+
+## Session — 2026-12-11 — Document registry privacy containment ledger closeout (crew-backend, task task-07a98d10)
+
+### Guardrail Engine Run — 2026-12-11T19:50:27+00:00
+## Session — 2026-12-11 — vault.db optimistic mutation versioning and conflict detection (crew-backend, task task-07f8a51c)
+
+### Guardrail Engine Run — 2026-12-11T21:09:14+00:00
+## Session — 2026-12-11 — Tenant-only vault deletion enforced for professional roles (crew-backend, task task-2ccac0f5)
+
+### Guardrail Engine Run — 2026-12-11T23:47:35+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **phase0_freeze_check**: PASS — Production control-plane freeze and event receipt hygiene ratchets hold.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** batch delete reported destructive success without deleting a storage object or vault-index row. The zero-possession teardown remains unmerged, so this task deliberately contained the dishonest batch surface rather than implementing a new deletion feature against a moving vault design.
+
+**Done:**
+- Removed `BatchOperationType.DELETE`, `batch_delete_handler`, and DELETE handler registration from `app/core/batch_operations.py`; delete is now rejected before an in-memory batch operation can be created.
+- Removed `POST /api/batch/delete/prepare`, delete advertising in `/api/batch/supported-operations`, and delete copy in the batch creation API contract.
+- Removed the dead `batch_prepare_batch_delete` FunctionGroupContract and updated the batch module contract plus the B-side display-window map from 11 to 10 groups.
+- Added `tests/test_batch_delete_containment.py` covering enum removal, no registered delete handler, creation rejection, route removal, supported-operation advertising, and contract artifact cleanup.
+
+**Verified:** `py_compile` clean on the ship-check core files plus every touched Python file; targeted Ruff clean on the touched Python files; focused pytest `8/8` passed in `tests/test_batch_delete_containment.py`; module health `1/1` passed in `tests/module_health/test_batch.py`. Isolated uvicorn verification on registered port 8027 used an in-memory admin test session with provider validation stubbed to avoid external OAuth traffic: authenticated `GET /api/batch/supported-operations` returned 200 with no `delete` operation, authenticated `POST /api/batch/create` with `operation_type: delete` returned 400 `Invalid operation type: delete`, and authenticated `POST /api/batch/delete/prepare` returned 404. IronBee backend trace ids: supported-operations `c7a554e0ea7f3063d5dff4dc4f4736bc`, create-delete `4f5e5c7369294e954b83210db48c506a`, delete-prepare `f09b578366617cebe46fbc7e3d8c9309`. Guardrail engine passed all 10 checks. Port 8027 was free after the verification server stopped.
+
+**Caveat:** this entry does not claim a full-suite pass. Adjacent non-destructive batch upload/export machinery still fabricates success, and several non-delete operation types remain advertised without handlers; that separate high-severity honesty problem was intake-logged as `intake-95f862aa` rather than scope-expanded into this destructive-action containment task. The separate operation-rollup issue where a batch can be marked `COMPLETED` even when item results failed was intake-logged as `intake-d24d25fc`. A separate high-severity capability-gate bypass for bearer-only authentication was intake-logged as `intake-d46de48d`.
+## Session — 2026-12-12 — Vault export failure logging sanitized (crew-backend, task task-19d8e439)
+
+**Context:** Vault export certificate listing, certificate download, and document download failures interpolated raw storage exception text into application logs; the certificate loop also logged provider-controlled certificate filenames. Those exception strings can carry tenant filenames, provider paths, tokens, or host details. The generalized credential-redaction dependency (`aafb457a`) was resolved but not merged into main, so this task branch fast-forwarded onto it before making the scoped export change.
+
+**Done:**
+- Added `safe_exception_log_details()` to the generalized `app/core/log_redaction.py`: logs get a generated `err_` correlation ID plus exception type, cause type, and integer HTTP status only — never `str(exc)`, exception arguments, tracebacks, filenames, provider paths, URLs, or host details.
+- `GET /api/vault/export` now uses parameterized class-only logging when certificate listing fails, when an individual certificate cannot be downloaded/parsed, and when a document object cannot be downloaded. Certificate filenames are no longer logged. The listing failure response remains the same generic 500, and per-item failures still preserve the export behavior: bad certificates are skipped and failed document downloads are marked `failed_to_download` in the ZIP manifest.
+- Added `tests/test_vault_export_log_sanitization.py` with direct endpoint regression coverage keyed to the real response shape: generic `HTTPException` detail for list failure, ZIP/media/header/manifest shape for partial export success, log scans for every synthetic sensitive marker, and helper-level proof that chained exception messages and status metadata do not expose raw text.
+
+**Verified:** `py_compile` clean on `app/core/log_redaction.py`, `app/modules/vault/router.py`, and the new test file; targeted Ruff clean; `pytest tests/test_vault_export_log_sanitization.py --no-cov -q` 4/4 in 0.33s; `pytest tests/test_log_redaction.py --noconftest --no-cov -q` 10/10 in 3.10s; runtime JSON log scan exercised all three synthetic provider failure paths through the real endpoint function and formatter with statuses `[500, 200, 200]`, 3 emitted log lines, and zero occurrences of the synthetic tenant filename, certificate filename, provider path, provider host, or raw failure markers; `CI=true python tools/guardrail_engine.py` passed all 10 checks in 22.78s.
+
+**Caveat:** focused verification only — this does not claim a full-suite pass or a live provider/uvicorn auth-path exercise. The broader vault upload/copy-from-sync/sidebar raw-exception surfaces remain outside this task's export slice; they are tracked in resolved privacy branches task-fc4144a7/task-3dceaa27 and still require semantic integration with the generalized redaction branch before main receives them.
+
+## Session — 2026-12-11 — Document Center share tokens and OAuth query credentials redacted from request logs (crew-backend, task task-64e5cb3b)
+
+**Context:** Document Center share links intentionally carry the recipient credential in `/api/dc/shared/{share_token}`; those paths flowed through request logging verbatim, the two share endpoints also logged the bare token directly on errors, and storage-provider OAuth `access_token`/`code` query values persisted in middleware query logs. Same bearer-token-in-log class as task-f22253cf (folded intakes intake-c15be0a3 and intake-2cd5cba6); dispatch constraint was redaction over transport redesign.
+
+**Done:**
+- Generalized `app/core/log_redaction.py` from reviewer-path-only to credential-material redaction: `/api/dc/shared/{token}` path segments, key-aware `key=value` assignment redaction for ~40 sensitive keys plus `_token`/`_secret`/`_key` suffixes, percent-encoded key forms (`access%5Ftoken`), JSON/dict structured forms, and `Bearer`/`Basic` authorization schemes. OAuth `state` is deliberately preserved (not redeemable, and a common jurisdiction filter). Backwards-compatible aliases kept for the task-f22253cf API surface.
+- `redact_log_record` now pre-renders exc_info tracebacks into redacted `exc_text` and nulls `exc_info`; `JSONFormatter`, the console formatter, and `_make_log_entry` persistence fall back to `exc_text` so tracebacks survive redaction instead of bypassing it or vanishing.
+- `RequestLoggingMiddleware`/`SlowRequestMiddleware` redact path and query strings in messages and structured extras; the request transport itself is never rewritten.
+- `dc_shared_document`/`dc_shared_document_content` error logs no longer include the bare share token.
+- No route, token format, link generation, share transport, or endpoint signature changed.
+- `tests/test_log_redaction.py` extended to 10 tests: DC share path segments, sensitive query assignments (incl. percent-encoded keys, safe-param preservation), structured/JSON forms, Bearer schemes, idempotency, middleware log scans asserting transport preservation, factory extras with nested sensitive mapping keys, exc_text persistence, uvicorn access-log shapes, and a DC endpoint error-path scan proving the raw token never enters error logs while the endpoint still receives it.
+
+**Verified:** `py_compile` clean on all six changed files; targeted Ruff clean; `pytest tests/test_log_redaction.py --no-cov -q` 10/10 passed (509.6s). Isolated uvicorn on registered port 8025 (SECURITY_MODE=open, warm SQLite): five synthetic-token requests (`/api/dc/shared/<token>`, `/api/dc/shared/<token>/content`, `/api/vault/document/doc123/content?access_token=<synthetic>`, `/storage/api/oauth/callback/google_drive?code=<synthetic>&state=MN`, `/r/<token>`) — scan of console output, `logs/semptify.log`, and all 25 JSONL archives found zero occurrences of any raw synthetic token (raw or percent-encoded forms) with 64 `[redacted]` markers; positive evidence lines show `/api/dc/shared/[redacted]`, `access_token=[redacted]&download=1`, and `code=[redacted]&state=MN` in persisted request records.
+
+**Caveat:** `uvicorn.access` is pinned to WARNING in `logging_config.py`, so access lines never persist in this configuration — the access-log redaction is unit-tested defense in depth. The live DC share endpoints 401 at the auth gate, so the endpoint error path was not exercised in the runtime scan; it is covered by the endpoint unit test instead. Full-file pytest takes ~8.5 minutes because conftest imports the full app. Runtime verification required a pre-warmed database: fresh-SQLite cold boot exceeds the hardcoded 120s lifespan timeout (`init_db` create_all ~144s on this machine) and the timeout path's `wipe_and_reset` deletes `logs/`/`uploads/` in the module working tree — logged as high-severity intake-6cb1b4cf rather than fixed in this scope. This entry does not claim a full-suite pass.
+
+**Merge verification (crew-backend, task task-77cbb251, 2026-12-12):** the scoped files were reapplied byte-identically onto `origin/main` `f9844b48` on branch `crew-backend/task-77cbb251-merge-generalized-log`. `py_compile` was clean on all six changed Python files; targeted Ruff was clean; `pytest tests/test_log_redaction.py --no-cov -q` passed 10/10 in 1061.6s while another worktree's pytest run was concurrently building the same large SQLite schemas; `CI=true python tools/guardrail_engine.py` passed all 10 checks in 34.70s. Runtime evidence was reproduced in isolated uvicorn on port 8025 with `SECURITY_MODE=open` and a copied synthetic-test SQLite database: after seeding the local dev test user, requests covered `/api/dc/shared/<synthetic>` and `/content`, `/api/vault/document/doc123/content?access_token=<synthetic>&download=1`, `/storage/callback/google_drive?code=<synthetic>&state=MN`, and `/r/<synthetic>`. Scanning console output plus every JSONL archive (7 files, 298,157 characters) found zero raw or percent-encoded synthetic tokens and 25 `[redacted]` markers; IronBee log inspection confirmed persisted `/api/dc/shared/[redacted]`, `access_token=[redacted]&download=1`, and `code=[redacted]&state=MN` records. The nonexistent shares/documents returned 404 and the invalid OAuth state returned the expected callback error page. The `/r/<synthetic>` request returned 500 only because the isolated scratch working directory did not contain the app's cwd-relative template tree; the redacted exception logs still provided useful coverage. The current registered OAuth callback route is `/storage/callback/{provider}`; the older `/storage/api/oauth/callback/{provider}` path in the source-branch verification text above is historical.
+
+## Session — 2026-12-12 — derive tool refreshes module contract descriptions (crew-backend, task task-23ebc30b)
+
+**Changed:** `tools/derive_module_contracts.py` normal derive mode now refreshes only `process_description` in existing `module_contract.json` files from the registered `FunctionGroupContract` descriptions; missing contracts still derive as before, onboarding remains excluded, and hand-maintained non-description fields are preserved. Added focused regression coverage in `tests/test_derive_module_contracts.py`.
+
+**Lock impact:** none — internal derivation tooling; no runtime route, schema, env var, port, file-format, or callable signature changed. Operators should expect `--write` to update stale derived descriptions instead of skipping every existing contract file.
+
+**Verified:** `py_compile` clean; targeted Ruff clean; `pytest tests/test_derive_module_contracts.py -q --no-cov` 3/3 through canonical conftest; `pytest tests/test_module_contracts.py -q --no-cov --noconftest` 26/26; real dry-run over the live registry reported 18 stale descriptions plus the same 3 missing contracts and preserved the onboarding exclusion; scratch real-registry write mode refreshed vault's description while preserving every non-description field; non-mutating module-contract/index check passed 132 entries; full `CI=true` guardrail engine passed all 10 checks.
+
+**Pending:** the 18 currently stale committed `module_contract.json` descriptions were intentionally not mass-rewritten in this mechanism task. Related out-of-scope drift/defects are intake-logged separately: non-description derivation drift (`intake-ead35526`), the `--sync-flow` onboarding gap (`intake-1e3e0335`), the canonical vault path typo (`intake-39a044bb`), and the self-invalidating module-contract index guardrail (`intake-9893aaf6`).
+## Session — 2026-12-12 — Deep OCR zero-possession persistence fix (crew-backend, task task-2cf11b5a)
+
+**Context:** Deep OCR's legacy queue/status rows in `document_pipeline_index` were persisting Pass 2 analysis, filenames, extracted text, overlay ids, and failure details server-side — tenant document content sitting in PostgreSQL payloads. Task scope was the Deep OCR path only; the separate legacy `DocumentPipeline` writer teardown is sibling task-78f344e4.
+
+**Done:**
+- `app/core/job_processor.py` — `sanitize_deep_ocr_payload()` is the single runtime enforcement point; queue rows start vault-link-only (`{"vault_id": ...}` or `{}`), existing rows are scrubbed on `processing` transition, completion persists status only (no pass2_results/overlay_id/pass2_error/filenames/text).
+- `app/modules/intake/router.py` — initial Deep OCR queue creation no longer stores filename, MIME type, urgency, or timestamp in Postgres.
+- `app/modules/document_center/router.py` — reprocess sanitizes instead of piecemeal-popping; pipeline status and explain endpoint no longer read persisted `pass2_error`/`intelligence_result` (legacy DocumentPipeline fallback explicitly temporary pending sibling teardown).
+- `alembic/versions/20261212_scrub_deep_ocr_payloads.py` — prepared-but-never-run batched cleanup migration rewriting Deep OCR rows to vault-link-only shape; downgrade is a deliberate no-op (deleted tenant analysis must not be restorable). NOT yet applied to any database.
+- Pass 2 output still returns transiently in the in-memory job result and writes to the tenant-owned extraction overlay when storage is available.
+
+**Verified:** py_compile PASS; focused pytest canonical 4/4 + neighboring 51/51 + legacy intake upload 3/3; ruff PASS; git diff --check PASS; live job artifact inspection showed exactly one `document_pipeline_index` row with payload `{"vault_id": ...}` and one tenant-owned extraction overlay. Full guardrail engine NOT_RUN (ruff + diff-check only).
+
+**Pending:** commit `2cea1a94` on `crew-backend/task-2cf11b5a-stop-deep-ocr-server` awaits the merge train; cleanup migration is prepared but unrun — running it against prod is a separate authorized step; sibling `DocumentPipeline` writer teardown (task-78f344e4) still open; explain-endpoint legacy fallback remains until that lands. Report: `handoffs/deep-ocr-zero-possession-report-2026-12-12.md`.
+**Changed:** commit `ed5487ad` changed the client-visible failure contract for unified-overlay creation and document-view composition. `CreateOverlayResponse` and `DocumentViewResponse` now return fixed safe failure messages — `Overlay could not be created.` and `Document view could not be composed.` — plus an optional random non-sensitive `error_reference`. Raw provider exception text remains server-side only in operator logs, correlated by that reference. The overlay `FunctionGroupContract` descriptions and outputs now include `error_reference?` and explicitly document the safe-failure behavior. This entry is the missing ship-log record for that commit, added in the reopened ledger-completion pass; the follow-up pass did not change implementation code.
+
+**Lock impact:** clients consuming unified-overlay create/compose failure responses must not parse `.message` for provider detail, filenames, cloud paths, tokens, hosts, or retry semantics. They can rely only on the stable safe message envelope and may surface `error_reference` as an operator-correlation artifact. Success responses, overlay persistence semantics, and the raw-document immutability model are unchanged. Queued overlay follow-ups `task-830cde66` (compose-view `view_spec` contract mismatch) and `task-a0c7851c` (external OverlayClient imports) are not invalidated, but must be rebased/interpreted against the updated response contract when worked.
+
+**Verified:** implementation-session verification recorded for `ed5487ad`: `py_compile` clean on `app/services/unified_overlay_manager.py`, `app/models/unified_overlay_models.py`, and `tests/test_unified_overlay_manager.py`; focused pytest `--noconftest tests/test_unified_overlay_manager.py -q --no-cov` passed 18/18; guardrail engine passed all checks in 49.72s; live uvicorn verification mounted the real unified-overlays router and `UnifiedOverlayManager`, forced create/compose failures, and found stable safe messages with `error_reference` while sentinel filename, cloud-path, token, and host material stayed out of client responses and matching references/tracebacks remained in server logs. Reopened ledger-entry verification re-ran `py_compile` on the same three Python files (pass) and the same focused pytest file (18/18 pass in 2.00s). The ledger edit itself is documentation-only and had no separate runtime surface to exercise.
+
+**Pending:** branch `crew-backend/task-62e360f4-sanitize-unified` is still local/ahead of `origin/main`; do not rewrite the implementation while completing this task. If parallel privacy or log-redaction branches land first, merge semantically rather than copying over their redaction behavior. The compose-view `view_spec` contract mismatch and external OverlayClient import mismatch remain separate queued work, not part of this sanitization fix.
+**Changed:** Removed legacy `POST /api/documents/upload/simple`; corrected the documents function contract to the already vault-first `vault_id` input; made `DocumentPipeline` ephemeral/process-local with no document-byte writes, `data/documents/index.json`, case auto-creation files, or `DocumentPipelineIndex` rows; `/api/documents/process` now reads vault bytes ephemerally and writes extraction output back only as user-owned vault overlays; document view/thumbnail/download/export read owned vault bytes in memory rather than server-side files; response content-disposition/media-type and export ZIP member names are header/path-safe.
+
+**Lock impact:** Any caller of `/api/documents/upload/simple` is invalidated (exact tree audit found no production caller — only the new 404 regression test; stale SDK/docs references to the never-registered `/api/documents/upload` were intake-logged). Direct `DocumentPipeline` users no longer receive server-side disk/database persistence or case auto-creation. `documents_process` contract metadata now says `vault_id` rather than `file` to match the live route. In-memory detail/reprocess/intelligence state still does not survive process restart; vault rehydration for those legacy endpoints is explicit follow-up scope, not claimed here. `task-e4f2b176` received a queue note because `DocumentPipelineIndex` no longer has a documents-pipeline writer.
+
+**Verified:** `py_compile` clean on touched Python files; targeted Ruff check/format clean. Final pytest evidence: `tests/test_documents_process_zero_possession.py` 4/4 passed; `tests/test_document_pipeline_zero_possession.py` 2/2 passed; `tests/test_security_isolation_gates.py` 7/7 passed; `tests/test_lane_one_first_read.py` 4/4 passed; `tests/test_documents.py::test_legacy_upload_simple_is_unmounted` 1/1 passed. Guardrail engine passed all 10 checks. Final live `DEPLOY_TARGET=render_mvp` probe on port 8027 used marker `UNIQUE_ZERO_POSSESSION_MARKER_78F344E4_FINAL2`: vault upload 201 (`doc_hsxSHNOO0Dvej1f6`), process 200 with extraction overlay `ovl_rQA1tyM1PAgO9KV6` in the response and user-owned overlay storage, `/api/documents/upload/simple` 404, zero marker hits anywhere under the server cwd or in the SQLite database bytes, `document_pipeline_index` count 0 before/after, and no `data/documents`, `data/cases`, or `data/documents/index.json`. IronBee backend verification also reproduced the authenticated legacy-upload 404 during the preceding live run.
+
+**Pending/caveats:** This proves zero persistence of tenant document bytes/extracted content/analysis payloads, not removal of pre-existing non-content vault metadata: `data/vault_index/vault_index.json`, `data/registry/registry.json`, request/IP logs, and the static `data/laws/laws.json` cache still exist server-side and must be assessed separately. The local provider response is labeled `google_drive` while backed by the dev local-disk provider, so the live result is a user-owned-storage simulation rather than a real Google Drive probe. The broad `tests/test_documents.py` file was not completed as a whole on this machine because its per-test database creation made the run exceed 20 minutes; the focused legacy-endpoint regression did pass. Out-of-scope findings were intake-logged: `intake-e77cc48a`, `intake-2cf0c78a`, `intake-7f0fca99`, `intake-0df3dd12`, `intake-a20a0eda`.
+## Session — 2026-12-12 — vault sidebar multipart upload contract repaired (crew-backend, task task-a4c0bff5)
+
+**Changed:** `design-system/components/function-groups/vault/vault-sidebar-clean.html` now appends each selected file as a repeated `files` multipart part, matching the existing `POST /api/vault/sidebar/upload` `list[UploadFile] = File(...)` contract. Added `tests/test_vault_sidebar_upload_contract.py` with component-source, positive repeated-field, and negative indexed-field coverage.
+
+**Lock impact:** none — the endpoint schema and registered route contract did not change; the canonical client now satisfies the existing lock. Do not copy the old `file_<index>` shape into new callers. Adjacent defects stay open in intake: capture upload-zone multipart mismatch `intake-2c5179cb`, sidebar validation failures displayed as success `intake-0b8db9d9`, malformed sidebar SVG path `intake-3ea94835`, older sidebar prototype contract mismatches `intake-b5389c0d`.
+
+**Verified:** `py_compile` clean for main/navigation/vault/onboarding/documents/upload-service/test files; targeted Ruff clean; pytest `tests/test_vault_sidebar_upload_contract.py` 3/3 plus `tests/test_vault_upload_overlay.py` + `tests/module_health/test_vault.py` 5/5; guardrail engine 10/10 in 21.58s. Isolated uvicorn on registered port 8025 with SQLite/local storage: repeated-files protocol posts reached `/api/vault/sidebar/upload` rather than 422; `.txt` returned a certified document id and `.exe` returned a per-file validation error. IronBee browser seeded auth, injected the exact component script, invoked `handleVaultUpload` with browser-created files, and captured the same success/failure responses; the uploaded physical file appeared under the isolated local vault root. Browser console showed only the pre-existing malformed-SVG errors intake-logged above. The verification server was stopped and port 8025 confirmed free.
+
+**Pending:** no live template currently includes `vault-sidebar-clean.html`, so browser verification injected the exact component script into a same-origin page rather than navigating to a natural host page. The endpoint still reports `success: true` for all-files-failed validation responses; that response-semantics/UI issue is `intake-0b8db9d9`, not fixed here.
+## Session — 2026-12-12 — Vault SDK import isolated from app config (crew-backend, task task-c4cc266b)
+
+**Changed:** `app/sdk/__init__.py` now resolves aggregate SDK exports and historically visible submodule attributes lazily instead of importing auth/cookie/config whenever any `app.sdk.*` package is imported. The historical `plugin_manager` root export remains the singleton because that subsystem is stdlib/`app.core.utc`-only and does not cross the vault isolation boundary. `app/sdk/vault/db.py` import ordering is Ruff-clean, and the embedded-migration schema-version interpolation carries a narrow justified S608 suppression. Added `tests/test_sdk_package_imports.py` regression coverage.
+
+**Lock impact:** none — no routes, schemas, contracts, storage semantics, or function signatures changed. Before/after export-shape comparison matched all 44 historical `app.sdk` exports, and the historical `auth`/`navigation`/`module_sdk`/`flask_converter` submodule attributes remain available.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean for `app/sdk/vault`, `app/sdk/__init__.py`, and the new tests. A no-`SECRET_KEY` subprocess imported `app.sdk.vault`, opened a temporary embedded vault.db at schema v3+, and showed `app.core.config`, cookie/key-derivation auth, navigation, FastAPI, and SQLAlchemy all absent from `sys.modules`. Focused pytest passed 48/48: `test_sdk_package_imports` 2/2, vault db/client/configs 25/25, and module SDK 21/21. Direct imports passed for `app.sdk.generate_module`, `app.sdk.plugin_manager`, `app.sdk.flask_converter`, and `app.modules.example_payment_tracking`. Final `app.main` import succeeded with 141 modules registered, 0 errors, 1219 contracts loaded, and route-audit coverage clean. Full guardrail not run for this scoped internal import/lint change.
+
+**Pending:** none. `app/sdk/vault/__init__.py` required no logic change; the isolation break was the parent package initializer.
+**Context:** Promoted from intake intake-2dd25cac (source: task-e372d43c). In enforced
+storage mode, `StorageRequirementMiddleware` runs before routing and therefore before
+route dependencies, so bearer-authenticated admin ops endpoints outside `/admin/api/`
+(system health, run modules, correspondence, user concerns, advanced, documentation,
+analytics, funding) were unreachable: the storage gate 401/redirected them before
+`require_admin` could ever run.
+
+**Done:**
+- `app/core/storage_middleware.py`: added a route-metadata-exact exemption.
+  `_is_admin_ops_route_request()` steps the storage gate aside only when BOTH (a) the
+  request carries an admin credential (X-Admin-Token header, Bearer, or admin_token/token
+  query param — the canonical transports `require_admin` itself accepts) AND (b) the first
+  fully-matching route's FastAPI dependant tree positively declares the canonical
+  `app.core.security.require_admin` by exact-object identity — role-based admin helpers
+  with the same name elsewhere do not qualify. The walk covers router-level,
+  decorator-level, and parameter dependencies, and sees through FastAPI >=0.141 lazy
+  `_IncludedRouter` proxies via `effective_route_contexts()`.
+- Fail-closed design: any resolution exception, missing credential, or unmatched route
+  keeps the normal storage gate in force. `require_admin` still performs the actual
+  authentication inside the route — an invalid token passes the middleware but is rejected
+  with 401 "Invalid admin token" by route auth. No prefix exemption: mixed routers like
+  `/api/registry` keep tenant endpoints storage-gated even for valid admin credentials.
+- Removed a pre-existing duplicate PUBLIC_PATHS block (ruff B033) in the same file —
+  zero behavior change; the entries were already set duplicates.
+- Added `tests/test_storage_middleware_admin_ops.py` (8 tests).
+
+**Verified:** `py_compile` clean on both files; targeted Ruff clean; focused pytest 8/8
+in 0.43s. Live uvicorn runtime verification in enforced mode (SECURITY_MODE=enforced,
+isolated scratch cwd + synthetic SQLite DB, port 8025, ADMIN_TOKEN env): valid bearer
+returned 200 on `/api/admin/system/health` (router-level), `/api/admin/run/modules`
+(router-level, second module), `/api/analytics/metrics` and `/api/docs/openapi.json`
+(endpoint-level); X-Admin-Token header transport returned 200. No credential returned
+401 `storage_required` on all of them. Invalid bearer returned 401 "Invalid admin token"
+from route auth, not the storage gate. Valid bearer + tenant-only
+`/api/registry/documents` (mixed router) returned 401 `storage_required`; valid bearer +
+nonexistent path returned 401 `storage_required`; valid bearer + gated tenant HTML
+`/vault` still redirected 302 to /preamble. Tenant cookie/redirect behavior unchanged.
+
+**Caveat:** this does not merge task-e372d43c's registry authorization branch
+(`cc7e1af8`, still unmerged): in this base the registry `/flagged`/`/quarantined`/`stats`
+endpoints do not yet declare `require_admin`, so they remain storage-gated here until
+that branch lands — the mechanism is verified against the require_admin modules present
+in this base and against the exact mixed-router shape in unit tests. Session/elevation-
+cookie admin surfaces (`admin_console` role-alias, `capabilities`, `context_engine`,
+`info_donation`, `resource_directory`) are intentionally NOT exempted — different
+callables, not bearer-ops targets. This entry does not claim a full-suite pass.
+## Session — 2026-12-12 — Vault-index zero-possession teardown (crew-backend, task task-fb55bc26)
+
+**Context:** Brad-approved amended scope (card brad-approve-vault-index-zero-possession): the server holds no document manifest — vault.db in the tenant's own storage is the only manifest. NO data migration; the server-side vault_index family and legacy documents tables are dropped outright. Spec `handoffs/vault-index-privacy-audit-2026-12-11.md` with section 7.5 void.
+
+**Done:**
+- Retired ORM `Document`, `VaultIndexDB`, `VaultUserIndexDB`, `VaultHashIndexDB`, `DocumentShare` + `User.documents` relationship; zero stale imports in app/.
+- Prepared destructive migration `alembic/versions/20261212_drop_vault_index_zero_possession.py` (inspector-guarded, FK-safe order, no CASCADE, downgrade = empty shells). PREPARED ONLY — never run against any database.
+- New tenant-side `app/sdk/vault/migrations/0004_document_index.sql`: vault.db `documents` rebuild — doc_type nullable, 12-type union CHECK, absorbed manifest columns; no user_id column (the file lives in the tenant's vault).
+- `VaultUploadService` owner-first canonical surface; storage resolution is a strict function of the owner argument; no ownerless fallback for cloud-parseable users. Ephemeral process-memory owner hints are the single documented exception for the NO-TOUCH onboarding module.
+- Retargeted 16 legacy-ORM caller files + all service-signature consumers (advocate, manager, document_center, legal_share, setup, extraction, preview, delivery, form_data, case_builder, data_deletion, gdpr_compliance, shared_document_stream, …). Manager/advocate cross-tenant visibility is gone by design — counts are honest zeros, not server-reconstructed inventory.
+- `document_share_store` legacy chain deleted (bare-token resolution, migration, DB fallback); shares are exactly one identity space — owner-scoped overlay tokens.
+- Fixed regressions found in-branch: certification no longer implies verification (registry_id is written at upload; the vault.db verification_state column now governs the effective status); retaliation tracker + setup wizard re-keyed to the true 12-type union after `_canonical_document_type` coercion silently nulled their richer vocabularies; models.py boundary comment rewritten to the fail-closed privacy_aup rule (spec §7.6 step 7).
+- Test harness: god-mode vault seeding pattern corrected across 4 integration files (uploads must resolve through the same god-mode tree as reads); dead-machinery tests removed; autouse TSA stub in tests/conftest.py (no test tests TSA itself; live freetsa.org timeouts dominated batch time); stale `assert "Evidence"` fixed to the post-b74ed582 "▸ Record" copy (pre-existing main failure, not this branch).
+- Removed `scripts/drop_extracted_data_column.py` (voided 7.5-era script); populate_court_case.py document seeding removed.
+
+**Verified:** py_compile 54/54 changed files clean. Zero-possession probes 3/3 (`tests/test_vault_zero_possession.py`): ownerless read-after-upload resolves only through the ephemeral hint; a fresh instance resolves nothing ownerless even with bytes in the tree; cloud-parseable owner without token gets no storage/no fallback. Focused pytest: test_dc_gaps_integration 2/2 (end-to-end API: certified upload lands unverified in pending lane, review-state round-trip, manual-verified filing, overlay share create+list), test_document_share_vault 4/4, test_retaliation_tracker 7/7, test_intake_ocr 16/16 (incl. 0004 rebuild child preservation). test_first_read 13/13, test_unified_timeline+lane_one+vault_upload_overlay 14/14, test_release 13/13 (first full-file pass ever in this environment — incl. linked-advocate 403+audit-log denial invariant, which the vault-only rewrite had silently broken and this branch fixed by resolving through the server's own advocacy relationships). Adjacent-surface sweep 176/180 with 1 skip — all 3 failures pre-existing/environmental with zero branch-diff intersection (missing lease_02.pdf fixture absent on main too; embedding model deliberately off in local_dev profile; stale secret-patch test vs pre-branch key_derivation refactor). Harness root-cause fix landed in tests/conftest.py: the long-standing "test hang" was sqlite fsync queueing behind the render job's saturation of the E: disk (system TEMP redirected to E:\Temp; E: measured 0% idle queue-depth-8 while CPU sat at 16%; identical create_all = 1.6s on C: vs 200s+ unfinished on E:) — NOT the anyio loop-mix deadlock of crew legend. Sync-driver DDL + journal_mode=MEMORY/synchronous=OFF pragmas + --basetemp on C: dropped per-test fixture cost from minutes to ~0.3s; the 180-test sweep completed in minutes.
+
+**Caveat:** migration prepared-never-run; pre-existing Alembic two-head split is intake-68c8d22b. Retaliation recall degrades for adverse types the 12-type union cannot express (rent_increase, non_renewal, entry_notice land in correspondence/other unsuggested). Privilege/work-product flags died with the documents table — per-document privilege needs a vault.db schema decision (intake-50b20b1d). vault_items/FTS server-side content surface logged as intake-2cafb518. Adjacent violations (registry.json IP/device, audit_logger IP/UA) are out of scope — the zero-possession claim stays incomplete until those intakes land. Full report: `handoffs/vault-index-teardown-report-2026-12-12.md`.
+**Context:** Decomposed backend slice of the Phase 0 module-architecture freeze. Production Render profiles (`render_mvp`, `render_balanced`) previously ran the experimental positronic brain, mesh orchestration, and page telemetry control plane (`render_mvp` had `positronic_brain=True`/`mesh_network=True` before this change), and the EventBus couriered tenant filenames, storage paths, extracted content, and summaries through live payloads, a broadcast websocket fan-out, and a 1000-entry in-memory history.
+
+**Done:**
+- `runtime_profile.py`: new `telemetry_hooks` flag; `render_mvp` and `render_balanced` now freeze `positronic_brain`/`mesh_network`/`telemetry_hooks` while keeping tenant-facing `module_hub`/`embedding_model` on. `local_dev` keeps telemetry on for diagnosis; `full` enables everything for explicit local diagnosis. `ENABLE_HEAVY_SERVICES=false` also forces telemetry off.
+- `telemetry_hooks.py`: `emit()` hard-no-ops (returns `None`, buffers nothing) when the active profile freezes telemetry; metadata is scrubbed through the same sensitive-key filter even when enabled. The `mesh_handler` bridge is deleted — telemetry no longer triggers mesh workflows at all, in any profile.
+- `positronic_mesh.py`: `start_workflow()` returns `None` and `invoke_module()` returns `{"frozen": True}` when the profile freezes the mesh; the entire telemetry-trigger surface (`TELEMETRY_WORKFLOW_TRIGGERS`, `mesh_trigger_workflow`, `trigger_workflow_from_telemetry`) is deleted.
+- `positronic_brain.py`: `emit()`, `update_state()`/`merge_state()`, and `trigger_workflow()` are inert when the profile freezes the brain — nothing is stored in `event_history`/`shared_state`/`active_workflows`. Reads remain available so disabled-router introspection does not crash.
+- `event_bus.py`: events are receipts, not courier envelopes. `publish()`/`publish_sync()` scrub a documented sensitive-key set (filenames, storage paths, document text/extractions/summaries/results/events lists) recursively before subscribers and websockets see the payload — globally, in every profile, so dev behavior matches production. In-memory history now stores receipt-only copies (keys that are `id`/`type`/`status` or end `_id`/`_type`/`_status`) instead of live payloads. The cross-user broadcast fan-out is removed: `_push_to_websockets` only delivers to the event owner's connections and `register_websocket` rejects missing/`broadcast` user ids. Fire-and-forget subscriber tasks are strongly referenced until completion. `notify_document_added` no longer takes or publishes a filename.
+- Producers stripped at the source too: `vault_upload_service` (upload received/overlay/document-added events), `documents/router.py`, and `intake/router.py` no longer publish filenames/storage paths/hashes.
+- Consumers audited: `document_distributor` reads only `document_id` (rich data flows by direct call, unaffected); context_loop extraction pipeline is count-driven (its freshness side-check loses the events list — accepted degradation in an experimental module); the Filedored post-upload sorter in `main.py` now sources `filename`/`sha256_hash` from the vault index it already fetches instead of the event payload. `event_subscribers._on_document_added` timeline entries are titled "Document uploaded" with no filename.
+- New ratchet `tools/checks/phase0_freeze_check.py`: production profiles must keep the three flags off; no new positronic_mesh/mesh_network importers outside the allowlist; telemetry-trigger symbols stay deleted; no DOCUMENT_ADDED payload may statically carry filename/storage path/hash keys; no new imperative `READY_FOR`/verb-token EventTypes; `event_subscribers.py` stays free of direct ORM writes; plus behavioral probes (live payload scrub, receipt-only history, render_mvp telemetry no-op).
+- New `tests/test_phase0_freeze.py` (9 tests); brain/websocket/workflow-contract tests that exercise live brain behavior now explicitly opt into `LOAD_PROFILE=full` — the declared local-dev default (`positronic_brain=False`) is now actually enforced.
+
+**Lock impact:** cross-module behavior change — any in-flight work that publishes events carrying `filename`/`original_filename`/`safe_filename`/`storage_path`/`file_path`/`content`/`document_content`/`extracted_text`/`full_text`/`ocr_text`/`text`/`summary`/`results`/`events` will find those keys missing downstream (nested dicts included); anything reading `EventBus.get_history()` receives receipt-only data; `PositronicMesh.start_workflow` is now `Optional`. Out of scope per dispatch: D5/truthful-narration wording, lane-one slice files, onboarding surfaces. The pre-existing `/ws/broadcast` endpoint that lets any authenticated tenant push to all users was intake-logged as `intake-2571c03a`, not fixed here.
+
+**Verified:** `py_compile` clean on all 15 touched files. Focused pytest through canonical conftest: `tests/test_phase0_freeze.py` 9/9 in 0.53s (module shadows the autouse create_all fixture, which hard-blocks aiosqlite on this Windows host — pre-existing harness issue, see crew memory). Via `--noconftest` per crew-memory pattern: phase0+runtime_profile+telemetry_hooks 44/45 (the one failure is the pre-existing `json_handler` TypeError test, which only raises when root logging is INFO-enabled — a harness logging artifact, confirmed unchanged behavior), narrator+lane_one 10/10. Direct probes: `render_mvp` boot smoke resolves the profile with all three freeze flags off; brain websocket `trigger_workflow` returns `workflow_id=None` under `render_mvp` and a real id under `full`; mesh/brain/telemetry all activate under `LOAD_PROFILE=full` and stay inert under `render_mvp`; telemetry metadata is scrubbed even when enabled. Guardrail engine results in the run block at the top of this entry.
+**Context:** Brad approved removal of the wrong-fit no-account machinery on
+2026-12-12. Settings rendered a "Delete account" control that posted to
+`/settings/delete-account`, but no such server route existed. The two core
+GDPR/data-deletion files were dormant scaffold: no production callers, no
+registered routes, and one was internally broken against the current vault
+contract. Certificate/keyed-row retention is explicitly not decided here and
+remains Brad's separate blocker `task-0c549cf7`.
+
+**Done:**
+- `app/templates/pages/settings.html` no longer renders the dead Delete-account
+  row, confirmation dialog, or client-side `POST /settings/delete-account` call.
+  The now-unused danger-button CSS went with it. The same user-facing section now
+  says Profile rather than Account; save, reset, storage-row, privacy, and
+  notification behavior are otherwise unchanged.
+- Removed `app/core/gdpr_compliance.py` and `app/core/data_deletion.py` with
+  `git rm` after a worktree-wide scan showed no live production imports or route
+  registration. No quarantine copy was retained because the scaffold itself was
+  the wrong-fit machinery Brad ordered removed.
+- Removed the direct lifecycle test for `DataDeletionManager` from
+  `tests/test_coverage_core_services.py` and added
+  `tests/test_no_account_erasure_scaffold.py`, a focused regression guard covering
+  the absent settings action, absent template route references, absent modules,
+  and absence of live Python references to the removed scaffold.
+- Onboarding, certificate retention, keyed-row erasure posture, storage-backed
+  settings persistence, and the existing save/reset endpoints were not changed.
+
+**Verified:** `py_compile` clean on `app/main.py`,
+`tests/test_coverage_core_services.py`, and `tests/test_no_account_erasure_scaffold.py`.
+Focused pytest passed 20/20: `tests/test_no_account_erasure_scaffold.py` 3/3 and
+`tests/test_coverage_core_services.py` 17/17. Jinja parsing of
+`pages/settings.html` passed. A live route-registry scan found only `/settings`
+and `/settings/reset`, with no delete-account route. Isolated uvicorn runtime
+verification on port 8027 returned 200 for `/settings` with a synthetic signed
+storage cookie; the rendered HTML had no delete-account button, copy, route call,
+or remaining lowercase `account` wording, while the save and reset client calls
+were still present. A real `POST /settings/delete-account` against that running
+app returned 404. IronBee browser verification against the same running app
+(using the dev-only seeded local tenant) showed the Settings page with Profile,
+Save changes, and Reset as the only danger-zone action; DOM assertions found no
+delete-account button, copy, route call, or visible `account` wording, confirmed
+Save before Reset in the eye path, captured bottom-of-page screenshot evidence,
+and found zero browser console errors. Targeted Ruff is clean on the new
+regression test; `tests/test_coverage_core_services.py` retains the same three
+pre-existing Ruff findings present in `HEAD` before this change.
+`git diff --check` is clean.
+
+**Context:** The legacy server-side document registry persisted `data/registry/registry.json` in the canonical module checkout: 91,845 bytes and 87 entries containing tenant filenames, case numbers, user ids, custody IP/device data, storage paths, intake links, and tenant-authored free text. That file was outside the privacy controls and made the zero-possession claim false. Chief TRACK reopened task-07a98d10 only because implementation commit `2002e95b` lacked its required BUILD_STATE ledger entry; this entry documents the already-committed implementation and is not implementation rework.
+
+**Done in implementation commit `2002e95b`:**
+- Converted the runtime document registry to process memory only: `_load_registry()` and `_save_registry()` are deliberate no-ops, `data/registry/registry.json` is neither read nor written, and the backward-compatible `storage_dir` argument is never opened for persistence.
+- Subtracted tenant-authored and never-collected data at the service boundary: original filenames, case numbers, intake document links, storage paths, custody IP addresses, device information, free-text custody details, free-text version changes, flag reasons, and forgery evidence are discarded or forcibly nulled rather than trusted from callers or models.
+- Replaced the old integrity metadata preimage with privacy-safe `registry-metadata-v2` preimage data (`document_id`, file size, MIME type, and registration timestamp only); document ids and content hashes still allow integrity verification without storing filenames or case metadata.
+- Re-scoped duplicate detection per tenant so identical content uploaded by different tenants is not correlated through a global hash oracle.
+- Removed dead registry enrichment plumbing from `app/modules/documents/router.py` and made `enrich_document()` a privacy-preserving no-op for backward compatibility.
+- Added `scripts/scrub_document_registry.py` as exact cleanup preparation for legacy copies: dry-run by default, output-file mode non-destructive, and in-place mode requires an explicit double confirmation. The script was tested only against synthetic copies.
+
+**Route/contract lock impact:**
+- The registry route surface intentionally remains mounted, but server-side case indexing is inert: `POST /api/registry/documents/{doc_id}/case`, `GET /api/registry/cases/{case_number}/documents`, `GET /api/registry/cases`, and `GET /api/registry/documents?case_number=...` now return explicit `410 Gone` responses instead of reading or writing server-side case associations.
+- `GET /api/registry/documents` still returns only the authenticated user's memory-resident documents; case filtering is refused rather than silently ignored.
+- `app/modules/registry/register.py` descriptions for `registry_associate_case`, `registry_case_documents`, and `registry_cases` were updated in the same implementation commit to `DISABLED — returns 410 Gone`, because the contract registry is SSOT for behavioral truth rather than mere route coverage.
+- This is a breaking-but-honest API behavior change inside the locked route surface: paths were not removed or renamed, so route/contract conformance should continue to pass, while the contract descriptions now prevent the SSOT from claiming disabled case-index behavior is live. Durable case associations belong in tenant vault overlays, not in a replacement server-side index.
+
+**Verified:**
+- Ledger audit re-read exact branch HEAD `2002e95b` in `modules/worktrees/app-semptify-fastapi-docregistry-20261211`; the seven committed files match the implementation summary above, with no implementation drift found.
+- Ledger-closeout `py_compile` PASS on all seven scoped Python files: `app/services/document_registry.py`, `app/modules/registry/router.py`, `app/modules/registry/register.py`, `app/modules/documents/router.py`, `scripts/scrub_document_registry.py`, `tests/test_document_registry.py`, and `tests/test_document_registry_privacy.py`.
+- Ledger-closeout pytest rerun on the exact branch: `pytest tests/test_document_registry.py tests/test_document_registry_privacy.py -q --no-cov` -> **79 passed, 1 warning in 30.48s**.
+- The real legacy `modules/app-semptify-fastapi/data/registry/registry.json` remains untouched: 91,845 bytes, 87 entries, SHA-256 `37eb75dce160c1932d9d66dc5fc5f86197474d335514b0f5992f62bd29d229fb`. It was not rewritten, scrubbed, or deleted in either the implementation or this ledger closeout.
+
+**Caveat:** Registry records are process-memory-only, so restart loses registry state. An opaque `user_id` remains transiently in memory for ownership enforcement. The legacy 87-entry file still exists in the canonical module checkout by design; actual scrub/deletion is a separate Brad-approved data operation, not part of this containment. Adjacent authorization gaps remain tracked as intake-1795a5c5 and intake-68d618c1.
+
+---
+**Context:** vault.db remote mutations were last-write-wins and deleted the remote file before upload. With vault.db becoming the document-index hot store, a stale writer could silently destroy a newer committed write, and the delete window could leave the tenant with no remote DB at all.
+
+**Changed:**
+- `app/sdk/vault/db.py` now versions every committed `mutate_remote()` write through `vault_meta.mutation_version` in the same SQLite transaction as the caller's work; new vaults start at version 0 and migration re-uploads advance the generation too.
+- Remote replacement is optimistic: before upload the current remote SHA-256 must match the bytes originally downloaded, and after upload a successful verification read must match the candidate bytes. Mismatches raise exported `VaultDbConflictError` instead of reporting a stale overwrite as success.
+- First-time creation and schema migration in `ensure_remote()` use the same race detection. Identical concurrent creation is treated as already satisfied; different bytes conflict.
+- The delete-before-upload path is removed. Provider uploads overwrite vault.db in place, eliminating the no-remote-DB window.
+- Ambiguous upload/verification transport failures are handled honestly: acknowledged writes whose verification read fails remain committed, and an upload call that raises after the candidate bytes landed is recognized as committed rather than inviting a duplicate retry.
+- `.devin/rules/07-vault-sdk.md` documents batching cost (three downloads + one upload), retry-only-if-idempotent guidance, the overwrite invariant, and the remaining non-atomic cross-instance race.
+- `tests/test_vault_db.py` adds contention simulators and regression coverage for version increments, rollback, creation races, migration races, pre-upload staleness, overwrite-during-upload, concurrent writers, verification-read failure, ambiguous upload failure, and zero deletes.
+
+**Lock impact:** vault.db file contents now include internal `vault_meta.mutation_version`; `mutate_remote()`/`ensure_remote()` may raise the newly exported `VaultDbConflictError`. No route, server DB schema, port, env var, or FunctionGroupContract movement. No in-flight dependent task is invalidated; the deferred vault-index migration must preserve the retry-only-if-idempotent rule when it resumes.
+
+**Verified:** `py_compile` clean on the changed Python files; targeted Ruff clean with only the pre-existing `_apply_pending_migrations` S608 excluded (logged as `intake-e3d05893`, not fixed as out of scope); `pytest tests/test_vault_db.py -q --no-cov` 22/22; downstream caller regression `pytest --noconftest tests/test_intake_ocr.py -q --no-cov` 17/17; `CI=true tools/guardrail_engine.py` all 10 checks passed. Runtime evidence against real `LocalDiskProvider` in `E:/Temp/semptify-vaultdb-task07f8a51c-20261211-final2`: fresh ensure returned `created`, a mutation persisted marker `ok` at `mutation_version=1`, and two gated concurrent mutations produced exactly one success plus one `VaultDbConflictError` with final version 1.
+
+**Pending:** this is detection, not atomic compare-and-swap. Because `StorageProvider` exposes no etag/revision or conditional write (`intake-0da83031`), an overlapping writer that commits only after another writer's post-upload verification can still overwrite it; closing that remainder requires provider-native conditional writes, not a server-side manifest. Importing `app.sdk.vault` still executes the broader SDK package import chain (`intake-7999a050`).
+## Session — 2026-12-12 — Admin console audit client identifiers disabled (crew-backend, task task-2ac46b81)
+
+**Changed:** `_log_admin_action` in `app/modules/admin_console/router.py` no longer extracts or persists `request.client.host` or the `user-agent` header into `AdminAuditLog` rows, while preserving admin user, role, action, target, details, and timestamp. `/admin-console/api/audit` entries no longer expose legacy `ip_address` values (`user_agent` was never part of that response shape). Added `tests/test_admin_console_audit_privacy.py` covering both the write path with a synthetic request and the API response shape with a synthetic legacy row.
+
+**Lock impact:** `/admin-console/api/audit` entry objects lose the `ip_address` key; no route, contract, port, env var, schema, migration, or other function signature changed. The dashboard does not consume that key and no in-repo consumer was found. `admin_audit_logs.ip_address` and `user_agent` columns remain in place for legacy data only.
+
+**Verified:** `py_compile` passed on both touched Python files; targeted Ruff passed (only pre-existing TCH remap warnings); focused pytest `3/3` passed in 233.87s (`tests/test_admin_console_audit_privacy.py` plus `tests/module_health/test_admin_console.py`); `CI=true python tools/guardrail_engine.py` passed all 10 checks in 25.47s. Live verification used the registered ad-hoc port 8025 with an isolated scratch SQLite DB: `/healthz` 200, authenticated `POST /admin-console/api/system/settings/audit_privacy_probe` 200, authenticated `GET /admin-console/api/audit` 200 with no client-identifier keys, and a read-only SQLite inspection found the new row with `ip_address=NULL` and `user_agent=NULL`. Server logs showed the audit write; the synthetic user-agent did not appear in the captured server log. IronBee backend protocol verification succeeded; its optional SQLite driver is not installed, so DB inspection used Python sqlite3 read-only instead.
+
+**Pending:** legacy `admin_audit_logs` client-identifier columns and any historical rows are untouched pending a production migration/data-retention decision (`intake-044288a6`). `_stealth_admin` still logs an IP when its separate admin-token rate limit trips; logged as `intake-86f209c3`. No current in-repo caller passes `request` into `_log_admin_action`, so the live path proves the current writer row shape while the direct regression test covers the removed extraction path. The parallel `app/core/audit.py` privacy fix exists on branch `crew-backend/task-f54be57e-stop-writing-ip` (`6f826a58`) but is not an ancestor of this worktree's base; no scope expansion was made here.
+**Changed:** `DELETE /api/vault/{document_id}` now enforces the canonical tenant-only vault deletion contract after RED authentication and before any provider delete or vault-index mutation. The stable role encoded in the authenticated user ID must be tenant/user; owner-scoped advocate, legal, and other non-tenant principals receive 403 `vault_delete_tenant_only`.
+
+**Lock impact:** additive authorization gate only — no route, schema, service signature, or successful tenant-deletion semantics changed. Open deletion follow-ons are not invalidated, but professional-role callers now fail closed before provider or index mutation.
+
+**Context:** The red-access deletion branch already made the destructive endpoint owner-scoped and provider-confirmed, but the contract's professional read-only language still had no enforcement. This task fast-forwarded onto that resolved dependency chain (`0013356d`, `5b7e6b52`, `56d42c7f`) rather than duplicating it.
+
+**Done:**
+- Added a positive tenant-role allowlist in the vault DELETE endpoint, keyed off the stable role letter in the authenticated user ID rather than a mutable session-role field.
+- Legal/advocate owner-scoped deletion attempts now return a fixed 403 response with no document metadata, no provider `delete_file` call, and no vault-index mutation; unknown/non-tenant roles fail closed by the same allowlist.
+- Updated `vault_delete_document` in `register.py` and the committed derived `app/modules/vault/module_contract.json` in the same commit so the contract states the stable-role rule and professional read-only behavior explicitly.
+- Extended `tests/test_vault_router_security.py` with owner-scoped advocate and legal deletion denial coverage, including no-delete/no-mutation/no-leak assertions, while preserving the existing tenant success and RED fail-closed coverage.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff lint clean on all touched Python files; `tests/test_red_access.py -q --no-cov` passed 4/4 in 0.37s; `tests/test_vault_router_security.py -q --no-cov` passed 12/12 in 755.11s. Runtime contract assertions confirmed both the live FunctionGroupContract and derived module contract contain the stable-role deletion rule. Live uvicorn verification used registered ad-hoc port 8025, an isolated pre-warmed SQLite database, controlled provider/validation doubles, and IronBee HTTP calls — never a real tenant cloud account: GET `/api/health` returned 200; tenant DELETE returned 204, invoked controlled `delete_file` for `doc-runtime-tenant-ok`, and removed that vault row; advocate and legal owner-scoped DELETEs returned 403 `vault_delete_tenant_only`, produced no provider `delete_file` call, and left both rows in `vault_index`. Independent Python `sqlite3` readback and `provider_calls.jsonl` matched those outcomes; evidence is in `E:/Semptify-logs/task-2ccac0f5-runtime/runtime-evidence.json`. Guardrail engine passed all 10 checks in 22.62s.
+
+**Caveat:** this was not a full-suite run and did not call a real cloud provider. Focused pytest used `--no-cov` because the repository-level coverage gate can make small passing subsets exit nonzero. The runtime provider double was necessary because real tenant credentials are outside scope. The branch intentionally carries the three resolved but unmerged dependency commits beneath this task's commit. `VaultUploadService.delete_document` remains role-agnostic because internal/GDPR erasure flows use it; the HTTP vault DELETE endpoint is the tenant-only enforcement boundary.
+
+**Pending:** no follow-on required for this task. Merge/ship sequencing remains orchestrator-controlled because the dependency chain is not yet on `origin/main`.
+
+## Session — 2026-12-11 — Vault deletion gated behind RED live storage confirmation (crew-backend, task task-65e4c25a)
+
+### Guardrail Engine Run — 2026-12-11T21:26:39+00:00
+## Session — 2026-12-12 — Vault sidebar upload error response contract hardened (crew-backend, task task-3dceaa27)
+
+### Guardrail Engine Run — 2026-12-12T04:11:44+00:00
+### Guardrail Engine Run — 2026-12-11T12:05:57+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** The vault document DELETE endpoint still accepted `yellow_access` even though the traffic-light model classifies destructive file deletion as RED. The dependency chain for ownership containment and service-backed deletion is resolved but not yet merged to `origin/main`, so this task was layered on `crew-backend/task-a718aa3d-data-deletion` as required by the queue dependency. While implementing the endpoint gate, the shared `red_access` dependency itself was found to fail open when provider-validation setup raised unexpectedly: it logged the error and returned the user. That made the new gate insufficient without a root-cause fix.
+
+**Done:**
+- `DELETE /api/vault/{document_id}` now depends on `red_access` instead of `yellow_access`. A session that is valid for ordinary yellow-level use but whose token is not live-confirmed with the storage provider cannot delete.
+- `red_access` now fails closed when live confirmation cannot be completed: provider rejection still returns 401 `token_expired`, while unexpected validation-setup/provider-construction errors return 503 `storage_validation_unavailable` instead of allowing the sensitive action.
+- Preserved local development god-mode by exempting `dev-godmode-token` only when `SECURITY_MODE=open`; enforced mode still requires live provider validation for that token.
+- Updated the traffic-light comment, the `vault_delete_document` FunctionGroupContract, the vault service deletion contract text, and the committed derived vault `module_contract.json` so they all state RED validation, confirmed storage deletion, owner scoping, and certificate retention consistently.
+- Added focused dependency-unit coverage for RED success, RED provider rejection, fail-closed validation setup errors, and the open-only dev bypass. Extended the vault router security regression file so a yellow-valid/red-invalid session cannot delete or mutate the index, validation setup failure returns 503 without a provider delete or index mutation, and a subsequent live-confirmed session can delete.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff lint clean on all touched Python files; `tests/test_red_access.py --no-cov` passed 4/4 in 0.59s; `tests/test_vault_router_security.py --no-cov` passed 11/11 in 659.39s. A contract-loader assertion confirmed both runtime FunctionGroupContract descriptions contain the RED-access deletion requirement, and the edited derived module contract parsed and validated against `ModuleContract`. Runtime verification used the registered ad-hoc port 8025, an isolated pre-warmed SQLite database, and controlled provider/validation doubles — never a real tenant cloud account: GET `/api/health` returned 200; DELETE with a live-confirmed synthetic token returned 204, invoked controlled `delete_file` for `doc-runtime-red-ok`, and removed only that vault row; DELETE with a provider-rejected synthetic token returned 401 `token_expired`/`level=red`, did not invoke `delete_file`, and left `doc-runtime-red-denied` in `vault_index`. Independent Python `sqlite3` readback and `provider_calls.jsonl` matched those outcomes; evidence is in `E:/Semptify-logs/task-65e4c25a-runtime/runtime-evidence.json`. Guardrail engine passed all 10 checks in 19.35s.
+
+**Caveat:** this was not a full-suite run and did not call a real cloud provider. Focused pytest used `--no-cov` because the repository-level 30% coverage gate makes small targeted subsets exit nonzero even when every selected test passes. The runtime provider double was necessary because live provider behavior and real tenant credentials are outside scope. The branch intentionally carries the two resolved but unmerged dependency commits (`task-98a5567c`, `task-a718aa3d`) beneath this task's commit. Adjacent out-of-scope findings were intake-logged as `intake-2507f566` (derived module contracts do not refresh existing process descriptions) and `intake-2566422f` (legal/advocate deletion language lacks a corresponding role check).
+
+
+## Session — 2026-12-11 — Tenant/GDPR document deletion made real (crew-backend, task task-a718aa3d)
+
+### Guardrail Engine Run — 2026-12-11T18:26:36+00:00
+**Context:** The dispatched base did not contain either unmerged sibling privacy fix. The overlapping swe-2 sidebar-upload sanitization commit `6b3462f0` was a direct one-commit child of this task's base, so this branch fast-forwarded onto it instead of duplicating a divergent privacy patch. This task's own response-compatibility pass then locked the public error shape and closed exception chaining at the endpoint boundary.
+
+**Done:**
+- Suppressed implicit exception chaining (`raise ... from None`) when `sidebar_upload` converts an unexpected endpoint failure into its sanitized HTTP 500 detail, so downstream traceback rendering cannot resurrect the original provider/path/token text.
+- Added `tests/test_vault_sidebar_upload_response_contract.py` with exact-shape response-contract coverage for storage failure, authentication reconnect, endpoint-level failure, and validation failure.
+- Response compatibility judgment is explicit: the normal `success`/`message`/`files`/`errors` envelope is preserved; auth failures still return HTTP 401 with `error`/`message`/`redirect_url`/`needs_reconnect`; validation failures keep `error`/`security_risk`/`recommended_action`. Per-file exception entries keep the legitimate `error_type`/`error_message` fields but with stable safe values, and use `file_index` plus `error_id` instead of the banned tenant filename and traceback fields.
+
+**Lock impact:** `/api/vault/sidebar/upload` failure entries no longer expose raw `filename`, exception-class names, provider exception text, or `traceback`; clients that need to correlate a failed upload must use `file_index` (and logs use `error_id`). No queued dependent task is invalidated: `task-5e19e2e8` is already sequenced after this task and remains valid. The current sidebar frontend reads only `success`, `files`, and `message`, not the removed raw fields.
+
+**Verified:** `py_compile` clean for `app/modules/vault/router.py`, `tests/test_vault_sidebar_upload_errors.py`, and `tests/test_vault_sidebar_upload_response_contract.py`; focused sidebar pytest `9 passed` with `--no-cov`; vault-focused selection including `tests/module_health/test_vault.py` `10 passed` in 57.94s; targeted Ruff clean on both sidebar test files; `git diff --check` clean. A live uvicorn fault-injection multipart POST on registered port 8025 returned the exact sanitized response shape, and synthetic tenant-filename, provider-path, OAuth-token, and host markers were absent from both the response body and the post-request server-log slice. Guardrail result is recorded in the generated block below.
+
+**Not fixed / intake:** `task-5e19e2e8` remains queued for the separate valid-JSON-non-object metadata 400 contract. New `intake-99d0a078` records that sidebar components append multipart files as `file_<index>` while the endpoint requires the repeated `files` field; that reachability mismatch was not expanded into this privacy task. A broader optional run including `tests/test_vault_upload_overlay.py` was terminated after more than five minutes because those pre-existing tests make unmocked live TSA network calls (the known crew-memory trap); those tests are not counted here.
+
+## Session — 2026-12-11 — Vault sidebar upload failure sanitization (swe-2, task task-5c74d4b8)
+
+### Guardrail Engine Run — 2026-12-11T22:00:46+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** GDPR/tenant deletion requests were privacy-compliance theater: `data_deletion.py` awaited nothing, called a nonexistent `VaultUploadService.delete_document()`, and converted broad exceptions into apparent completion. The dependency vault-router task had already established the required owner-safe deletion shape; this task moved that shape into the canonical vault service so both HTTP deletion and erasure requests use it. The larger vault-index migration remained explicitly out of scope.
+
+**Done:**
+- `DataDeletionManager.execute_deletion()` and the module-level executor are now async end-to-end. Document listing is awaited, listing errors fail the request instead of masquerading as an empty vault, storage tokens resolve through the existing `ensure_valid_token()` path, and per-document outcomes retain exact machine-readable failure codes/messages.
+- Added `VaultUploadService.delete_document(vault_id, user_id, access_token=None, db=None)` plus `VaultDocumentDeletionResult`. It performs owner-scoped lookup before any provider access, treats false provider deletion as unconfirmed, preserves the index on provider/token failures, deletes local-provider files only inside the configured local vault root, and removes DB index rows only after confirmed storage deletion.
+- Vault index deletion is now real metadata deletion rather than cache-only removal: it clears `vault_index`, `vault_user_index`, `document_shares`, and either deletes or repoints `vault_hash_index` to a surviving same-hash document. The vault HTTP DELETE endpoint now delegates to the same service path while preserving owner/foreign indistinguishability and certificate retention.
+- Fixed the legacy JSON backup failure exposed by the first regression run: backup writes merge rather than replacing unseen entries, and deletion removes only the target entry instead of rewriting the entire backup from a possibly empty memory cache.
+- `process_data_request()` is async for GDPR deletion and dispatches the still-synchronous access/portability/rectification processors through `asyncio.to_thread()`.
+- Added focused deletion regression coverage for success, foreign IDs, missing tokens, unconfirmed/failed provider deletion, partial all-document erasure, shared-hash repointing, local-provider deletion, listing failure, GDPR chaining, and legacy-backup preservation.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff lint and format checks clean. Focused pytest passed `tests/test_data_deletion.py` 11/11 in 670.49s, vault-router deletion subset 4/4 in 212.03s (5 unrelated router tests deselected), and `tests/test_coverage_core_services.py::test_data_deletion_manager_lifecycle` 1/1 in 82.77s. Runtime verification used an isolated SQLite database and controlled fake provider, never a real tenant cloud account: two owner documents were attempted, the confirmed file/index/share/hash rows were removed, the unconfirmed file preserved exactly the `doc-runtime-fail` row in `vault_index`, `vault_user_index`, and `vault_hash_index`, provider calls matched both intended paths, and an independent sqlite3 readback confirmed the same final rows. Guardrail engine passed all 10 checks in 30.66s.
+
+**Caveat:** no real tenant cloud account or production data was used; provider behavior was verified with controlled fakes and an isolated SQLite runtime. IronBee's SQLite backend inspection could not be used because its optional `better-sqlite3` peer dependency is not installed, so the independent DB readback used Python `sqlite3` instead. This is not a full-suite pass. Adjacent out-of-scope findings were intake-logged as `intake-6fccc69c` (complete-account server-side user deletion is still fake), `intake-77c72235` (GDPR export helpers remain independently broken), and `intake-f7c2b5bc` (certificate retention needs an erasure/legal-hold design decision). During the first failing regression run, the pre-fix legacy-backup bug overwrote the ignored local `data/vault_index/vault_index.json` with an empty document map. The file is gitignored, so git could not restore it. I restored it from the 2026-09-05 backup copy containing the same `doc_F4EeAuPZhXlQZ2fL` record still present in the local DB; the restored file is semantically consistent with that DB row but is 1149 bytes versus the approximately 1161-byte pre-test file, so byte-perfect restoration is not claimed.
+
+
+## Session — 2026-12-11 — Vault router ownership containment and failure-safe deletion (crew-backend, task task-98a5567c)
+
+### Guardrail Engine Run — 2026-12-11T16:00:01+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Context:** High-priority vault-index audit follow-up. The current server-side vault router allowed any authenticated user who knew a `vault_id` to download, preview, read certificate metadata for, or delete another tenant's document row, and `delete_document` removed the index row without checking whether cloud deletion succeeded. Scope was immediate containment in the existing router only: no zero-possession migration, no data migration, no onboarding change, and no provider-interface redesign.
+
+**Done:**
+- Added an owner-scoped vault-index lookup in `app/modules/vault/router.py`. Download, PDF page preview, certificate metadata, and deletion now resolve a `vault_id` only when `VaultIndexDB.user_id` matches the authenticated user; foreign and missing IDs both return 404 before any provider access or cloud mutation.
+- PDF preview now authorizes before reading its byte cache, and cache keys are scoped by user plus document ID as defense in depth.
+- Document deletion now treats provider `delete_file()` as unconfirmed unless it returns truthy. A false return produces 502 and preserves the vault index row; provider exceptions are translated through the existing storage-error helper without touching the row; only confirmed deletion removes the row and returns 204.
+- Added `tests/test_vault_router_security.py` covering owner happy paths, foreign download/preview/certificate/delete denial, cache-order regression, false deletion preservation, exception preservation, and successful deletion.
+
+**Verified:** `py_compile` clean on `app/modules/vault/router.py` and `tests/test_vault_router_security.py`; targeted Ruff clean on both files; focused pytest `tests/test_vault_router_security.py -q --no-cov` passed 9/9 in 440.17s. Runtime verification used the registered ad-hoc port 8025 with an isolated pre-warmed SQLite database and a file-controlled fake storage provider (no real cloud provider or tenant data): the real uvicorn app returned owner download/certificate 200, foreign download/preview/certificate/delete 404, owner delete false 502 with the row preserved, owner delete true 204 with the row removed, zero provider calls for the victim path, exactly two owner delete attempts, and the victim row still present at the end — 12/12 runtime checks passed. After final error-copy formatting, the deletion-failure regression test was rerun and passed 1/1 in 60.67s. Guardrail engine passed all 10 checks in 26.74s.
+
+**Caveat:** this was not a full-suite run and did not call a real cloud provider. The runtime provider double was required because live provider behavior is outside this task and real tenant/provider access must not be used for verification. Adjacent out-of-scope findings were logged as `intake-e5c733ec` (delete endpoint still uses yellow rather than red access) and `intake-09359402` (successful DB-row deletion does not invalidate the legacy in-memory vault metadata cache).
+
+**Context:** Vault sidebar upload failure responses and regular application logs exposed original filenames, raw exception text/path details, and tracebacks. The task scope was `sidebar_upload` in `app/modules/vault/router.py`; adjacent canonical-service/shared-helper leaks were intake-logged rather than silently expanding scope.
+
+**Done:**
+- Replaced per-file and endpoint-level failure payloads with sanitized `error_id`, broad `error_type`, optional `file_index`, and one calm generic message. Raw exception text, tracebacks, and failed-file original filenames are no longer emitted in those failure responses or regular logs.
+- Failure logs now carry only correlation/category/status plus exception and cause class names. Auth-class failures still produce the existing 401 `authentication_required` / `needs_reconnect` reconnect response.
+- Validation failures now use `file_index` instead of the original filename in the response and audit details.
+- Certificate/overlay warning logs in the sidebar upload path now record only the exception class.
+- Added `tests/test_vault_sidebar_upload_errors.py` covering storage-failure sanitization, reconnect preservation, endpoint-level failure sanitization, certificate/overlay warnings, and validation filename redaction.
+
+**Verified:** `py_compile` clean for `app/main.py`, `app/modules/vault/router.py`, and `tests/test_vault_sidebar_upload_errors.py`; focused pytest `5 passed` with `--no-cov`; broader vault selection `10 passed` (`tests/test_vault_sidebar_upload_errors.py`, `tests/module_health/test_vault.py`, `tests/test_vault_upload_overlay.py`) with one pre-existing aiosqlite event-loop warning; Ruff clean on the new test file; `git diff --check` clean; guardrail engine passed all 10 checks. A coverage-enabled focused run reached `4 passed` before the final validation case was added but exited nonzero only because single-file coverage measured 24.30% against the repo-wide 30% threshold; project module verification uses `--no-cov` for focused runs.
+
+**Not fixed / intake:** `VaultUploadService` certification failure logging still writes raw exception text and a full traceback (`intake-054ecc88`); shared `raise_for_storage_error` still embeds raw storage exception text in direct HTTP error details (`intake-c1186646`). Broader audit-log filename/IP/user-agent retention remains under existing audit-privacy intake work.
+## Session — 2026-12-12 — Debug maintenance endpoints fail closed without explicit dev opt-in (crew-backend, task task-689b5623)
+
+**Context:** The intake claimed the `render_mvp` deploy target did not mount debug, but live manifest/resolver inspection showed `app.modules.debug.router` is registered as CORE and CORE is part of the production live-tier set. Exposure therefore depended on the process environment, not on module mounting. `Settings.security_mode` still defaults to `open` for ordinary local development, so an absent `SECURITY_MODE` used to satisfy the gate for destructive maintenance endpoints.
+
+**Done:**
+- Added `app.core.config.is_security_mode_explicitly_open()`, which is true only when the `SECURITY_MODE` environment variable itself is set to `open`.
+- `/debug/force-migrate`, `/debug/add-legal-columns`, and `/debug/stamp-alembic-head` now use that explicit opt-in gate; unset and non-open modes return the existing 404 JSON response before any migration or schema work can start.
+- `/debug/seed-test-user` was intentionally left on the existing security-mode path because cookie issuance was explicitly outside this task.
+- Updated the debug module's registered contract description and derived `module_contract.json` so the contract text matches the enforced behavior.
+- Added `tests/test_debug_maintenance_security.py` covering absent/enforced closure and explicit-open reachability without executing real migrations or schema alterations.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean; focused pytest `9/9` passed in 3.45s with `--noconftest --no-cov` because the tests are self-contained protocol tests. Guardrail engine passed all 10 checks in 47.41s. Live uvicorn verification on registered ad-hoc port 8025 used IronBee HTTP POSTs with `SECURITY_MODE` unset and returned 404 `{"error":"not found"}` for all three destructive endpoints. A separate enforced-mode live server also returned 404 for all three; an explicit-open live server with Alembic operations faked in-process returned 200 `step=done` for the two Alembic endpoints, proving the opt-in path remains reachable without mutating a real database.
+
+**Caveat:** this does not harden or change `/debug/seed-test-user`; it still seeds the dev god-mode user/token and sets an auth cookie under its pre-existing gate. Debug module mounting/tier registration was not changed. This entry does not claim a full-suite pass.
+
+**Lock impact:** destructive debug maintenance now requires the presence of `SECURITY_MODE=open` in the process environment rather than inheriting the application's permissive default. Any local runbook that previously omitted the variable and expected these endpoints must set it explicitly; enforced/production behavior remains closed. No other in-flight queue task owns these endpoints, so no dependent task notes were needed.
+## Session — 2026-12-12 — Shared storage error responses sanitized (crew-backend, task task-86b4c5d1)
+
+**Context:** `raise_for_storage_error()` embedded raw storage-provider exception text in client-visible `HTTPException.detail`. Provider exceptions can carry OAuth token fragments, provider hosts, internal paths, or user filenames. The vault module's FunctionGroupContracts do not expose raw provider text as part of any endpoint contract, and the direct callers audited were only `app/modules/vault/router.py` lines 266, 427, and 1256.
+
+**Done:**
+- `app/core/request_utils.py` still maps authentication-like failures to 401, explicit forbidden failures to 403, and other storage failures to 500, but the client detail is now fixed plain-language text rather than `str(exc)`.
+- The default 500 detail is now user-safe (`Something went wrong with your storage. Please try again.`); caller-supplied `default_detail` remains the extension point for static endpoint-specific text such as `Upload failed`.
+- Exception chaining is suppressed with `from None` so callers that incorrectly serialize tracebacks cannot re-expose the original provider exception through the chained traceback.
+- New `tests/test_request_utils.py` proves 401/403/500 details omit synthetic OAuth/path/host/file-id material, formatted tracebacks omit the chained provider exception, a real multipart `/api/vault/upload` HTTP response omits it, and the sidebar-upload catch/serialization path also omits it after the helper translation.
+- The new test file locally overrides the global database fixture because every endpoint dependency is faked and no test touches app tables; this keeps the normal conftest run at unit-test cost instead of full schema creation per test.
+
+**Verified:** `py_compile` clean on `app/main.py`, `app/core/request_utils.py`, and `tests/test_request_utils.py`; targeted Ruff clean; normal focused pytest `7 passed in 1.01s`; guardrail engine all 10 checks passed in 30.59s. Runtime HTTP verification through uvicorn + IronBee `request_http` posted a multipart upload to `/api/vault/upload` with a forced provider failure and returned 500 `{"detail":"Upload failed"}` with no synthetic token/path/host/file-id material; the emitted server traceback also omitted the original provider exception chain.
+
+**Caveat:** the sidebar-upload endpoint still serializes traceback text and internal server paths generally, independent of this helper fix; logged as `intake-4f30e0b0`. The helper's pre-existing `access`-substring versus explicit-403 classification precedence was left unchanged as an API-behavior decision and logged as `intake-c41f2a24`. This entry does not claim a full-suite pass.
+## Session — 2026-12-12 — Complete-account deletion cascade audit + repair spec (crew-backend, task task-8be1e3eb)
+
+**Context:** intake-6fccc69c — `_delete_user_data` pretends to delete the server-side user record. This run was the mandated no-production-write audit: map the data model, write the exact cascade/anonymization spec for Brad's privacy sign-off.
+
+**Done:**
+- Wrote `docs/audits/2026-12-12-complete-account-deletion-cascade-spec.md` — full data-model audit, exact 5-phase cascade spec, per-table delete/anonymize verdict matrix, test fixtures, rollback risks, and 8 numbered privacy decisions (D1-D8) requiring Brad's sign-off before implementation.
+- Verified prod schema read-only via Neon `information_schema` (no tenant rows read): **33 FK constraints to `users.id`, ALL `NO ACTION`** — deleting a user row in prod is impossible until dependents are removed. No DB-level cascade exists anywhere despite older alembic migrations declaring `ondelete='CASCADE'` (vault/mndes/incident tables — prod reality diverges from migration text because the tables were actually built by `create_all`).
+- Runtime drill proved the test-fidelity trap: SQLite default (the test harness) does NOT enforce foreign keys — orphan inserts succeed — while `PRAGMA foreign_keys=ON` reproduces prod's blocking behavior. Any cascade test without the pragma is vacuous.
+- Confirmed complete-account deletion is **unreachable dead code**: the only caller of the deletion helpers is `gdpr_compliance._process_deletion_request` and no router wires the GDPR manager at all.
+
+**Lock impact:** implementers must build on top of unmerged branch `crew-backend/task-a718aa3d-data-deletion` (async `execute_deletion`, real `VaultUploadService.delete_document`); merging in the other order breaks the sync caller in `gdpr_compliance`. `document_registry`/`certification_events` exist in prod but have no ORM models in the main import tree — cascade code for them needs reflected tables or new models. The spec's tombstone design (`__deleted_user__` sentinel) is a privacy decision (D4/D5), not yet approved — do not implement the cascade until Brad signs off D1-D8.
+
+**Caveat:** audit/spec only — zero code changed, zero prod writes. Out-of-scope findings intake-logged: intake-b0d73912 (`playing_with_neon` tutorial table live in prod), intake-94241175 (DocumentRegistry JSON-file SSOT duplication — high), intake-adf76f2d (`document_pipeline_index.user_id` varchar(24) width breakage).
+
+## Session — 2026-12-12 — storage session writes atomic across supported databases (crew-backend, task task-b0aead23)
+
+**Context:** Follow-up to merged PR #377. The database-backed session write path still used select-then-insert/update, leaving a race where concurrent first writes for the same user could unique-violate and concurrent refreshes could depend on a stale ORM row. The production target is multi-instance PostgreSQL, with SQLite kept dialect-correct for local/dev use. Read-only Neon inspection confirmed PostgreSQL 16 has `sessions_pkey` as `PRIMARY KEY (user_id)`, so `ON CONFLICT (user_id)` has a live arbiter constraint. No production user rows were read or written.
+
+**Changed:** `save_session_to_db()` now encrypts each token once with the current key version and executes one dialect-specific `INSERT ... ON CONFLICT (user_id) DO UPDATE` statement for PostgreSQL or SQLite. The update set refreshes provider, both encrypted tokens, key version, authentication time, expiry, and last activity as one atomic row write; `role_authorized_at` is deliberately omitted so token refreshes do not erase prior role authorization. Unsupported database dialects fail closed instead of silently using a non-atomic fallback. `get_session_from_db()` now uses `populate_existing=True` so a Core upsert cannot be masked by a stale object already in the same `AsyncSession` identity map.
+
+**Lock impact:** no route, schema, env-var, cookie, provider, or function-signature change. Existing callers keep the same `save_session_to_db(...)` contract, but any in-flight patch to its internals must rebase onto the single-upsert structure. A live queue scan found no other open/in-progress task for `app/modules/storage/router.py`, so no dependent task notes were needed.
+
+**Done:**
+- Added PostgreSQL/SQLite upsert construction coverage asserting `ON CONFLICT ... DO UPDATE` and no `role_authorized_at` overwrite.
+- Added runtime SQL capture proving the save path emits the atomic upsert.
+- Added concurrency regressions for simultaneous first writes and simultaneous token updates: zero errors, one row, and a coherent access/refresh pair from one write.
+- Added same-session identity-map visibility and exact `role_authorized_at` preservation regressions.
+- Logged adjacent low-severity `intake-7e2d4d89`: SQLite can still return loud `database is locked` errors under extreme write bursts because SQLite remains single-writer; busy-timeout/retry policy is a separate transaction-semantics design task.
+
+**Verified:** `py_compile` clean on `app/modules/storage/router.py` and `tests/test_storage_session_persistence.py`; targeted Ruff clean; `git diff --check` clean. `pytest tests/test_storage_session_persistence.py -q --no-cov` passed 13/13 in 1023.79s. PR #377 focused regression selection plus module health passed 4/4 in 290.04s (`test_no_session_rejected_before_capability_matters`, `test_session_restore_never_sets_cookie_even_with_live_session`, `test_storage_session_unauthenticated`, `test_storage`). `CI=true python tools/guardrail_engine.py` passed all 10 checks in 51.62s. Direct scratch-SQLite runtime verification with eight concurrent first writes produced zero errors, exactly one row, and a coherent decrypted token pair. Dialect probes resolved `postgresql+asyncpg` to `postgresql` and `sqlite+aiosqlite` to `sqlite`. This entry does not claim a full-suite pass.
+
+**Pending:** local branch only — no push, PR, production deploy, or production write. The 50-write SQLite stress probe still produced explicit `database is locked` failures under the default five-second timeout despite zero unique violations; see `intake-7e2d4d89` before changing engine busy-timeout or retry policy. PostgreSQL `ON CONFLICT DO UPDATE` is the production correctness path and is atomic under concurrent upserts when the arbiter constraint exists.
+## Session — 2026-12-11 — Audit log persistence stopped collecting IP, user agent, filenames, and document content (crew-backend, task task-bb20c55d)
+
+**Context:** `logs/audit.log` persisted `ip_address`, `user_agent`, and `details={"filename": ...}` for document upload/download/view/delete events even though IP/activity logging and tenant content are never-collected categories under the privacy AUP and ADR-0007. The vault router already had a sibling crew task's uncommitted IDOR work in the primary checkout, so this fix was isolated in worktree branch `crew-backend/task-bb20c55d-audit-log-privacy-v2` and no vault-router edit was made.
+
+**Done:**
+- `AuditEvent` now removes IP address and user-agent values at construction, before memory, export, or file persistence, and serialized audit payloads omit those fields entirely.
+- Upload/download/view/delete audit details no longer include original filenames. Upload events retain non-sensitive operational metadata (`file_size`, `file_type`); access/delete events retain event type, actor pseudonym, resource id, timestamp, severity, action, and outcome.
+- Audit detail scrubbing is recursive for direct security/system events: filename/path, IP/user-agent/device identity, and document-content-like keys are removed. Exact sensitive terms embedded in freeform detail/error strings are withheld, IP literals are redacted, and long freeform strings are capped.
+- Existing positional/keyword call signatures remain compatible for current callers, including the vault router and GDPR deletion manager; caller-supplied never-collected values are accepted only so they can be discarded centrally.
+- Added `tests/test_audit_logger_privacy.py` covering actual emitted-file scans, in-memory/export shape, nested sensitive details, positional document upload/download/view/delete events, validation/security operational signal, and IP-literal redaction.
+
+**Verified:** `py_compile` clean on `app/core/audit_logger.py` and `tests/test_audit_logger_privacy.py`; targeted Ruff clean; `pytest tests/test_audit_logger_privacy.py -q --noconftest -o addopts=''` 4/4 passed; `pytest tests/test_coverage_core_services.py::test_audit_logger_event_helpers -q --noconftest -o addopts=''` 1/1 passed. Final synthetic runtime probe wrote 5 events (upload/download/view/delete/security violation) to an isolated real audit file; scan found zero occurrences of the synthetic IP, user agent, original filename, document content, or the serialized `ip_address`/`user_agent`/`filename` keys, while preserving `file_size`, `file_type`, `security_risk`, actions, resource id, user id, and timestamps. `CI=true ./venv311/Scripts/python.exe tools/guardrail_engine.py` passed all 10 checks in 37.31s.
+
+**Existing-log scrub/retention recommendation (no destructive cleanup run):** Treat pre-fix `logs/audit.log` files and archived copies as contaminated with never-collected data. Preferred remediation is rotate-and-delete after Brad/legal confirmation because there is no retention basis for IP addresses, user agents, or original filenames. If operational continuity is required, copy the file to restricted quarantine, parse each JSON line, drop sensitive keys/values into a sanitized copy, and then delete the original; sanitized operational audit logs should use the standing 90-day rolling maximum. Review Render/hosting log drains too because provider archives are outside this repo. No scrub, rotation, deletion, or production cleanup was run in this task.
+
+**Caveat:** This does not sanitize the separate DB-backed audit system, the parallel JSONL audit system in `app/core/audit.py`, `advanced_security.py`, GDPR consent metadata, or the regular application logger. Adjacent findings were intake-logged instead of expanding scope: `intake-60d658eb` (generalized log-redaction branch is unmerged despite the prior BUILD_STATE claim), `intake-a41865ad` (vault sidebar upload error path logs filename/traceback outside `audit.log`), `intake-11ce446f` (`app/core/audit.py` still serializes IP/user agent and accepts filename details), and `intake-325efaa3` (multiple `AuditLogger` instances share the `semptify.audit` logger and can duplicate/write through the default handler). This entry does not claim a full-suite pass.
+
+## Session — 2026-12-11 — Notarization records privacy-minimized (crew-backend, task task-f2be19ff)
+
+**Changed:** DocumentNotarizationService now retains only IDs, pseudonymous user IDs, content hash/size/MIME type, normalized storage-provider category, timestamps, status, and certificate hashes. Usernames, original filenames, storage paths, descriptions/tags/upload contexts, IP addresses, and user agents are accepted only as legacy compatibility inputs, discarded before record construction, and nulled again on serialization. The service log line now emits only notarization ID and byte count; registry handoff uses hash-based filenames with allowlisted extensions; verification returns `original_filename="not-retained"` and provider-only `storage_location`; chain-of-custody events are sanitized. Router uploads no longer forward or mutate sensitive notarization metadata. FunctionGroupContract and module_contract descriptions/output metadata were updated in the same commit.
+
+**Lock impact:** Verification response shape is unchanged, but `original_filename` is always the sentinel `not-retained` and `storage_location` no longer includes a storage path. Chain-of-custody upload actions are generic and registry events omit details/IP/device data. A live queue scan found no other open/in-progress task depending on this file; any client relying on exact filenames or paths in those fields must treat them as deliberately removed.
+
+**Verified:** `py_compile` passed for all touched Python files; targeted Ruff passed; pytest `tests/test_notarization_privacy.py` 4/4 and `tests/test_coverage_core_services.py::test_document_notarization_round_trip_and_tamper_paths` 1/1; `CI=true tools/guardrail_engine.py` passed all checks. Runtime uvicorn evidence on port 8029: POST `/api/intake/upload` with `SECRET-TENANT-FILENAME.pdf` returned 200, GET `/api/intake/notarization/<id>` returned `original_filename="not-retained"` and `storage_location="local"`, chain-of-custody returned actor `GUtenant001`/action `Uploaded document`/location `local`, and IronBee log scans of server stdout found zero `SECRET*` or `192.0.2.45` markers while showing only the ID+size notarization log line.
+
+**Pending:** The base DocumentRegistry remains a separate persistent privacy surface tracked by sibling registry containment work; this task only prevents the notarization caller from feeding it tenant filenames. Intake router emoji/checkmark logging still raises pre-existing cp1252 UnicodeEncodeError noise on Windows, logged as intake-9eb2d171 rather than expanded into this scope.
+## Session — 2026-12-11 — parallel JSONL audit entries withhold client identifiers and sensitive document details (crew-backend, task task-f54be57e)
+
+**Context:** `app/core/audit.py` is the parallel JSONL audit system (`logs/audit/audit_*.jsonl`), separate from file-backed `app/core/audit_logger.py` and the admin DB writer. It still serialized `ip_address` and `user_agent` into every audit entry, mirrored those values toward nullable `AdminAuditLog` columns when DB logging was enabled, and its convenience helpers accepted filename-bearing details. The remediation scope was this writer only; schema changes and historical-log cleanup were intentionally excluded.
+
+**Done:**
+- `AuditEntry` now accepts legacy `ip_address`/`user_agent` arguments only as sensitive redaction terms, forcibly keeps the instance fields `None`, and omits both serialized keys from file/webhook payloads.
+- Audit details are recursively stripped of IP, user-agent/device-fingerprint, filename/path, and document-content-like keys before memory, file, database, or webhook persistence. Exact sensitive terms are case-insensitively replaced with `[withheld]`; unmatched IPv4/IPv6 literals (including `:port` and trailing-sentence-period forms) become `[withheld-ip]`; freeform strings remain capped at 500 chars.
+- The opt-in `AdminAuditLog` database mirror no longer populates its nullable `ip_address` or `user_agent` columns. The table/model schema is unchanged and no migration was attempted.
+- `audit_login`, `audit_document_access`, and `audit_security_event` keep backward-compatible signatures but discard client identifiers/filenames before forwarding. `audit_document_access` now records only the action, never the filename.
+- Operational metadata such as `file_size`, `file_type`, `security_risk`, resource IDs, action names, success state, timestamps, and user IDs remains intact.
+- Added `tests/test_audit_privacy.py` with direct-entry, real JSONL file-scan, convenience-helper compatibility, database-mirror, IP literal, and case-insensitive redaction coverage.
+
+**Lock impact:** newly written `logs/audit/audit_*.jsonl` entries no longer contain top-level `ip_address` or `user_agent` keys; consumers must treat those keys as absent rather than `None` in new files. Historical files are untouched and may still contain old keys. The `AdminAuditLog` columns remain present for compatibility but this writer leaves them null. No route, function signature, contract registry, or navigation surface changed.
+
+**Verified:** `py_compile` clean on `app/core/audit.py` and `tests/test_audit_privacy.py`; focused pytest `6/6` passed both as `pytest tests/test_audit_privacy.py -q --noconftest -o addopts=''` and with the normal app conftest (`-o addopts=''`). The tests write real isolated JSONL audit files and scan the emitted bytes for zero synthetic IP/user-agent/filename/content strings and zero sensitive serialized keys while confirming operational fields survive. Targeted Ruff clean with the pre-existing `UP042` enum warning ignored; the unignored targeted Ruff result is still blocked by that pre-existing `AuditAction(str, Enum)` warning, which was not behaviorally changed in this privacy task. `CI=true venv311/python tools/guardrail_engine.py` passed all 10 checks. CRLF-only guardrail noise in `docs/registry/module_contracts_index.json` was restored byte-exactly from HEAD and is not part of the change.
+
+**Caveat:** this does not clean or rotate existing contaminated `logs/audit/*.jsonl` files or historical DB rows; retention/deletion remains a separate operational decision. The independent admin-console DB audit writer still extracts `request.client.host` and the user-agent header and was intake-logged as `intake-842ffa17` rather than fixed outside scope. The sibling `app/core/audit_logger.py` privacy fix remains in its own task branch and is not merged here.
+**Context:** Production browser uploads used legacy `POST /api/intake/upload/auto` and `POST /api/intake/process/vault/{id}`, which instantiated `DocumentIntakeEngine` and wrote full file bytes to `data/intake/<user>/<doc>_<name>` plus `documents.json` on server disk. Follow-up from lane-one custody work (73f7); purge of existing server data remains Brad-gated and was NOT part of this run.
+
+**Done:**
+- `app.modules.intake.router` removed from the render_mvp allow-list (`product_manifest.get_mvp_allowed_modules`); the module is relabeled legacy non-MVP in its contracts, derived `module_contract.json`, and router docstring.
+- New production surface in the CORE document_center module: `POST /api/dc/intake/upload/auto` and `POST /api/dc/intake/process/vault/{vault_id}` (`app/modules/document_center/intake_router.py` + `vault_intake.py`). Original bytes go straight to `VaultUploadService`; Pass 1 analysis runs on the same bytes in memory; only vault overlays/index state persist. Response keeps the legacy-compatible `id`/`vault_id`/`doc_type`/`issues_found`/`extracted_data`/`segments` shape.
+- `DocumentIntakeEngine` fail-closes with `RuntimeError` when `DEPLOY_TARGET=render_mvp`, before creating `data/intake`. Pass-1 classifier/extractor logic lifted to pure functions (`analyze_text`, `analyze_document_bytes`, `detect_language`, `DocumentBytesAnalysis`); the legacy engine now delegates to them, so non-MVP behavior is unchanged.
+- All production browser callers repointed (`document_center.js`, `vault-portal.js`, `app.js`, `tenant_capture.html`, `intake_upload_guide.html`, `record.html`); sdk/documents.py auto-process path repointed; grammar-to-UI guide now reads the `document_center:dc_vault_intake` contract; timeout middleware covers the new paths.
+- Upload accepts but deliberately does NOT forward `document_type`/`description`/`tags` to the vault service write, matching legacy behavior and avoiding new tenant-authored metadata in Postgres (the vault-index retarget is separate Brad-gated work). `overlay_record_ids` is retained for shape but empty; no production browser caller consumes it.
+
+**Verified:** `py_compile` clean on all 13 touched Python files. pytest: `app/modules/document_center/tests/test_vault_intake.py` 14/14, `test_first_read.py` + `test_dc_smoke.py` 43/43, `tests/test_module_contracts.py` 26/26 (`--noconftest`, pure registry tests). Direct non-MVP engine parity probe: engine constructs without DEPLOY_TARGET, extraction output identical between the engine delegation and the pure function, MVP construction raises. Live render_mvp boot on registered port 8025 (scratch cwd, explicit sqlite DATABASE_URL): 16/16 checks — legacy `/api/intake/upload/auto` 404s, seeded godmode upload returns `status=complete doc_type=lease` with amounts/parties, `/api/dc/intake/process/vault/{vault_id}` re-reads real vault bytes, zero `document_pipeline_index` rows, no `data/intake` or `documents.json` anywhere in server-written trees, vault extraction overlay verified in the tenant vault (`document_extraction`, `extraction_method=vault_intake_pass1`, descriptive allowlist keys only).
+
+**Caveats:** `tests/test_document_intake.py` under `--noconftest` crashes pytest's capture machinery at teardown (`I/O operation on closed file` — a pre-existing app.main-import/stdout interaction, not a test failure); extraction parity was therefore proven with the direct probe instead. Parity audit evidence: flow orchestration was already dead code (`FLOW_AVAILABLE=False` — `DocumentFlowOrchestrator` does not exist in `app.modules.intake.service`) and deep-OCR queueing was already `not is_mvp_deploy()`-gated off in production, so neither is a regression; legacy notarization was in-memory-only and is superseded by the persistent vault certificate. `data/registry/registry.json` and `data/vault_index/vault_index.json` server-side writes are pre-existing VaultUploadService/registry behavior tracked in the vault-index privacy audit, not this path. Intake logged: `intake-dbf7de6a` (documents pipeline full_text persistence, high), `intake-25ecaa51` (dev-godmode id: download warning, low), `intake-751ad2ad` (seed-test-user 500 on missing context_explanation_entries, low).
+
+**Lock impact:** `POST /api/intake/upload/auto` and `POST /api/intake/process/vault/{id}` no longer exist under render_mvp — any in-flight task depending on those routes in production must retarget to `/api/dc/intake/upload/auto` and `/api/dc/intake/process/vault/{vault_id}`. Response shape is compatible (`id`/`vault_id`/`doc_type`/`issues_found`/`extracted_data`); `status` is now `complete` instead of `processing`, segments carry `segment_index` instead of child intake ids, and `document_type`/`description`/`tags` form fields are accepted but not persisted. `DocumentIntakeEngine` cannot be instantiated under render_mvp — nothing mounted in MVP may construct it.
+## Session — 2026-12-11 — Debug seed endpoint gated to explicit local dev; SDK cookie helper consolidated (crew-backend, task task-4cd71a0f)
+
+**Context:** The cookie-proof standing rule (PR #380) made `/debug/seed-test-user`
+minting `semptify_uid` from `SECURITY_MODE=open` alone a critical defect, and exposed
+`app/sdk/auth/cookie.py` as a parallel issuer whose attributes diverged from core
+(30-day vs 1-year lifetime, httponly=True vs the deliberate JS-readable False, no
+atomic idle marker). Dispatch constraint: preserve Brad's one-click local login but
+close production ambiguity.
+
+**Done:**
+- `/debug/seed-test-user` now refuses unless ALL of `SECURITY_MODE=open`,
+  `SEMPTIFY_ENV=development` (explicit — unset defaults to production), and no
+  `DEPLOY_TARGET` hold at request time. Canonical deploys pin `DEPLOY_TARGET=render_mvp`,
+  so the fixture is structurally impossible in production. The gate runs before any
+  state change; refusal writes nothing and emits no `Set-Cookie`.
+- `app/sdk/auth/cookie.py::set_auth_cookie` is now a compatibility adapter delegating
+  to `app.core.cookie_auth.set_auth_cookie` — the single issuing authority. Divergent
+  module-private constants removed; the atomic idle marker now rides along.
+- AGENTS.md standing rule amended with the single declared dev exception (the rule
+  itself requires amendment in the same reviewed change); review skill + prompt
+  mirrors updated; debug module contract + derived JSON updated.
+- Seeded user id extracted to `DEV_SEED_USER_ID`; redirect now uses
+  `navigation.get_stage("record_journal_create")` instead of a hardcoded path.
+- New `tests/test_debug_seed_cookie_proof.py` (7 tests): every production-like
+  combination fails closed with no cookie and no database write; full dev mode issues
+  exactly the core cookie contract; SDK adapter proven to delegate.
+
+**Verified:** see handoffs/task-4cd71a0f-report.md — py_compile, focused pytest 7/7,
+targeted guardrail checks, and full-app smoke through the real middleware chain.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
@@ -29,6 +682,109 @@ All checks passed.
 
 **Caveat:** this does not redact Document Center `/api/dc/shared/{share_token}` bearer tokens or storage-provider `access_token` query values; those adjacent high-severity leaks were intake-logged as `intake-c15be0a3` and `intake-2cd5cba6` rather than silently expanding scope. `app/modules/legal_share/tests/test_release.py -q --noconftest -o addopts=''` produced no output for more than 70 seconds and was terminated; those tests are not counted in the 33/33 pass. This entry does not claim a full-suite pass.
 
+**Context:** Function access tokens were stored only in process-local
+`FUNCTION_ACCESS_TOKENS` / `FUNCTION_REVOKED_ACCESS_TOKENS` dictionaries, so issuance,
+verification, refresh, and revocation could diverge across multi-instance routing or
+restart. Production has no Redis/Key Value instance configured, while PR #377 had
+already established database-backed storage sessions as the multi-instance precedent.
+Scope was the short-lived function-token subsystem only; the separate legacy storage
+session bridge remained outside this task.
+
+**Done:**
+- Removed the process-local function-token dictionaries and moved issuance,
+  verification, refresh, lookup, and revocation into the async database layer in
+  `app/core/security.py`.
+- Added the `function_access_tokens` SQLAlchemy model and additive Alembic migration
+  `20261211_function_access_tokens`. Only SHA-256 bearer-token hashes are persisted;
+  raw tokens remain response-only secrets.
+- Token context is JSON-normalized before persistence so provider enums and document
+  pointer lists survive cross-process round trips without storing document content or
+  tenant narrative.
+- Token helpers accept the request `AsyncSession` in HTTP paths, matching PR #377's
+  session-helper pattern and avoiding a second SQLite connection inside an open request
+  transaction; direct/service callers can still use an independent session.
+- `/storage/function-token/issue`, `/storage/function-token/verify`, logout, and
+  reconnect-preparation now await the durable helpers and pass their request database
+  session while preserving the sibling task's HMAC cookie-verification semantics.
+- Vault upload/copy/sidebar issuance paths now await token issuance and pass their
+  request database session.
+- Added cross-process regression coverage proving issue in one process can be verified,
+  resolved, and revoked from independent processes, plus endpoint coverage proving the
+  durable row is hash-only and logout revokes it.
+
+**Verified:** Python 3.11.9 `py_compile` clean on every touched Python file;
+`tests/test_function_token_persistence.py --noconftest -o addopts=""` 2/2 passed in
+28.76s on the final code; `tests/test_storage_session_persistence.py -o addopts=""`
+19/19 passed in 19:32; the function-token endpoint round-trip test was rerun on the
+final code and passed in 52.09s; `tests/module_health/test_storage.py
+tests/module_health/test_vault.py -o addopts=""` 2/2 passed in 3:30; targeted Ruff
+clean on the changed security, storage, Alembic, and test files; `git diff --check`
+clean; full guardrail engine all checks passed in 26.96s on the final code;
+`alembic heads` reports the new single head; targeted offline PostgreSQL
+upgrade/downgrade SQL creates/drops only `function_access_tokens` and its two
+indexes. `app.main` imported successfully.
+Final runtime verification used isolated SQLite/local-disk vault state on registered
+ad-hoc port 8025 through IronBee HTTP: issue returned 200 with a token, verify
+returned `valid=true` for `GUruntime1` with the expected context, logout returned
+200, request logs showed all three routes completing without errors, and direct
+SQLite inspection found one hash-only row (raw token absent) whose `revoked_at` was
+set by logout while the storage session row was removed. IronBee's SQLite db driver
+was unavailable because `better-sqlite3` is not installed, so protocol evidence came
+from IronBee and DB inspection used local `sqlite3`.
+
+**Pending:** local branch only; no push or PR is performed under the headless no-push
+rule. The branch was deliberately fast-forwarded through sibling commit `5ca29033`
+before integration so task-94aa7006's HMAC storage cookie hardening is preserved
+rather than overwritten.
+
+## Session — 2026-12-11 — storage cookie authentication contract hardened (crew-backend, task-94aa7006)
+
+**Context:** Follow-up to PR #377's DB-backed storage sessions. Intake found that
+storage endpoints trusted client-supplied `semptify_uid` values without verifying
+the HMAC, so a raw victim user id could make `/storage/status` return that victim's
+provider access token. A folded intake also found `/storage/session/status` importing
+a nonexistent `verify_session_token`, making its cookie check unusable. Scope was the
+storage router's cookie-authentication contract, not the separate security-module
+`semptify_session` system.
+
+**Done:**
+- `app/modules/storage/router.py` now has one canonical `_verified_cookie_user_id()`
+  gate: verify the signed `semptify_uid` HMAC first, strip to the raw user id, then
+  validate provider/role/unique-part structure before any use.
+- Applied that gate before every storage-router cookie use that reads, refreshes,
+  deletes, or mints token/session/integrity state, including `/status`, `/session`,
+  provider status surfaces, reconnect preparation, function-token issue/verify,
+  logout, rehome regeneration, and legal integrity/certificate endpoints.
+- `/storage/session/status` now uses the signed `semptify_uid` plus the DB-backed
+  storage session and `StorageConfig`; the broken `app.core.security.verify_session_token`
+  import path is removed rather than bridged into the separate security-session system.
+- Invalid or tampered cookies return unauthenticated/401 responses without echoing
+  the victim user id and without exposing provider access tokens; missing cookies keep
+  the existing unauthenticated shape.
+- `app/modules/storage/register.py` contract updated to the real input/output contract:
+  input `semptify_uid?`, outputs `has_session`, `is_valid`, `user_id`, `role`,
+  `provider`, `has_storage`.
+- `tests/test_storage_session_persistence.py` adds regression coverage for missing,
+  raw victim, tampered signed, and valid signed cookies across `/status`, `/session`,
+  `/session/status`, reconnect preparation, and function-token issuance.
+
+**Verified:** `py_compile` clean on all touched Python files; targeted Ruff clean;
+`pytest tests/test_storage_session_persistence.py -q --tb=short` reports 18/18 tests
+passed in 22:18. That command exited 1 only because `pytest.ini` force-enabled the
+whole-app coverage gate for the focused run (24.96% < 30%); no test failed.
+`pytest tests/module_health/test_storage.py::test_storage -q --no-cov` 1/1.
+IronBee backend runtime verification used an isolated local SQLite database and
+uvicorn on registered ad-hoc port 8025: missing `/storage/status` cookie returned
+`{"authenticated": false}`; raw victim `semptify_uid=GUruntime01` returned
+`invalid_cookie` with no token; the valid signed cookie returned authenticated
+tenant/session data with only the seeded fake runtime token; raw `/storage/session`
+also returned `invalid_cookie`; signed `/storage/session/status` returned
+`has_session=true`, `is_valid=true`, `has_storage=true`. No production Neon data,
+live tenant data, or real provider OAuth handshake was touched.
+
+**Pending:** local branch `crew-backend/storage-auth-contract-20261211` only; no push
+or PR was performed under the headless no-push rule. Adjacent task-b0aead23 for atomic
+session DB writes remains queued and was intentionally not folded into this scoped fix.
 
 ## Session — 2026-12-11 — resource pool `ai_assisted` provenance contract opened for PR ship (swe-2, task plan-20261210-resource-pool-amend-contract-to-ai-assis-9882)
 
@@ -1030,6 +1786,7 @@ surfaces:
 - New `.devin/rules/11-zen-algorithms.md` (originally
   `11-simplicity-first.md`; renamed "Zen Algorithms" 2026-11-11) —
   canonical rule: the
+- New `.devin/rules/11-simplicity-first.md` — canonical rule: the
   algorithm, the "not minimalism / not a gate / not incomplete" bounds,
   and where it binds (gui skill, review skill, everything else).
 - `CORE_CONTEXT.md` — new design principle 7 "Simplicity-first — run
@@ -3388,6 +4145,29 @@ Migrate app/templates/pages/document_delivery_send.html and app/templates/pages/
   - Same SSOT token migration.
   - Document list items use var(--zone-surface-1) for row separation without card borders.
   - Status badges use var(--text-inverse) on semantic color fills.
+## Session — 2026-09-11 — 5.0 stabilization sweep (claude)
+
+### Goal
+Run the full 5.0 stabilization verification suite after the local_dev embedding-model
+and token-refresh fixes.
+
+### Verification
+- `tools/guardrail_engine.py`: 7/7 PASS
+- `pytest tests/module_health -q --no-cov`: 246 passed in 625.97s
+- Route smoke (HTTP status):
+  - `/`: 200
+  - `/law-library`: 200
+  - `/about`, `/contact`, `/terms`, `/privacy`: 200
+  - `/healthz`: 200
+  - `/api/law-library/case-law/fritz_v_warthen`: 200
+  - `/gui/home`, `/gui/record/journal/create`, `/gui/know/law-library/get-case`, `/gui/act/eviction-defense/calculate-deadlines`: 200 (auth dev user)
+  - `/tenant/home`, `/tenant/timeline`: 200 (auth dev user)
+  - `/dc`: 200 (auth dev user)
+  - `/admin`: 401 (expected, requires auth)
+
+### Notes
+- No guardrail failures, no module-health failures, no broken public or tenant routes.
+- Guide pages render quickly after the `local_dev` embedding-model profile fix.
 
 ---
 
@@ -18400,3 +19180,29 @@ sessions); embedded images are dropped from edited exports (noted to user).
   registry/route scope. The restored hidden role-portal state also predates
   the 2026-11-19 professional-roles revival; logged as `intake-f2fbf5d9` for
   an explicit visibility decision.
+
+## 2026-12-12 - Vault storage exception log sanitization (task-fc4144a7, crew-backend)
+
+- **Privacy fix:** canonical vault upload certification failures, vault upload
+  service storage/DB exception paths, copy-from-sync certificate/timeline/
+  overlay warnings, and UnifiedOverlayManager exception logs no longer persist
+  raw exception text, provider paths, filenames, tokens, host details, or
+  tracebacks. Logs now carry `error_id` correlation IDs plus safe exception
+  class metadata (`exception_type`, `cause_type`, numeric `http_status` only).
+- **Shared surface:** `app/core/log_redaction.py` adds
+  `safe_exception_log_details(exc, error_id=None)` for class-only exception
+  log formatting. No existing function signatures, routes, response models, or
+  endpoint behavior changed; `CreateOverlayResponse` / `DocumentViewResponse`
+  error-message behavior is intentionally unchanged in this logging-only slice.
+- **Lock impact:** additive helper only — existing Legal Share token redaction
+  callers are unaffected. Future vault/storage exception logging should use the
+  helper rather than interpolating exception objects; in-flight tasks touching
+  vault upload, copy-from-sync, or overlay manager logging must rebase rather
+  than reintroduce `exc_info=True`, `traceback.format_exc()`, or raw `{e}` logs.
+- **Regression coverage:** `tests/test_vault_exception_log_sanitization.py`
+  exercises real service/overlay/copy-from-sync paths with sensitive bait
+  strings and statically scans the scoped logging sources. Runtime log evidence
+  was captured in `logs/task-fc4144a7-runtime.log` during verification.
+- **Out of scope noticed:** vault export raw logging logged as
+  `intake-9ca5051f`; raw exception text in overlay service response messages
+  logged as `intake-fb75fb97`.

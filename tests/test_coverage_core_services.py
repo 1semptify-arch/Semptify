@@ -1,7 +1,7 @@
-from datetime import UTC, date, datetime
 import importlib
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from starlette.requests import Request
@@ -236,27 +236,6 @@ def test_advanced_rate_limiter_paths():
     assert limiter.get_client_status("user", "127.0.0.1") == {}
 
 
-def test_data_deletion_manager_lifecycle():
-    from app.core.data_deletion import DataDeletionManager, DeletionScope, DeletionStatus
-
-    manager = DataDeletionManager()
-    request_id = manager.create_deletion_request("user", DeletionScope.USER_DATA, reason="request")
-    request = manager.get_deletion_request(request_id)
-    assert request.status == DeletionStatus.PENDING
-    assert manager.get_user_deletion_requests("user") == [request]
-    assert manager.execute_deletion(request_id) is True
-    assert request.status == DeletionStatus.COMPLETED
-    assert manager.execute_deletion(request_id) is False
-    cancelled_id = manager.create_deletion_request("user", DeletionScope.ALL_DOCUMENTS)
-    assert manager.cancel_deletion_request(cancelled_id) is True
-    assert manager.cancel_deletion_request("missing") is False
-    summary = manager.get_deletion_summary("user")
-    assert summary["total_requests"] == 2
-    assert summary["completed"] == 1
-    assert summary["pending"] == 0
-    assert manager.execute_deletion("missing") is False
-
-
 def test_route_guard_contract_and_request_paths(monkeypatch):
     from app.core.page_contracts import UserRole
     from app.core.route_guards import GuardResult, RouteGuard
@@ -389,16 +368,20 @@ def test_document_notarization_round_trip_and_tamper_paths():
         )
         assert record.file_size == len(content)
         assert record.mime_type == "application/pdf"
-        assert record.to_dict()["upload_context"] == '{"source": "test"}'
+        assert record.to_dict()["upload_context"] is None
         restored = NotarizationRecord.from_dict(record.to_dict())
-        assert restored.upload_context == {"source": "test"}
+        assert restored.upload_context is None
+        assert restored.original_filename == ""
         verified = await service.verify_notarization(record.notarization_id, content)
         assert verified["verified"] is True
         assert verified["content_verified"] is True
+        assert verified["registry_status"]
         assert (await service.verify_notarization(record.notarization_id, b"tampered"))["content_verified"] is False
         record.certificate_hash = "bad"
         assert (await service.verify_notarization(record.notarization_id))["status"] == "tampered"
-        assert await service.create_chain_of_custody(record.notarization_id)
+        chain = await service.create_chain_of_custody(record.notarization_id)
+        assert chain
+        assert any(event["event"] == "registry" for event in chain)
         assert await service.create_chain_of_custody("missing") == []
 
     asyncio_run(exercise())
@@ -466,8 +449,8 @@ def test_adaptive_ui_engine_builds_and_filters_context_widgets():
 
 
 def test_functionx_action_set_lifecycle(tmp_path, monkeypatch):
-    from app.services.functionx_service import FunctionXService
     from app.models.functionx_models import FunctionXActionSetCreate
+    from app.services.functionx_service import FunctionXService
 
     monkeypatch.chdir(tmp_path)
     service = FunctionXService()

@@ -7,6 +7,8 @@ error/retry paths that are independent of a real cloud backend.
 """
 
 import json
+import logging
+import re
 
 import pytest
 
@@ -75,6 +77,22 @@ class FakeStorageProvider(StorageProvider):
         return True
 
 
+class FailingUploadStorageProvider(FakeStorageProvider):
+    """Storage provider whose cloud write fails with provider-shaped sensitive detail."""
+
+    async def upload_file(
+        self,
+        file_content: bytes,
+        destination_path: str,
+        filename: str,
+        mime_type: str | None = None,
+    ) -> StorageFile:
+        raise RuntimeError(
+            "dropbox 401 path=/tenant-case/private/tenant-secret-filename.pdf "
+            "credential=SENTINEL_TOKEN_123456789abcdef host=api.dropboxapi.com"
+        )
+
+
 @pytest.fixture
 def fake_storage():
     return FakeStorageProvider()
@@ -90,6 +108,73 @@ def sample_overlay_request() -> CreateOverlayRequest:
         metadata={"jurisdiction": "MN"},
         ephemeral=False,
     )
+
+
+@pytest.mark.anyio
+async def test_create_overlay_error_response_hides_provider_detail_and_correlates_logs(
+    sample_overlay_request: CreateOverlayRequest,
+    caplog: pytest.LogCaptureFixture,
+):
+    manager = UnifiedOverlayManager(FailingUploadStorageProvider(), "GUtest1234")
+    sensitive_parts = (
+        "tenant-secret-filename.pdf",
+        "SENTINEL_TOKEN_123456789abcdef",
+        "api.dropboxapi.com",
+        "/tenant-case/private",
+    )
+
+    with caplog.at_level(logging.ERROR, logger="app.services.unified_overlay_manager"):
+        first = await manager.create_overlay(sample_overlay_request)
+        second = await manager.create_overlay(sample_overlay_request)
+
+    assert first.success is False
+    assert second.success is False
+    assert first.message == "Overlay could not be created."
+    assert second.message == first.message
+    assert re.fullmatch(r"err_[A-Za-z0-9]{16}", first.error_reference or "")
+    assert re.fullmatch(r"err_[A-Za-z0-9]{16}", second.error_reference or "")
+    assert first.error_reference != second.error_reference
+
+    serialized = json.dumps(first.model_dump(mode="json"))
+    assert not any(part in serialized for part in sensitive_parts)
+    assert first.error_reference in caplog.text
+    assert second.error_reference in caplog.text
+
+
+@pytest.mark.anyio
+async def test_compose_document_view_error_response_hides_provider_detail_and_correlates_logs(
+    fake_storage: FakeStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    manager = UnifiedOverlayManager(fake_storage, "GUtest1234")
+    sensitive_parts = (
+        "tenant-secret-filename.pdf",
+        "SENTINEL_TOKEN_fedcba987654321",
+        "graph.microsoft.com",
+        "/users/tenant-case/private",
+    )
+
+    async def fail_get_overlay(overlay_id: str):
+        raise RuntimeError(
+            "onedrive 503 path=/users/tenant-case/private/tenant-secret-filename.pdf "
+            "credential=SENTINEL_TOKEN_fedcba987654321 host=graph.microsoft.com"
+        )
+
+    monkeypatch.setattr(manager, "get_overlay", fail_get_overlay)
+
+    with caplog.at_level(logging.ERROR, logger="app.services.unified_overlay_manager"):
+        response = await manager.compose_document_view("doc-1", ["ovl_trigger"])
+
+    assert response.success is False
+    assert response.document_id == "doc-1"
+    assert response.applied_overlays == []
+    assert response.message == "Document view could not be composed."
+    assert re.fullmatch(r"err_[A-Za-z0-9]{16}", response.error_reference or "")
+
+    serialized = json.dumps(response.model_dump(mode="json"))
+    assert not any(part in serialized for part in sensitive_parts)
+    assert response.error_reference in caplog.text
 
 
 @pytest.mark.anyio

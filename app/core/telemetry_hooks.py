@@ -3,9 +3,9 @@ Telemetry Hooks System — v1.0
 
 Event emission layer for PageContract telemetry_events.
 - Emits to console (dev)
-- Emits to mesh workflows (production)
 - Buffers for batching
 - Respects user privacy settings
+- Frozen in production runtime profiles
 """
 
 from __future__ import annotations
@@ -18,6 +18,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any
+
+from app.core.event_bus import scrub_sensitive_event_data
+from app.core.runtime_profile import get_active_profile
 
 # Setup logger
 logger = logging.getLogger(__name__)
@@ -174,7 +177,7 @@ class TelemetryEmitter:
     - Async-safe emission
     - Batching for performance
     - Privacy filtering
-    - Mesh integration
+    - Runtime-profile freeze enforcement
     """
 
     def __init__(self):
@@ -213,7 +216,7 @@ class TelemetryEmitter:
 
         Returns the event if emitted, None if filtered/disabled.
         """
-        if not self._enabled or self._privacy_mode:
+        if not self._enabled or self._privacy_mode or not get_active_profile().telemetry_hooks:
             return None
 
         # Auto-detect priority from event type
@@ -224,7 +227,7 @@ class TelemetryEmitter:
             event_type=event_type,
             page_id=page_id,
             session_id=session_id,
-            metadata=metadata or {},
+            metadata=scrub_sensitive_event_data(metadata or {}),
             priority=priority,
         )
 
@@ -294,35 +297,6 @@ def console_handler(event: TelemetryEvent) -> None:
 def json_handler(event: TelemetryEvent) -> None:
     """Output full JSON for external systems."""
     logger.info(event.to_json(), flush=True)
-
-
-def mesh_handler(event: TelemetryEvent) -> None:
-    """
-    Emit to Positronic Mesh for workflow triggering.
-    Only high-priority and critical events.
-    """
-    if event.priority not in (EventPriority.HIGH, EventPriority.CRITICAL):
-        return
-
-    try:
-        from app.core.positronic_mesh import (
-            TELEMETRY_WORKFLOW_TRIGGERS,
-            mesh_trigger_workflow,
-        )
-
-        # Only trigger if this event type has a workflow mapping
-        if event.event_type in TELEMETRY_WORKFLOW_TRIGGERS:
-            mesh_trigger_workflow(
-                workflow_id=event.event_type,
-                payload={
-                    "trigger_event": event.event_type,
-                    "page_id": event.page_id,
-                    "session_id": event.session_id,
-                    **event.metadata,
-                },
-            )
-    except ImportError:
-        pass  # Mesh not available
 
 
 # Register default handlers

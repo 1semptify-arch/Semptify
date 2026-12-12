@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.utc import utc_now
-from app.models.models import Document, InviteCode, User
+from app.models.models import InviteCode, User
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +38,6 @@ def get_dashboard_stats(organization_id: str, db_session) -> dict[str, Any]:
     # Get all users in this organization
     org_users = db_session.query(User).filter(User.id.like(f"{organization_id}%")).all()
 
-    user_ids = [u.id for u in org_users]
-
     # Count cases (users with documents are considered active cases)
     total_cases = len(org_users)
 
@@ -47,26 +45,12 @@ def get_dashboard_stats(organization_id: str, db_session) -> dict[str, Any]:
     week_ago = utc_now() - timedelta(days=7)
     new_cases = db_session.query(User).filter(User.id.like(f"{organization_id}%"), User.created_at >= week_ago).count()
 
-    # Pending signatures (documents that need signature)
-    # This is a placeholder - in production, query signature tracking table
-    pending_docs = (
-        db_session.query(Document)
-        .filter(
-            Document.user_id.in_(user_ids), Document.requires_signature == True, Document.signature_received == False
-        )
-        .count()
-        if hasattr(Document, "requires_signature")
-        else 0
-    )
-
-    # Urgent (overdue) items
-    urgent_items = (
-        db_session.query(Document)
-        .filter(Document.user_id.in_(user_ids), Document.due_date < utc_now(), Document.completed == False)
-        .count()
-        if hasattr(Document, "due_date")
-        else 0
-    )
+    # Zero-possession: tenant documents live only in each tenant's own vault.
+    # The server holds no document manifest, so cross-tenant document counts
+    # are architecturally unavailable here. Signature/urgency tracking must
+    # come from explicit per-document share grants, not server-side scans.
+    pending_docs = 0
+    urgent_items = 0
 
     return {
         "total_cases": total_cases,
@@ -101,15 +85,15 @@ def get_recent_cases(organization_id: str, db_session, limit: int = 10) -> list[
 
     cases = []
     for user in users:
-        # Get latest document count as a proxy for activity
-        doc_count = db_session.query(Document).filter(Document.user_id == user.id).count()
-
+        # Zero-possession: no server-side document manifest exists to count.
+        # Activity is derived from login recency instead of document counts.
+        last_seen = _last_seen_for_user(user)
         cases.append(
             {
                 "tenant_name": f"Tenant {user.id[:8]}",
                 "property": "Property on file",  # Address lives in tenant's cloud vault, not the DB (privacy design)
                 "assigned_to": "Manager",
-                "status": "active" if doc_count > 0 else "pending",
+                "status": "active" if last_seen else "pending",
                 "last_activity": user.updated_at.isoformat() if user.updated_at else None,
             }
         )
@@ -180,46 +164,11 @@ def get_pending_signatures(organization_id: str, db_session) -> list[dict[str, A
     """
     Get documents pending signature for organization cases.
 
-    Args:
-        organization_id: Organization identifier
-        db_session: SQLAlchemy session
-
-    Returns:
-        List of pending signature dictionaries
+    Zero-possession: the server holds no document manifest, so signature
+    tracking cannot be scanned cross-tenant. Returns empty until a
+    share-grant-based signature flow exists.
     """
-    # Get organization users
-    org_users = db_session.query(User).filter(User.id.like(f"{organization_id}%")).all()
-
-    user_ids = [u.id for u in org_users]
-
-    # Query pending documents
-    # This is a placeholder - in production, query actual signature tracking
-    pending = []
-
-    if hasattr(Document, "requires_signature"):
-        docs = (
-            db_session.query(Document)
-            .filter(
-                Document.user_id.in_(user_ids),
-                Document.requires_signature == True,
-                Document.signature_received == False,
-            )
-            .order_by(Document.created_at.desc())
-            .limit(10)
-            .all()
-        )
-
-        for doc in docs:
-            user = db_session.query(User).filter_by(id=doc.user_id).first()
-            pending.append(
-                {
-                    "tenant_name": f"Tenant {doc.user_id[:8]}" if user else "Unknown",
-                    "document_name": doc.filename or "Untitled Document",
-                    "due_date": doc.due_date.isoformat() if hasattr(doc, "due_date") and doc.due_date else None,
-                    "sent_date": doc.created_at.isoformat() if doc.created_at else None,
-                }
-            )
-
+    pending: list[dict[str, Any]] = []
     return pending
 
 
@@ -235,36 +184,11 @@ def get_recent_activity(organization_id: str, db_session, limit: int = 20) -> li
     Returns:
         List of activity dictionaries
     """
-    org_users = db_session.query(User).filter(User.id.like(f"{organization_id}%")).all()
-
-    user_ids = [u.id for u in org_users]
-
-    activities = []
-
-    # Recent document uploads
-    recent_docs = (
-        db_session.query(Document)
-        .filter(Document.user_id.in_(user_ids))
-        .order_by(Document.created_at.desc())
-        .limit(limit)
-        .all()
-    )
-
-    for doc in recent_docs:
-        db_session.query(User).filter_by(id=doc.user_id).first()
-        activities.append(
-            {
-                "icon": "●",
-                "description": f"<strong>Tenant {doc.user_id[:8]}</strong> uploaded {doc.filename or 'a document'}",
-                "time": format_time_ago(doc.created_at),
-                "timestamp": doc.created_at.isoformat() if doc.created_at else None,
-            }
-        )
-
-    # Sort by timestamp and limit
-    activities.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
-
-    return activities[:limit]
+    # Zero-possession: tenant document uploads are not visible server-side —
+    # the server holds no document manifest. Activity fed by explicit share
+    # events belongs to a future share-grant feed, not a table scan.
+    activities: list[dict[str, Any]] = []
+    return activities
 
 
 def format_time_ago(dt: datetime | None) -> str:

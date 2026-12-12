@@ -36,7 +36,6 @@ register_function_group(
         dependencies=(
             "app.models.models.UserRelationship",
             "app.models.models.User",
-            "app.models.models.Document",
             "app.models.models.TimelineEvent",
         ),
         deterministic=True,

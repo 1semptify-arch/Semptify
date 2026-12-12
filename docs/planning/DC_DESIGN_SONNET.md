@@ -17,72 +17,60 @@ The Document Center (DC) is Semptify's flagship product surface — a single 3-p
 
 | Component | File | What It Does |
 |-----------|------|-------------|
-| Intake router | `app/modules/intake/router.py` | `POST /api/intake/upload/auto` — THE one upload entry point |
-| Intake engine | `app/services/document_intake.py` | `DocumentClassifier` + `DataExtractor` |
+| Document Center intake router | `app/modules/document_center/intake_router.py` | `POST /api/dc/intake/upload/auto` + `POST /api/dc/intake/process/vault/{vault_id}` — THE production browser intake surface |
+| Vault-first Pass 1 | `app/modules/document_center/vault_intake.py` | Converts in-memory bytes into a descriptive extraction payload without intake records or pipeline rows |
+| Shared analysis primitives | `app/services/document_intake.py` | `DocumentClassifier`, `DataExtractor`, `DocumentAnalyzer`, and byte-to-text helpers used as pure functions |
+| Vault upload service | `app/services/vault_upload_service.py` | Original-byte vault storage, SHA-256/certificate/index metadata, and canonical `mark_processed` overlay writes |
 | Overlay types | `app/core/overlay_types.py` | `DOCUMENT_EXTRACTION`, `DOCUMENT_CLASSIFICATION`, `PARTY_EXTRACTION`, `TIMELINE_EXTRACTION`, `HIGHLIGHT`, `NOTE`, `FOOTNOTE` — all exist |
 | Overlay manager | `app/services/unified_overlay_manager.py` | `create_overlay()`, `get_overlays()`, `compose_document_view()` |
-| Flow orchestrator | `app/modules/intake/service.py` | `DocumentFlowOrchestrator.process_document_complete()` |
+| Legacy intake router | `app/modules/intake/router.py` | Non-MVP compatibility only; not mounted for `DEPLOY_TARGET=render_mvp` |
 
-### The Full Pipeline (what happens on every upload)
+### The Full Pipeline (what happens on every production upload)
 
 ```
 TENANT UPLOADS FILE
         │
         ▼
-[POST /api/intake/upload/auto]
+[POST /api/dc/intake/upload/auto]
         │
-        ├─► NOTARIZE ─────────────────────────── SHA-256 receipt → notarization_id
-        │                                        Tamper-proof before anything else
+        ├─► VALIDATE ────────────────────────── size + extension, authenticated session identity
         │
-        ├─► VAULT STORE ─────────────────────── File → user cloud (Google/Dropbox)
-        │                                        → vault_id + storage_path
+        ├─► VAULT STORE ─────────────────────── original bytes → user cloud through VaultUploadService
+        │                                      SHA-256 + certificate + vault index metadata
         │
-        ├─► INTAKE REGISTER ─────────────────── doc_id created, status = RECEIVED
+        ├─► PASS 1 IN MEMORY ────────────────── same bytes, never a server working copy:
+        │                                      DocumentClassifier → doc_type + confidence
+        │                                      DataExtractor → dates, parties, amounts
+        │                                      DocumentAnalyzer → plain descriptive summary
         │
-        ├─► EXTRACT (background) ────────────── DocumentClassifier → doc_type + confidence
-        │      │                                DataExtractor → dates, parties, amounts,
-        │      │                                                 addresses, clauses
-        │      │                                status: EXTRACTING → ANALYZING → COMPLETE
-        │      │
-        │      └─► FLOW ORCHESTRATION ─────── DocumentFlowOrchestrator:
-        │                                      - Timeline events created
-        │                                      - FormData hub updated
-        │                                      - Issues detected + laws matched
-        │                                      - Chain of custody tracking
+        ├─► VAULT OVERLAYS + INDEX STATE ───── mark_processed writes:
+        │                                      - DOCUMENT_EXTRACTION overlay (descriptive-only)
+        │                                      - PARTY_EXTRACTION overlay when parties exist
+        │                                      - processed=True in the vault index
         │
-        └─► EVENT: DOCUMENT_PROCESSED ───────── Downstream systems react
-                                                (timeline, briefcase, deadlines)
+        └─► EVENT: DOCUMENT_PROCESSED ───────── best-effort downstream notification
 
-⚠️ THE GAP: Extraction results stored in intake engine's internal storage.
-            NOT yet written to UnifiedOverlayManager (user's cloud vault overlays).
-            This is the BRIDGE the DC service.py must build.
+NO data/intake working copy. NO documents.json. NO DocumentPipelineIndex row.
+Persisted extraction overlays live in the tenant's own vault; issue details stay
+ephemeral response data under the lane-one descriptive-read boundary.
 ```
 
-### The Bridge (what DC service.py must add)
+`POST /api/dc/intake/process/vault/{vault_id}` follows the same Pass 1 path after
+transiently fetching the vault bytes into memory. The render_mvp path does not queue
+the legacy deep-OCR pass and does not run the legacy flow orchestrator; any future
+restoration of those lanes must be designed vault-first rather than by reviving
+server working copies.
 
-After `DOCUMENT_PROCESSED` event fires, DC service converts intake results into overlays:
+### The Bridge (implemented vault-first)
 
-```python
-# DC service.py — bridge_intake_to_overlays(doc_id, vault_id, vault_path, user_id)
+There is no longer a separate intake-record-to-overlay bridge to build. The upload/process endpoints call `analyze_vault_intake_bytes()` and then the canonical `VaultUploadService.mark_processed()` writer directly:
 
-# 1. Classification → DOCUMENT_CLASSIFICATION overlay
-await manager.create_overlay(
-    CreateOverlayRequest(
-        overlay_type=OverlayType.DOCUMENT_CLASSIFICATION,
-        document_id=vault_id,
-        vault_path=vault_path,
-        payload={"doc_type": doc_type, "confidence": confidence},
-        metadata={"source": "intake_auto"},
-        ephemeral=False,
-    )
-)
+1. **Extraction** → `DOCUMENT_EXTRACTION` overlay. The payload is descriptive-only: type, confidence, plain summary, dates, amounts, parties as written, page/word counts, extracted text, and extraction metadata. It does not persist issue lists, recommendations, legal references, or urgency scores.
+2. **Parties** → `PARTY_EXTRACTION` overlay when parties exist.
+3. **Processed state** → `processed=True` in the vault index.
+4. **Document type corrections** → `DOCUMENT_CLASSIFICATION` overlays still come from the existing type-setting path when the tenant identifies or corrects the type.
 
-# 2. Parties → PARTY_EXTRACTION overlay
-# 3. Dates + Amounts → DOCUMENT_EXTRACTION overlay
-# 4. Timeline events → TIMELINE_EXTRACTION overlay
-```
-
-Once overlays exist in the user's vault, the DC viewer can read them and show completion %.
+Once those overlays exist in the user's vault, the DC viewer can read them and show completion %. If overlay creation fails after the original bytes are safely stored, the document remains in the vault and the response does not claim the upload itself failed.
 
 ### User Metadata Cross-Reference (the fact-check layer)
 
@@ -97,17 +85,15 @@ This is NOT a blocking step. It's a suggestion layer. User is always the final a
 
 | Stage | Status Label in DC | What Shows in Right Pane |
 |-------|--------------------|--------------------------|
-| Uploaded, not yet processed | "Waiting" | Right pane: "Processing will begin shortly..." |
-| `EXTRACTING` | "Reading" | Spinner on OCR overlay row |
-| `ANALYZING` | "Analyzing" | Spinners on Parties, Dates, Amounts rows |
-| `COMPLETE` (extraction done, no overlays yet) | "Processing" | DC bridge running |
-| Overlays written | "Ready to Review" | All overlay rows populate with initial % |
+| Upload request in flight | "Reading" | The upload surface shows progress copy while the synchronous Pass 1 read runs |
+| Complete response | "Ready to Review" | Extraction/party overlay rows populate on the next real overlay fetch |
+| Stored but unreadable | "Stored, not read yet" | Honest error state; original remains in the tenant vault |
 | User confirms fields | "In Review" | % bars fill as user confirms |
 | All required fields confirmed | "Verified ✅" | Overall badge turns green, unlocks fire |
 
 ### Q2 Answered: When Does Processing Run?
 
-**Auto, immediately on upload, in the background.** This is already how `upload/auto` works. The DC inherits this — when tenant opens a document in the viewer, processing is already done or in progress. They never need to click "Process." They just open and confirm.
+**Auto, immediately on upload, inside the upload request.** Pass 1 is deliberately small and synchronous: the response is not a success until the original is in the tenant's vault and the in-memory read has either completed or failed honestly. Deep OCR/background enrichment is a separate future vault-first lane, not a hidden server working copy.
 
 ---
 

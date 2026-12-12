@@ -452,7 +452,7 @@
         fd.append('user_id', (document.cookie.match(/(^|; )semptify_uid=([^;]+)/) || [,'',''])[2] || 'anon');
         fd.append('username', 'tenant');
         fd.append('storage_provider', 'local');
-        const r = await fetch('/api/intake/upload/auto', {
+        const r = await fetch('/api/dc/intake/upload/auto', {
             method: 'POST',
             body: fd,
             credentials: 'include',
@@ -1541,7 +1541,7 @@
         processBtn.textContent = '◆ Processing…';
         if (window.SemptifyFeedback) SemptifyFeedback.info('Processing started. This may take a few moments.', { timeout: 5000 });
         try {
-            const r = await fetch('/api/intake/process/vault/' + encodeURIComponent(currentDoc.id), {
+            const r = await fetch('/api/dc/intake/process/vault/' + encodeURIComponent(currentDoc.id), {
                 method: 'POST',
                 credentials: 'include',
             });
@@ -1790,7 +1790,7 @@
         fd.append('username', 'tenant');
         fd.append('storage_provider', 'local');
         try {
-            const r = await fetch('/api/intake/upload/auto', {
+            const r = await fetch('/api/dc/intake/upload/auto', {
                 method: 'POST',
                 body: fd,
                 credentials: 'include',

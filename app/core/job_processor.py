@@ -36,6 +36,26 @@ except Exception:
     DeepOCRStatus = None  # type: ignore
 
 
+def sanitize_deep_ocr_payload(
+    payload: dict[str, Any] | None, *, vault_id: str | None = None
+) -> dict[str, str]:
+    """Return the only operational metadata Deep OCR may persist server-side.
+
+    ``DocumentPipelineIndex`` is a status queue for this legacy path, not a
+    document or analysis store. The vault link is needed so Document Center can
+    find the status row for the vault document. Everything else — filenames,
+    extracted text, analysis results, overlay ids, errors, and redundant
+    timestamps — is either tenant content or derivable state and must not be
+    written to PostgreSQL. Analysis output belongs in the tenant overlay or in
+    the transient in-memory job result.
+    """
+    existing = payload if isinstance(payload, dict) else {}
+    resolved_vault_id = vault_id or existing.get("vault_id")
+    if isinstance(resolved_vault_id, str) and resolved_vault_id:
+        return {"vault_id": resolved_vault_id}
+    return {}
+
+
 class JobStatus(Enum):
     """Job status types."""
 
@@ -566,11 +586,17 @@ def register_default_handlers(processor: JobProcessor):
                 row = DocumentPipelineIndex(
                     doc_id=doc_id,
                     user_id=user_id,
-                    payload_json=json.dumps({"vault_id": vault_id, "queued_at": utc_now().isoformat()}),
+                    payload_json=json.dumps(sanitize_deep_ocr_payload({}, vault_id=vault_id)),
                     deep_ocr_status=DeepOCRStatus.PENDING.value,  # type: ignore[union-attr]
                 )
                 db.add(row)
                 await db.commit()
+            else:
+                try:
+                    existing_payload = json.loads(row.payload_json or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    existing_payload = {}
+                row.payload_json = json.dumps(sanitize_deep_ocr_payload(existing_payload, vault_id=vault_id))
             row.deep_ocr_status = DeepOCRStatus.PROCESSING.value  # type: ignore[union-attr]
             row.updated_at = utc_now()
             await db.commit()
@@ -697,36 +723,23 @@ def register_default_handlers(processor: JobProcessor):
             pass2_status = DeepOCRStatus.FAILED.value  # type: ignore[union-attr]
             pass2_error = str(exc)
 
-        # Persist Pass 2 results and final status.
+        # Persist only the final status. Pass 2 analysis is durable in the
+        # tenant-owned overlay when overlay creation succeeds; otherwise it is
+        # transient in the in-memory job result returned below.
         async with get_db_session() as db:
             result = await db.execute(
                 select(DocumentPipelineIndex).where(DocumentPipelineIndex.doc_id == doc_id)  # type: ignore[arg-type]
             )
             row = result.scalar_one_or_none()
             if row is not None:
-                payload = json.loads(row.payload_json or "{}")
-                payload["pass2_results"] = pass2_results
-                payload["completed_at"] = utc_now().isoformat()
-                if overlay_id:
-                    payload["overlay_id"] = overlay_id
-                if pass2_error:
-                    payload["pass2_error"] = pass2_error
-                row.payload_json = json.dumps(payload)
+                try:
+                    existing_payload = json.loads(row.payload_json or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    existing_payload = {}
+                row.payload_json = json.dumps(sanitize_deep_ocr_payload(existing_payload, vault_id=vault_id))
                 row.deep_ocr_status = pass2_status
                 row.updated_at = utc_now()
                 await db.commit()
-
-            # Also mirror status onto the canonical Document row if one exists.
-            try:
-                from app.models.models import Document
-
-                doc_result = await db.execute(select(Document).where(Document.id == doc_id))  # type: ignore[arg-type]
-                canonical = doc_result.scalar_one_or_none()
-                if canonical is not None:
-                    canonical.deep_ocr_status = pass2_status  # type: ignore[union-attr]
-                    await db.commit()
-            except Exception:
-                logger.debug("Could not mirror deep_ocr_status to Document %s", doc_id)
 
         return {
             "doc_id": doc_id,

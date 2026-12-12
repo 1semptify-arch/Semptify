@@ -27,6 +27,7 @@ the storage provider. No FastAPI, SQLAlchemy, middleware, or navigation.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import shutil
@@ -37,7 +38,6 @@ from pathlib import Path
 from typing import Any
 
 from app.core.vault_paths import SYSTEM_FOLDER, VAULT_DB_FILE
-
 from app.sdk.vault.errors import VaultError
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,44 @@ _MIGRATION_RE = re.compile(r"^(\d+)_.*\.sql$")
 
 class VaultDbError(VaultError):
     """Vault SQLite file could not be created, opened, or synced."""
+
+
+class VaultDbConflictError(VaultDbError):
+    """Remote vault.db changed while a local write was being prepared or uploaded."""
+
+
+_MUTATION_VERSION_KEY = "mutation_version"
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _mutation_version(conn: sqlite3.Connection) -> int:
+    """Committed remote-mutation generation; legacy vaults without the key are 0."""
+    row = conn.execute(
+        "SELECT value FROM vault_meta WHERE key = ?",
+        (_MUTATION_VERSION_KEY,),
+    ).fetchone()
+    if row is None:
+        return 0
+    try:
+        return int(row[0])
+    except (TypeError, ValueError) as exc:
+        raise VaultDbError("vault.db mutation_version is corrupt") from exc
+
+
+def _write_mutation_version(conn: sqlite3.Connection, version: int) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO vault_meta (key, value) VALUES (?, ?)",
+        (_MUTATION_VERSION_KEY, str(version)),
+    )
+
+
+def _advance_mutation_version(conn: sqlite3.Connection) -> int:
+    version = _mutation_version(conn) + 1
+    _write_mutation_version(conn, version)
+    return version
 
 
 def _migration_files() -> list[tuple[int, Path]]:
@@ -95,9 +133,11 @@ def _apply_pending_migrations(conn: sqlite3.Connection) -> list[int]:
         # parent table otherwise cascades into child tables). The pragma is
         # toggled outside the transaction; inside one it is a no-op.
         fk_off = script.lstrip().startswith("-- @fk_off")
+        # S608 false positive: `number` is int-cast from a ^(\d+) migration
+        # filename, never caller-controlled SQL text. Parameter binding cannot
+        # participate in the executescript transaction that must contain it.
         version_stmt = (
-            "INSERT OR REPLACE INTO vault_meta (key, value)"
-            f" VALUES ('schema_version', '{number}');"
+            f"INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('schema_version', '{number}');"  # noqa: S608
         )
         try:
             if fk_off:
@@ -149,6 +189,126 @@ async def _upload(storage, local: Path) -> None:
     )
 
 
+async def _create_remote_if_missing(storage, local: Path) -> bool:
+    """Create remote vault.db only while it still appears to be missing.
+
+    Creation has the same no-compare-and-swap limitation as replacement; the
+    post-upload read is the best available check that this writer's bytes are
+    the bytes now stored remotely. Returns True when this call uploaded the
+    file, False when an identical concurrent create already landed.
+    """
+    candidate_hash = _sha256(local.read_bytes())
+    if await storage.file_exists(VAULT_DB_FILE):
+        try:
+            existing = await storage.download_file(VAULT_DB_FILE)
+        except Exception as exc:
+            raise VaultDbError(f"vault.db creation race could not be inspected: {exc}") from exc
+        if _sha256(existing) == candidate_hash:
+            return False
+        raise VaultDbConflictError(
+            "vault.db creation conflict: remote copy appeared while the write was being prepared"
+        )
+    try:
+        await _upload(storage, local)
+    except Exception as upload_exc:
+        try:
+            written = await storage.download_file(VAULT_DB_FILE)
+        except Exception as exc:
+            logger.warning(
+                "vault.db creation upload failed and remote state could not be inspected: %s",
+                exc,
+            )
+            raise upload_exc
+        if _sha256(written) == candidate_hash:
+            logger.warning(
+                "vault.db creation upload raised after the bytes landed; treating it as committed: %s",
+                upload_exc,
+            )
+            return True
+        raise VaultDbConflictError(
+            "vault.db creation conflict: remote copy changed during the write"
+        ) from upload_exc
+    try:
+        written = await storage.download_file(VAULT_DB_FILE)
+    except Exception as exc:
+        logger.warning(
+            "vault.db creation was acknowledged but post-write verification failed: %s",
+            exc,
+        )
+        return True
+    if _sha256(written) != candidate_hash:
+        raise VaultDbConflictError(
+            "vault.db creation conflict: remote copy changed during the write"
+        )
+    return True
+
+
+async def _replace_remote_if_unchanged(storage, local: Path, original: bytes, operation: str) -> None:
+    """Replace remote vault.db only while its bytes still match ``original``.
+
+    The storage-provider interface has no compare-and-swap/etag operation, so
+    this is best-effort optimistic concurrency rather than a closed race: the
+    pre-upload read proves the writer is current at that instant, and a
+    successful post-upload read catches an overlapping write that committed
+    during the upload. A write that commits only after the verification read
+    remains a documented cross-instance limit. Because the provider already
+    acknowledged the upload, a verification transport failure is logged but
+    does not convert the committed mutation into a false failure.
+    """
+    original_hash = _sha256(original)
+    candidate_hash = _sha256(local.read_bytes())
+    try:
+        current = await storage.download_file(VAULT_DB_FILE)
+    except Exception as exc:
+        raise VaultDbError(
+            f"vault.db {operation} aborted: remote state could not be verified before write: {exc}"
+        ) from exc
+    if _sha256(current) != original_hash:
+        raise VaultDbConflictError(
+            f"vault.db {operation} conflict: remote copy changed while the write was being prepared"
+        )
+
+    try:
+        await _upload(storage, local)
+    except Exception as upload_exc:
+        try:
+            written = await storage.download_file(VAULT_DB_FILE)
+        except Exception as exc:
+            logger.warning(
+                "vault.db %s upload failed and remote state could not be inspected: %s",
+                operation,
+                exc,
+            )
+            raise upload_exc
+        written_hash = _sha256(written)
+        if written_hash == candidate_hash:
+            logger.warning(
+                "vault.db %s upload raised after the bytes landed; treating it as committed: %s",
+                operation,
+                upload_exc,
+            )
+            return
+        if written_hash != original_hash:
+            raise VaultDbConflictError(
+                f"vault.db {operation} conflict: remote copy changed during the write"
+            ) from upload_exc
+        raise upload_exc
+
+    try:
+        written = await storage.download_file(VAULT_DB_FILE)
+    except Exception as exc:
+        logger.warning(
+            "vault.db %s was acknowledged but post-write verification failed: %s",
+            operation,
+            exc,
+        )
+        return
+    if _sha256(written) != candidate_hash:
+        raise VaultDbConflictError(
+            f"vault.db {operation} conflict: remote copy changed during the write"
+        )
+
+
 async def ensure_remote(storage) -> dict:
     """Create or verify+migrate the vault DB in the tenant's storage.
 
@@ -156,7 +316,9 @@ async def ensure_remote(storage) -> dict:
     migrations), and re-uploaded only if its schema_version advanced. A
     missing file is created at the current schema version and uploaded. An
     existing file that fails to open raises ``VaultDbError`` — the remote
-    copy is never overwritten or destroyed.
+    copy is never overwritten or destroyed. Creation and migration use the
+    same optimistic remote-byte checks as ``mutate_remote`` and raise
+    ``VaultDbConflictError`` when a competing remote write is detected.
 
     Returns ``{"success": True, "state": ..., "schema_version": int,
     "path": VAULT_DB_FILE}`` where state is ``created`` | ``verified`` |
@@ -178,28 +340,21 @@ async def ensure_remote(storage) -> dict:
                     f"Existing vault.db failed to open: {exc}"
                 ) from exc
             after = schema_version(conn)
+            if after > before:
+                try:
+                    _advance_mutation_version(conn)
+                    conn.commit()
+                except (sqlite3.Error, VaultDbError) as exc:
+                    conn.rollback()
+                    checkpoint_and_close(conn)
+                    if isinstance(exc, VaultDbError):
+                        raise
+                    raise VaultDbError(
+                        f"vault.db migration version update failed: {exc}"
+                    ) from exc
             checkpoint_and_close(conn)
             if after > before:
-                # Provider API has no atomic rename: remove the stale copy,
-                # upload the migrated one, and restore the original on
-                # failure so a retry can never lose tenant data.
-                await storage.delete_file(VAULT_DB_FILE)
-                try:
-                    await _upload(storage, local)
-                except Exception:
-                    try:
-                        await storage.upload_file(
-                            file_content=original,
-                            destination_path=SYSTEM_FOLDER,
-                            filename=VAULT_DB_FILENAME,
-                            mime_type=VAULT_DB_MIME,
-                        )
-                    except Exception:
-                        logger.critical(
-                            "vault.db migration upload failed AND restore "
-                            "failed — local copy retained in %s", workdir
-                        )
-                    raise
+                await _replace_remote_if_unchanged(storage, local, original, "migration")
                 state = "migrated"
             else:
                 state = "verified"
@@ -212,15 +367,17 @@ async def ensure_remote(storage) -> dict:
 
         conn = open_local(local)
         version = schema_version(conn)
+        _write_mutation_version(conn, 0)
+        conn.commit()
         checkpoint_and_close(conn)
         from app.sdk.vault.folders import ensure_vault_folders
 
         if not await ensure_vault_folders(storage, [SYSTEM_FOLDER]):
             raise VaultDbError(f"Failed to create vault system folder {SYSTEM_FOLDER}")
-        await _upload(storage, local)
+        created = await _create_remote_if_missing(storage, local)
         return {
             "success": True,
-            "state": "created",
+            "state": "created" if created else "verified",
             "schema_version": version,
             "path": VAULT_DB_FILE,
         }
@@ -261,13 +418,31 @@ async def mutate_remote(storage, work: Callable[[sqlite3.Connection], Any]) -> A
 
     The single write path for live vault data: pull the file, open it
     (pending migrations apply on open), mutate inside one commit, fold the
-    WAL, and upload the self-contained file back. If ``work`` raises, the
-    remote file is left untouched. If the re-upload fails, the original
-    remote bytes are restored so a retry never loses committed state.
+    WAL, and upload the self-contained file back. Every committed mutation
+    advances ``vault_meta.mutation_version`` in the same transaction as
+    ``work``. Before upload, the remote file's SHA-256 must still match the
+    bytes this writer downloaded; after upload, a successful verification
+    read must match this writer's result. A mismatch raises
+    ``VaultDbConflictError`` instead of silently reporting a stale
+    last-write-wins overwrite as success. If ``work`` raises, the remote
+    file is left untouched.
+
+    This is optimistic detection, not atomic compare-and-swap: the provider
+    interface does not expose etags or conditional writes, so an overlapping
+    writer that commits only after this writer's post-upload verification can
+    still overwrite it. Closing that cross-instance race requires
+    provider-native conditional-write support and is deliberately out of
+    scope for this minimal SDK hardening. If the verification read itself
+    fails after the provider acknowledged the upload, the mutation is treated
+    as committed and the verification failure is logged rather than falsely
+    reporting a write failure. If the upload call raises after the candidate
+    bytes landed, the post-failure read recognizes those bytes and treats the
+    write as committed rather than inviting a duplicate retry.
 
     Requires the file to already exist — provisioning (ensure_remote)
-    creates it. Per-call cost is one download + one upload, so callers
-    should batch mutations rather than call this per row.
+    creates it. Per-call cost is three downloads + one upload (initial,
+    pre-write freshness, post-write verification), so callers should batch
+    mutations rather than call this per row.
     """
     workdir = Path(tempfile.mkdtemp(prefix="semptify_vaultdb_"))
     local = workdir / VAULT_DB_FILENAME
@@ -283,31 +458,16 @@ async def mutate_remote(storage, work: Callable[[sqlite3.Connection], Any]) -> A
         except sqlite3.Error as exc:
             raise VaultDbError(f"vault.db failed to open: {exc}") from exc
         try:
+            base_version = _mutation_version(conn)
             result = work(conn)
+            _write_mutation_version(conn, base_version + 1)
             conn.commit()
         except Exception:
             conn.rollback()
             raise
         finally:
             checkpoint_and_close(conn)
-        await storage.delete_file(VAULT_DB_FILE)
-        try:
-            await _upload(storage, local)
-        except Exception:
-            try:
-                await storage.upload_file(
-                    file_content=original,
-                    destination_path=SYSTEM_FOLDER,
-                    filename=VAULT_DB_FILENAME,
-                    mime_type=VAULT_DB_MIME,
-                )
-            except Exception:
-                logger.critical(
-                    "vault.db write upload failed AND restore failed — "
-                    "local copy retained in %s",
-                    workdir,
-                )
-            raise
+        await _replace_remote_if_unchanged(storage, local, original, "mutation")
         return result
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

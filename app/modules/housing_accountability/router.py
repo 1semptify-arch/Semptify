@@ -895,8 +895,9 @@ async def _count_complaints(user_id: str) -> int:
 @accountability_router.get("/dashboard")
 async def get_dashboard(current_user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Unified dashboard summary using real database data."""
-    from app.models.models import Document, VaultItem
+    from app.models.models import VaultItem
     from app.services.timeline_store import list_events_for_user_id as _list_timeline_events
+    from app.services.vault_upload_service import get_vault_service
 
     user_id = current_user.user_id if current_user else "anonymous"
 
@@ -921,9 +922,11 @@ async def get_dashboard(current_user=Depends(get_current_user), db: AsyncSession
 
     incident_count = await count_incidents_for_user_id(user_id)
 
-    # Count documents
-    doc_result = await db.execute(select(func.count()).select_from(Document).where(Document.user_id == user_id))
-    doc_count = doc_result.scalar() or 0
+    # Count documents — the tenant's own vault.db is the only manifest.
+    try:
+        doc_count = len(await get_vault_service().get_user_documents(user_id))
+    except Exception:
+        doc_count = 0
 
     # Recent timeline events (already sorted newest event_date first)
     events = all_timeline_events[:5]

@@ -2,11 +2,11 @@
 {% from "components/ui_composer.html" import process_indicator with context %}
 {% from "components/fnav.html" import stage_intent with context %}
 
-{# Module Contract — intake:intake_upload_auto (pillar: record)
+{# Module Contract — document_center:dc_vault_intake (pillar: record)
    Function: the tenant adds a document; Semptify stores it in the vault,
-   reads it, and pulls out dates, amounts, and issues.
+   reads it in memory, and pulls out dates, amounts, and parties.
    Inputs: file (required), description, tags (optional)
-   Outputs: doc_id, document_type, issues_found, dates, amounts, parties, status
+   Outputs: id/vault_id, doc_type, issues_found, extracted_data, segments, status
    Preview: empty state = prompt copy; result = what was saved + what was found
    Actions: Add document — Guided Navigation Panel (.shell-side rail), gated on
             a chosen file; View your documents + Back to your home sit behind
@@ -120,7 +120,7 @@
 
     resultDiv.innerHTML = '<p>Reading the document…</p>';
 
-    fetch('/api/intake/upload/auto', {
+    fetch('/api/dc/intake/upload/auto', {
       method: 'POST',
       credentials: 'same-origin',
       body: formData,

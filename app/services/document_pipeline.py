@@ -1,12 +1,14 @@
 """
 Semptify 5.0 - Document Processing Pipeline
-Handles the full lifecycle: Upload → Analyze → Classify → Store → Cross-reference
+Handles the full lifecycle: Vault bytes → Analyze → Classify → Cross-reference.
 
-Enhanced with world-class document intelligence integration.
+Zero-possession boundary: this pipeline is an ephemeral, in-memory analysis
+service. It must not write tenant document bytes, extracted text, or analysis
+payloads to server-side files or database tables. Durable originals and
+extraction output belong in the user's vault/overlays.
 """
 
 import hashlib
-import json
 import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -16,16 +18,6 @@ from pathlib import Path
 from app.core.id_gen import make_id
 from app.core.utc import utc_now
 from app.services.azure_ai import DocumentType, ExtractedDocument, get_azure_ai
-
-try:
-    from sqlalchemy import select
-
-    from app.core.database import get_db_session
-    from app.models.models import DocumentPipelineIndex
-
-    HAS_DB_INDEX = True
-except Exception:
-    HAS_DB_INDEX = False
 
 logger = logging.getLogger(__name__)
 
@@ -54,16 +46,6 @@ try:
     HAS_MODULE_HUB = True
 except ImportError:
     HAS_MODULE_HUB = False
-
-# Import case auto-creation service for court documents
-try:
-    from app.services.case_auto_creation import (
-        process_document_for_case,
-    )
-
-    HAS_CASE_AUTO_CREATION = True
-except ImportError:
-    HAS_CASE_AUTO_CREATION = False
 
 
 class ProcessingStatus(StrEnum):
@@ -117,6 +99,10 @@ class TenancyDocument:
     analyzed_at: datetime | None = None
     title_updated_at: datetime | None = None  # Timestamp when title was last edited
 
+    # Vault linkage (optional; durable bytes live only in the user's vault)
+    vault_id: str | None = None
+    storage_provider: str | None = None
+
     def to_dict(self) -> dict:
         """Convert to dictionary for storage/API."""
         data = asdict(self)
@@ -151,133 +137,48 @@ class TenancyDocument:
 
 class DocumentPipeline:
     """
-    Document processing pipeline.
-    Manages the flow from upload to fully analyzed and cross-referenced document.
+    Ephemeral document processing pipeline.
+
+    The in-memory index is process-local compatibility state only. It is never
+    loaded from or written to server-side storage; vault-linked documents can
+    be re-read from the user's own storage when bytes are needed again.
     """
 
     def __init__(self, data_dir: str = "data/documents"):
+        # Constructor compatibility only: do not create, read, or write this path.
         self.data_dir = Path(data_dir)
-        self.data_dir.mkdir(parents=True, exist_ok=True)
         self.azure_ai = get_azure_ai()
-        self._db_index_loaded = False
-
-        # In-memory document index — persisted to PostgreSQL and mirrored to disk fallback.
         self._documents: dict[str, TenancyDocument] = {}
-        self._load_index_from_disk()
 
-        # If this is constructed outside an active event loop (common at startup),
-        # eagerly load the authoritative index from PostgreSQL.
-        try:
-            import asyncio
-
-            try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                asyncio.run(self._ensure_db_index_loaded())
-        except Exception as exc:
-            logger.debug("Startup DB index preload skipped: %s", exc)
-
-    def _load_index_from_disk(self):
-        """Load local fallback index from disk (best-effort)."""
-        index_file = self.data_dir / "index.json"
-        if index_file.exists():
-            try:
-                with open(index_file, encoding="utf-8") as f:
-                    data = json.load(f)
-                    for doc_id, doc_data in data.items():
-                        self._documents[doc_id] = TenancyDocument.from_dict(doc_data)
-                logger.info("Document index fallback loaded from local disk (%d docs)", len(self._documents))
-            except Exception as exc:
-                logger.warning("Local index load failed: %s", exc)
-
-    async def _ensure_db_index_loaded(self):
-        """Load persisted document metadata from PostgreSQL exactly once."""
-        if self._db_index_loaded:
-            return
-        if not HAS_DB_INDEX:
-            self._db_index_loaded = True
-            return
-        try:
-            async with get_db_session() as db:
-                result = await db.execute(select(DocumentPipelineIndex))
-                rows = result.scalars().all()
-                for row in rows:
-                    payload = json.loads(row.payload_json)
-                    self._documents[row.doc_id] = TenancyDocument.from_dict(payload)
-                logger.info("Document index loaded from PostgreSQL (%d docs)", len(self._documents))
-        except Exception as exc:
-            logger.warning("PostgreSQL index load failed, using fallback state: %s", exc)
-        self._db_index_loaded = True
-
-    async def _save_index(self, changed_doc: TenancyDocument | None = None):
+    async def ingest(
+        self,
+        user_id: str,
+        filename: str,
+        content: bytes,
+        mime_type: str,
+        *,
+        vault_id: str | None = None,
+        storage_provider: str | None = None,
+        storage_path: str | None = None,
+    ) -> TenancyDocument:
         """
-        Persist document index.
-        Writes local fallback index, then upserts metadata into PostgreSQL.
+        Register a document for ephemeral processing.
+
+        The bytes are used only to hash/size the in-memory record. They are not
+        written to disk. When ``vault_id`` is supplied it becomes the pipeline
+        document id so vault-first callers can use one stable identifier. Vault
+        documents are never collapsed by content hash here; vault upload owns
+        duplicate detection, and two vault objects must not misdirect overlays.
         """
-        data = {doc_id: doc.to_dict() for doc_id, doc in self._documents.items()}
-
-        # Local fallback copy for dev/offline recovery.
-        index_file = self.data_dir / "index.json"
-        try:
-            with open(index_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, default=str)
-        except Exception as exc:
-            logger.warning("Local index save failed: %s", exc)
-
-        if not HAS_DB_INDEX:
-            return
-
-        try:
-            async with get_db_session() as db:
-                docs_to_write = [changed_doc] if changed_doc else list(self._documents.values())
-                for doc in docs_to_write:
-                    payload_json = json.dumps(doc.to_dict(), default=str)
-                    result = await db.execute(
-                        select(DocumentPipelineIndex).where(DocumentPipelineIndex.doc_id == doc.id)
-                    )
-                    row = result.scalar_one_or_none()
-                    if row:
-                        row.user_id = doc.user_id
-                        row.payload_json = payload_json
-                    else:
-                        db.add(
-                            DocumentPipelineIndex(
-                                doc_id=doc.id,
-                                user_id=doc.user_id,
-                                payload_json=payload_json,
-                            )
-                        )
-                await db.commit()
-        except Exception as exc:
-            logger.warning("PostgreSQL index save failed (local copy kept): %s", exc)
-
-    async def ingest(self, user_id: str, filename: str, content: bytes, mime_type: str) -> TenancyDocument:
-        """
-        Ingest a new document into the pipeline.
-        Returns immediately with pending status, processing happens async.
-        Deduplicates by file hash - returns existing doc if already uploaded.
-        """
-        await self._ensure_db_index_loaded()
-
-        # Generate hash first to check for duplicates
         file_hash = hashlib.sha256(content).hexdigest()
 
-        # Check if this exact file already exists for this user
-        existing = self._find_by_hash(user_id, file_hash)
+        existing = None if vault_id else self._find_by_hash(user_id, file_hash)
         if existing:
-            # Return existing document instead of creating duplicate
             return existing
 
-        # Generate IDs
-        doc_id = make_id("doc")
+        doc_id = vault_id or make_id("doc")
+        vault_storage_path = storage_path or (f"vault://{vault_id}" if vault_id else "")
 
-        # Store file
-        user_dir = self.data_dir / user_id
-        user_dir.mkdir(exist_ok=True)
-        file_path = user_dir / f"{doc_id}_{filename}"
-        file_path.write_bytes(content)
-
-        # Create document record
         doc = TenancyDocument(
             id=doc_id,
             user_id=user_id,
@@ -285,14 +186,14 @@ class DocumentPipeline:
             file_hash=file_hash,
             mime_type=mime_type,
             file_size=len(content),
-            storage_path=str(file_path),
+            storage_path=vault_storage_path,
             status=ProcessingStatus.PENDING,
             uploaded_at=utc_now(),
+            vault_id=vault_id,
+            storage_provider=storage_provider,
         )
 
         self._documents[doc_id] = doc
-        await self._save_index(changed_doc=doc)
-
         return doc
 
     def _find_by_hash(self, user_id: str, file_hash: str) -> TenancyDocument | None:
@@ -302,32 +203,54 @@ class DocumentPipeline:
                 return doc
         return None
 
-    async def process(self, doc_id: str) -> TenancyDocument:
-        """
-        Process a document through the full pipeline.
-        1. Azure Document Intelligence (OCR)
-        2. AI Classification
-        3. Key information extraction
-        """
-        await self._ensure_db_index_loaded()
+    async def _resolve_storage_token(self, user_id: str) -> str | None:
+        """Resolve the user's storage token for a vault re-read, if available."""
+        try:
+            from app.core.auto_refresh import ensure_valid_token
+            from app.core.database import get_db_session
 
+            async with get_db_session() as db:
+                _, token_obj, _ = await ensure_valid_token(user_id, db)
+            return token_obj.access_token if token_obj else None
+        except Exception as exc:
+            logger.debug("Storage token resolution failed for vault re-read: %s", exc)
+            return None
+
+    async def _read_vault_content(self, doc: TenancyDocument) -> bytes:
+        """Read bytes back from the user's vault without persisting them here."""
+        if not doc.vault_id:
+            raise ValueError("Document content must be supplied or linked to a vault document")
+
+        from app.services.vault_upload_service import get_vault_service
+
+        access_token = await self._resolve_storage_token(doc.user_id)
+        content = await get_vault_service().get_document_content(doc.vault_id, access_token=access_token)
+        if content is None:
+            raise ValueError(f"Vault content unavailable for document: {doc.vault_id}")
+        return content
+
+    async def process(self, doc_id: str, *, content: bytes | None = None) -> TenancyDocument:
+        """
+        Process a document through the ephemeral pipeline.
+
+        Bytes may be supplied by the caller for the duration of this call. If
+        omitted, they are re-read from the linked vault document. Neither the
+        bytes nor the analysis payload are written to server-side storage.
+        """
         doc = self._documents.get(doc_id)
         if not doc:
             raise ValueError(f"Document not found: {doc_id}")
 
         doc.status = ProcessingStatus.ANALYZING
-        await self._save_index(changed_doc=doc)
 
         try:
-            # Read file content
-            content = Path(doc.storage_path).read_bytes()
+            if content is None:
+                content = await self._read_vault_content(doc)
 
-            # Analyze with Azure AI
             result: ExtractedDocument = await self.azure_ai.analyze_document(
                 content=content, filename=doc.filename, mime_type=doc.mime_type
             )
 
-            # Update document with results
             doc.doc_type = result.doc_type
             doc.confidence = result.confidence
             doc.title = result.title
@@ -340,16 +263,13 @@ class DocumentPipeline:
             doc.analyzed_at = result.analyzed_at
             doc.status = ProcessingStatus.CLASSIFIED
 
-        except Exception as e:
+        except Exception:
             doc.status = ProcessingStatus.FAILED
-            doc.summary = f"Processing failed: {str(e)}"
-
-        await self._save_index(changed_doc=doc)
+            doc.summary = "Processing failed"
 
         # Emit event to context loop
         if HAS_CONTEXT_LOOP and doc.status == ProcessingStatus.CLASSIFIED:
             try:
-                # Emit document uploaded event
                 context_loop.emit_event(
                     EventType.DOCUMENT_UPLOADED,
                     doc.user_id,
@@ -361,18 +281,15 @@ class DocumentPipeline:
                     source="document_pipeline",
                 )
 
-                # Emit analyzed event with details
                 context_loop.emit_event(
                     EventType.DOCUMENT_ANALYZED,
                     doc.user_id,
                     {
                         "document_id": doc.id,
                         "type": doc.doc_type.value if doc.doc_type else "unknown",
-                        "title": doc.title,
-                        "summary": doc.summary,
-                        "key_dates": doc.key_dates,
-                        "key_parties": doc.key_parties,
                         "confidence": doc.confidence,
+                        "key_dates_count": len(doc.key_dates or []),
+                        "key_parties_count": len(doc.key_parties or []),
                     },
                     source="document_pipeline",
                 )
@@ -382,21 +299,18 @@ class DocumentPipeline:
         # Route document to appropriate module via Module Hub
         if HAS_MODULE_HUB and doc.status == ProcessingStatus.CLASSIFIED:
             try:
-                # Build extracted data for module hub
                 extracted_data = {
                     "title": doc.title,
                     "summary": doc.summary,
                     "full_text": doc.full_text,
                 }
 
-                # Add key dates
                 if doc.key_dates:
                     for date_info in doc.key_dates:
                         if isinstance(date_info, dict):
                             desc = date_info.get("description", "").lower().replace(" ", "_")
                             extracted_data[desc] = date_info.get("date")
 
-                # Add key parties
                 if doc.key_parties:
                     for party_info in doc.key_parties:
                         if isinstance(party_info, dict):
@@ -404,18 +318,15 @@ class DocumentPipeline:
                             if role:
                                 extracted_data[f"{role}_name"] = party_info.get("name")
 
-                # Add key amounts
                 if doc.key_amounts:
                     for amount_info in doc.key_amounts:
                         if isinstance(amount_info, dict):
                             desc = amount_info.get("description", "amount").lower().replace(" ", "_")
                             extracted_data[desc] = amount_info.get("amount")
 
-                # Add key terms
                 if doc.key_terms:
                     extracted_data["key_terms"] = doc.key_terms
 
-                # Route to module
                 info_pack = await route_document_to_module(
                     user_id=doc.user_id,
                     document_id=doc.id,
@@ -430,73 +341,30 @@ class DocumentPipeline:
             except Exception as hub_err:
                 logger.error(f"Module hub routing failed: {hub_err}")
 
-        # Process document for case management (create or add to existing case)
-        if HAS_CASE_AUTO_CREATION and doc.status == ProcessingStatus.CLASSIFIED:
-            try:
-                doc_type_str = doc.doc_type.value if doc.doc_type else ""
-
-                # Process document - will either add to existing case or create new one
-                logger.info("🔍 Processing document for case management...")
-
-                result = await process_document_for_case(
-                    user_id=doc.user_id,
-                    document_id=doc.id,
-                    doc_type=doc_type_str,
-                    full_text=doc.full_text or "",
-                    key_dates=doc.key_dates,
-                    key_parties=doc.key_parties,
-                    key_amounts=doc.key_amounts,
-                    filename=doc.filename,
-                )
-
-                if result:
-                    action = result.get("action")
-                    case_data = result.get("case_data")
-                    summary = result.get("summary", "")
-
-                    if summary:
-                        logger.info(summary)
-
-                    # Emit appropriate event based on action
-                    if HAS_CONTEXT_LOOP and case_data:
-                        if action == "case_created":
-                            context_loop.emit_event(
-                                EventType.ACTION_TAKEN,
-                                doc.user_id,
-                                {
-                                    "action": "case_created",
-                                    "case_number": case_data.get("case_number"),
-                                    "source": "document_intake",
-                                    "document_id": doc.id,
-                                    "case_type": case_data.get("case_type"),
-                                    "plaintiff": case_data.get("plaintiff", {}).get("name"),
-                                },
-                                source="document_pipeline",
-                            )
-                        elif action == "document_added":
-                            context_loop.emit_event(
-                                EventType.ACTION_TAKEN,
-                                doc.user_id,
-                                {
-                                    "action": "document_added_to_case",
-                                    "case_number": case_data.get("case_number"),
-                                    "source": "document_intake",
-                                    "document_id": doc.id,
-                                    "evidence_count": len(case_data.get("evidence", [])),
-                                    "needs_evaluation": True,
-                                },
-                                source="document_pipeline",
-                            )
-            except Exception as case_err:
-                logger.error(f"Case processing failed: {case_err}")
-                logger.error(f"⚠️ Case processing failed: {case_err}")
-
         return doc
 
-    async def ingest_and_process(self, user_id: str, filename: str, content: bytes, mime_type: str) -> TenancyDocument:
-        """Convenience method: ingest and process in one call."""
-        doc = await self.ingest(user_id, filename, content, mime_type)
-        return await self.process(doc.id)
+    async def ingest_and_process(
+        self,
+        user_id: str,
+        filename: str,
+        content: bytes,
+        mime_type: str,
+        *,
+        vault_id: str | None = None,
+        storage_provider: str | None = None,
+        storage_path: str | None = None,
+    ) -> TenancyDocument:
+        """Convenience method: ingest and process in one ephemeral call."""
+        doc = await self.ingest(
+            user_id,
+            filename,
+            content,
+            mime_type,
+            vault_id=vault_id,
+            storage_provider=storage_provider,
+            storage_path=storage_path,
+        )
+        return await self.process(doc.id, content=content)
 
     def get_document(self, doc_id: str) -> TenancyDocument | None:
         """Get a document by ID."""
@@ -601,8 +469,6 @@ class DocumentPipeline:
         - Action items with deadlines
         - Urgency assessment
         """
-        await self._ensure_db_index_loaded()
-
         doc = self._documents.get(doc_id)
         if not doc:
             return None
@@ -626,7 +492,6 @@ class DocumentPipeline:
             doc.intelligence_result = result.to_dict()
             doc.urgency_level = result.urgency.value
             doc.action_items = [a.to_dict() for a in result.action_items]
-            await self._save_index(changed_doc=doc)
 
             return result.to_dict()
 
@@ -640,8 +505,6 @@ class DocumentPipeline:
 
         Returns documents sorted by urgency level.
         """
-        await self._ensure_db_index_loaded()
-
         urgent_docs = []
 
         for doc in self.get_user_documents(user_id):

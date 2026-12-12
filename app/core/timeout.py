@@ -30,7 +30,9 @@ class TimeoutMiddleware(BaseHTTPMiddleware):
         "/api/court-packet": 180.0,  # PDF generation is slow
         "/api/research": 90.0,  # Research aggregation
         "/api/extraction": 60.0,  # Document extraction
-        "/api/intake/upload": 120.0,  # Full upload pipeline (notarize+vault+OCR+classify)
+        "/api/intake/upload": 120.0,  # Legacy full upload pipeline (non-MVP only)
+        "/api/dc/intake/upload": 120.0,  # Vault-first upload pipeline (notarize+vault+OCR+classify)
+        "/api/dc/intake/process": 120.0,  # Reprocess existing vault bytes in memory
         "/onboarding/api/vault/verify": 180.0,  # Onboarding vault setup does the same upload pipeline
         "/storage/callback": 60.0,  # OAuth token exchange with external providers
         "/storage/auth": 60.0,  # OAuth redirect initiation

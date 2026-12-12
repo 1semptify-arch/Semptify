@@ -28,6 +28,14 @@ We optimize for one thing: **clarity under stress.**
 
 We never want to profit from other people's desperation. If this site was not needed, that would be the best possible outcome. We build it anyway, because it is needed, and because it is the right thing to do.
 
+### The overhead inversion (Brad, 2026-12-08 — binding)
+
+Because we sell nothing, log nothing, and run no advertising or promotion, we carry none of the machinery other software is built around — no analytics pipelines, no growth loops, no engagement optimization, no collection infrastructure. That machinery is most of what normal software spends its complexity budget on. Ours is freed.
+
+The freed effort is not savings — it is reassigned. It goes into the only things that reduce Time to Real Help: faster paths, clearer navigation, better toolbars, fewer clicks, fewer words, less confusion at 11pm on a cracked phone screen.
+
+Design consequence: when evaluating any feature, never ask "does this help the platform." There is no platform interest. Ask only: does the user in crisis get to the right help faster? If a choice is ever between our convenience as builders and the user's speed to help, the user wins — we have no other master to serve.
+
 ---
 
 ## Who we are building for

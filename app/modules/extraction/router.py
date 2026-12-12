@@ -119,19 +119,13 @@ async def extract_from_vault_documents(
     """
     Extract form fields from all documents in user's vault.
 
-    This pulls documents from the vault storage and extracts
-    form-ready data from their content.
+    Zero-possession: the manifest is the tenant's own vault.db and extracted
+    text lives in the tenant's DOCUMENT_EXTRACTION overlays, read through the
+    Document Center public surface.
     """
-    from sqlalchemy import select
+    from app.services.vault_upload_service import get_vault_service
 
-    from app.core.database import get_db_session
-    from app.models.models import Document
-
-    # Get user's documents
-    async with get_db_session() as session:
-        query = select(Document).where(Document.user_id == user.user_id)
-        result = await session.execute(query)
-        documents = result.scalars().all()
+    documents = await get_vault_service().get_user_documents(user.user_id)
 
     if not documents:
         return {
@@ -140,21 +134,25 @@ async def extract_from_vault_documents(
             "extraction": None,
         }
 
-    # Prepare documents for extraction
+    # Prepare documents for extraction — text comes from each document's
+    # first-read extraction overlay when present.
+    from app.modules.document_center.public import read_summary
+
     docs = []
     for doc in documents:
-        # Get document text - from content field or OCR result
         text = ""
-        if hasattr(doc, "extracted_text") and doc.extracted_text:
-            text = doc.extracted_text
-        elif hasattr(doc, "content") and doc.content:
-            text = doc.content
-        elif hasattr(doc, "description") and doc.description:
+        try:
+            summary = await read_summary(user.user_id, doc.vault_id)
+        except Exception:
+            summary = None
+        if summary and summary.get("read"):
+            text = str(summary["read"].get("text") or "")
+        if not text and doc.description:
             text = doc.description
 
         docs.append(
             {
-                "filename": doc.original_filename or doc.filename,
+                "filename": doc.filename or doc.safe_filename,
                 "text": text,
                 "type": doc.document_type,
             }

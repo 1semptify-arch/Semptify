@@ -51,7 +51,14 @@ def require_request_user_id(request: Request) -> str:
     return user_id
 
 
-def raise_for_storage_error(exc: Exception, *, default_detail: str = "Storage error") -> NoReturn:
+STORAGE_RECONNECT_DETAIL = "Your storage connection needs to be renewed. Please reconnect and try again."
+STORAGE_PERMISSION_DETAIL = (
+    "Your storage didn't allow that action. Reconnect your storage or check its permissions, then try again."
+)
+DEFAULT_STORAGE_ERROR_DETAIL = "Something went wrong with your storage. Please try again."
+
+
+def raise_for_storage_error(exc: Exception, *, default_detail: str = DEFAULT_STORAGE_ERROR_DETAIL) -> NoReturn:
     """Translate a storage-layer exception into an ``HTTPException``.
 
     Call this inside the ``except`` block that wraps a storage
@@ -61,19 +68,26 @@ def raise_for_storage_error(exc: Exception, *, default_detail: str = "Storage er
     * 401 -- authentication / token problems
     * 403 -- permission / forbidden problems
     * 500 -- everything else
+
+    Provider exception text can contain tokens, hostnames, file paths, or
+    user filenames.  It is used only for classification, never embedded in
+    the client response.  ``default_detail`` must be static, user-safe text.
+    Exception chaining is suppressed so callers that serialize tracebacks do
+    not accidentally expose the original provider error.
     """
     error_msg = str(exc)
+    safe_default_detail = (default_detail or DEFAULT_STORAGE_ERROR_DETAIL).strip() or DEFAULT_STORAGE_ERROR_DETAIL
     if "401" in error_msg or "Unauthorized" in error_msg or "access" in error_msg.lower():
         raise HTTPException(
             status_code=401,
-            detail=f"Storage authentication failed: {error_msg}",
-        )
+            detail=STORAGE_RECONNECT_DETAIL,
+        ) from None
     if "403" in error_msg or "Forbidden" in error_msg:
         raise HTTPException(
             status_code=403,
-            detail=f"Storage access denied: {error_msg}",
-        )
+            detail=STORAGE_PERMISSION_DETAIL,
+        ) from None
     raise HTTPException(
         status_code=500,
-        detail=f"{default_detail}: {error_msg}",
-    )
+        detail=safe_default_detail,
+    ) from None

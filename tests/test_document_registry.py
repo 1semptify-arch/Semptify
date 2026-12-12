@@ -7,7 +7,7 @@ Tests cover:
 - Duplicate detection
 - Chain of custody tracking
 - Forgery detection and flagging
-- Case number linking
+- Disabled server-side case linking boundary
 - Document retrieval and search
 - API endpoints
 
@@ -23,6 +23,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.cookie_auth import sign_user_id
+from app.core.oauth_token_manager import OAuthToken, token_manager
 from app.main import create_app
 from app.services.document_registry import (
     CustodyAction,
@@ -42,15 +44,54 @@ from app.services.document_registry import (
 # =============================================================================
 
 
+@pytest.fixture(autouse=True)
+def setup_test_database():
+    """Registry tests do not touch the database; skip the global schema setup."""
+    yield
+
+
 @pytest.fixture
 def app():
     """Create test application."""
     return create_app()
 
 
+OWNER_USER_ID = "GUowner123"
+OTHER_USER_ID = "GUother123"
+ADMIN_TEST_TOKEN = "registry-test-admin-token"
+
+
+def _make_authenticated_client(app, user_id: str) -> TestClient:
+    """Create a client with a valid signed cookie and in-memory provider token."""
+    token_manager.store_token(
+        user_id,
+        OAuthToken(
+            access_token="mock-access-token",
+            refresh_token="mock-refresh-token",
+            expires_at=None,
+            provider="google_drive",
+        ),
+    )
+    return TestClient(app, cookies={"semptify_uid": sign_user_id(user_id)})
+
+
 @pytest.fixture
 def client(app):
-    """Create test client."""
+    """Create a test client authenticated as the registry owner."""
+    yield _make_authenticated_client(app, OWNER_USER_ID)
+    token_manager.remove_token(OWNER_USER_ID)
+
+
+@pytest.fixture
+def other_client(app):
+    """Create a test client authenticated as a different tenant."""
+    yield _make_authenticated_client(app, OTHER_USER_ID)
+    token_manager.remove_token(OTHER_USER_ID)
+
+
+@pytest.fixture
+def anon_client(app):
+    """Create an unauthenticated test client."""
     return TestClient(app)
 
 
@@ -132,7 +173,7 @@ class TestHashGenerator:
         content_hash = HashGenerator.content_hash(sample_content)
         metadata_hash = HashGenerator.metadata_hash(metadata)
 
-        with patch("app.services.document_registry.get_settings") as mock_get_settings:
+        with patch("app.core.key_derivation.get_settings") as mock_get_settings:
             mock_get_settings.return_value = SimpleNamespace(secret_key="fixed-secret")
             combined = HashGenerator.combined_hash(content_hash, metadata_hash, doc_id)
 
@@ -218,7 +259,7 @@ class TestDocumentRegistration:
         assert result.status == DocumentStatus.ORIGINAL
 
     def test_register_with_case_number(self, fresh_registry, sample_content):
-        """Should store case number with registered document."""
+        """Case numbers are accepted for compatibility but never retained."""
         result = fresh_registry.register_document(
             user_id="user_123",
             content=sample_content,
@@ -226,7 +267,7 @@ class TestDocumentRegistration:
             mime_type="application/pdf",
             case_number="19HA-CV-24-12345",
         )
-        assert result.case_number == "19HA-CV-24-12345"
+        assert result.case_number is None
 
     def test_register_assigns_timestamp(self, fresh_registry, sample_content):
         """Registration should assign creation timestamp."""
@@ -256,11 +297,11 @@ class TestDocumentRegistration:
         assert result.combined_hash is not None
 
     def test_register_stores_file_info(self, fresh_registry, sample_content):
-        """Registration should store file information."""
+        """Registration stores operational file metadata but not the original filename."""
         result = fresh_registry.register_document(
             user_id="user_123", content=sample_content, filename="evidence.pdf", mime_type="application/pdf"
         )
-        assert result.original_filename == "evidence.pdf"
+        assert result.original_filename == ""
         assert result.mime_type == "application/pdf"
         assert result.file_size == len(sample_content)
 
@@ -280,7 +321,7 @@ class TestDuplicateDetection:
         )
 
         duplicate = fresh_registry.register_document(
-            user_id="user_456", content=sample_content, filename="copy.pdf", mime_type="application/pdf"
+            user_id="user_123", content=sample_content, filename="copy.pdf", mime_type="application/pdf"
         )
 
         assert duplicate.is_duplicate is True
@@ -308,7 +349,7 @@ class TestDuplicateDetection:
         )
 
         duplicate = fresh_registry.register_document(
-            user_id="user_789", content=sample_content, filename="another_copy.pdf", mime_type="application/pdf"
+            user_id="user_123", content=sample_content, filename="another_copy.pdf", mime_type="application/pdf"
         )
 
         assert duplicate.original_document_id == original.document_id
@@ -320,7 +361,7 @@ class TestDuplicateDetection:
         )
 
         dup1 = fresh_registry.register_document(
-            user_id="user_456", content=sample_content, filename="copy1.pdf", mime_type="application/pdf"
+            user_id="user_123", content=sample_content, filename="copy1.pdf", mime_type="application/pdf"
         )
 
         # Check that first duplicate is tracked
@@ -345,9 +386,7 @@ class TestIntegrityVerification:
 
         result = fresh_registry.verify_integrity(doc_id=registered.document_id, content=sample_content)
 
-        # After a tampered check on a duplicate, the original's status might change
-        # So we just check it's either VERIFIED or still valid
-        assert result in [IntegrityStatus.VERIFIED, IntegrityStatus.TAMPERED, IntegrityStatus.METADATA_CHANGED]
+        assert result == IntegrityStatus.VERIFIED
 
     def test_detect_modified_document(self, fresh_registry, sample_content):
         """Modified document should fail integrity check."""
@@ -366,32 +405,10 @@ class TestIntegrityVerification:
             user_id="user_123", content=sample_content, filename="test.pdf", mime_type="application/pdf"
         )
 
-        # The implementation computes metadata_hash from utc_now().isoformat()
-        # at registration time, but stores registered_at via a separate
-        # utc_now() call (dataclass default_factory). verify_integrity
-        # reconstructs the metadata using doc.registered_at.isoformat(), so a
-        # sub-tick timestamp difference makes the metadata-hash check fire
-        # first (returning METADATA_CHANGED) before the combined-hash check
-        # runs. To isolate the combined-hash corruption path, recompute the
-        # metadata_hash the same way verify_integrity does and realign the
-        # stored combined_hash so only the combined hash is corrupted below.
-        metadata = {
-            "document_id": registered.document_id,
-            "filename": registered.original_filename,
-            "file_size": registered.file_size,
-            "mime_type": registered.mime_type,
-            "user_id": registered.user_id,
-            "case_number": registered.case_number,
-            "registered_at": registered.registered_at.isoformat(),
-        }
-        registered.metadata_hash = HashGenerator.metadata_hash(metadata)
-        registered.combined_hash = HashGenerator.combined_hash(
-            registered.content_hash, registered.metadata_hash, registered.document_id
-        )
-        fresh_registry._documents[registered.document_id] = registered
-
-        # Simulate tampering with the stored integrity hash only
+        # Simulate tampering with the stored integrity hash only. Registration
+        # and verification now use the same privacy-safe metadata preimage.
         registered.combined_hash = "0" * 64
+        fresh_registry._documents[registered.document_id] = registered
 
         result = fresh_registry.verify_integrity(doc_id=registered.document_id, content=sample_content)
 
@@ -491,10 +508,10 @@ class TestForgeryDetection:
 
 
 class TestCaseNumberAssociation:
-    """Tests for linking documents to case numbers."""
+    """Server-side case linking is disabled; these tests pin that boundary."""
 
     def test_associate_case(self, fresh_registry, sample_content):
-        """Should associate document with case number."""
+        """Case association is refused and no case number is retained."""
         registered = fresh_registry.register_document(
             user_id="user_123", content=sample_content, filename="evidence.pdf", mime_type="application/pdf"
         )
@@ -503,12 +520,12 @@ class TestCaseNumberAssociation:
             doc_id=registered.document_id, case_number="19HA-CV-24-12345", actor="attorney_123"
         )
 
-        assert result is True
+        assert result is False
         doc = fresh_registry.get_document(registered.document_id)
-        assert doc.case_number == "19HA-CV-24-12345"
+        assert doc.case_number is None
 
     def test_change_case_association(self, fresh_registry, sample_content):
-        """Should change case association."""
+        """Compatibility case input cannot be replaced or changed server-side."""
         registered = fresh_registry.register_document(
             user_id="user_123",
             content=sample_content,
@@ -517,13 +534,14 @@ class TestCaseNumberAssociation:
             case_number="OLD-CASE-001",
         )
 
-        fresh_registry.associate_case(doc_id=registered.document_id, case_number="NEW-CASE-002", actor="user_123")
+        result = fresh_registry.associate_case(doc_id=registered.document_id, case_number="NEW-CASE-002", actor="user_123")
 
+        assert result is False
         doc = fresh_registry.get_document(registered.document_id)
-        assert doc.case_number == "NEW-CASE-002"
+        assert doc.case_number is None
 
     def test_get_documents_by_case(self, fresh_registry, sample_content):
-        """Should retrieve all documents for a case."""
+        """Case lookup is empty because server-side case indexes are disabled."""
         fresh_registry.register_document(
             user_id="user_123",
             content=sample_content,
@@ -541,7 +559,7 @@ class TestCaseNumberAssociation:
         )
 
         case_docs = fresh_registry.get_documents_by_case("CASE-001")
-        assert len(case_docs) == 2
+        assert case_docs == []
 
     def test_associate_nonexistent_document(self, fresh_registry):
         """Should handle associating nonexistent document."""
@@ -652,7 +670,7 @@ class TestDocumentRetrieval:
         )
 
         fresh_registry.register_document(
-            user_id="user_456", content=sample_content, filename="copy1_dup_test.pdf", mime_type="application/pdf"
+            user_id="user_123", content=sample_content, filename="copy1_dup_test.pdf", mime_type="application/pdf"
         )
 
         duplicates = fresh_registry.get_duplicates(original.document_id)
@@ -692,7 +710,7 @@ class TestRegistryStatistics:
             user_id="user_123", content=b"other content", filename="doc2.pdf", mime_type="application/pdf"
         )
         fresh_registry.register_document(
-            user_id="user_456",
+            user_id="user_123",
             content=sample_content,  # Duplicate
             filename="duplicate.pdf",
             mime_type="application/pdf",
@@ -716,7 +734,7 @@ class TestRegistryAPIEndpoints:
     def test_register_document_endpoint(self, client):
         """POST /api/registry/register should register a document."""
         files = {"file": ("test.pdf", b"Test PDF content", "application/pdf")}
-        data = {"user_id": "user_123"}
+        data = {"user_id": OWNER_USER_ID}
 
         response = client.post("/api/registry/register", files=files, data=data)
 
@@ -728,19 +746,20 @@ class TestRegistryAPIEndpoints:
     def test_register_with_case_number_endpoint(self, client):
         """Registration should accept case number."""
         files = {"file": ("test.pdf", b"Test PDF content", "application/pdf")}
-        data = {"user_id": "user_123", "case_number": "19HA-CV-24-12345"}
+        data = {"user_id": OWNER_USER_ID, "case_number": "19HA-CV-24-12345"}
 
         response = client.post("/api/registry/register", files=files, data=data)
 
         assert response.status_code == 200
         result = response.json()
         assert "document_id" in result
+        assert "19HA-CV-24-12345" not in response.text
 
     def test_verify_document_endpoint(self, client):
         """POST /api/registry/documents/{doc_id}/verify should verify integrity."""
         # First register a document
         files = {"file": ("test.pdf", b"Original content", "application/pdf")}
-        data = {"user_id": "user_123"}
+        data = {"user_id": OWNER_USER_ID}
         register_response = client.post("/api/registry/register", files=files, data=data)
         doc_id = register_response.json()["document_id"]
 
@@ -756,40 +775,38 @@ class TestRegistryAPIEndpoints:
         """GET /api/registry/documents/{doc_id} should return document info."""
         # Register a document first
         files = {"file": ("test.pdf", b"Test content", "application/pdf")}
-        data = {"user_id": "user_123"}
+        data = {"user_id": OWNER_USER_ID}
         register_response = client.post("/api/registry/register", files=files, data=data)
         doc_id = register_response.json()["document_id"]
 
         # Get document
         response = client.get(f"/api/registry/documents/{doc_id}")
 
-        assert response.status_code in [200, 401]
-        if response.status_code == 200:
-            result = response.json()
-            assert result["document_id"] == doc_id
+        assert response.status_code == 200
+        result = response.json()
+        assert result["document_id"] == doc_id
 
     def test_get_custody_chain_endpoint(self, client):
         """GET /api/registry/documents/{doc_id}/custody should return custody chain."""
         # Register a document
         files = {"file": ("test.pdf", b"Test content for custody", "application/pdf")}
-        data = {"user_id": "user_123"}
+        data = {"user_id": OWNER_USER_ID}
         register_response = client.post("/api/registry/register", files=files, data=data)
         doc_id = register_response.json()["document_id"]
 
         # Get custody chain
         response = client.get(f"/api/registry/documents/{doc_id}/custody")
 
-        assert response.status_code in [200, 401]
-        if response.status_code == 200:
-            result = response.json()
-            assert isinstance(result, list)
-            assert len(result) >= 1
+        assert response.status_code == 200
+        result = response.json()
+        assert isinstance(result, list)
+        assert len(result) >= 1
 
     def test_flag_document_endpoint(self, client):
         """POST /api/registry/documents/{doc_id}/flag should flag for review."""
         # Register a document
         files = {"file": ("test.pdf", b"Test content for flagging", "application/pdf")}
-        data = {"user_id": "user_123"}
+        data = {"user_id": OWNER_USER_ID}
         register_response = client.post("/api/registry/register", files=files, data=data)
         doc_id = register_response.json()["document_id"]
 
@@ -799,13 +816,215 @@ class TestRegistryAPIEndpoints:
 
         assert response.status_code == 200
 
-    def test_get_stats_endpoint(self, client):
-        """GET /api/registry/stats should return statistics."""
-        response = client.get("/api/registry/stats")
+    def test_get_stats_endpoint(self, anon_client, monkeypatch):
+        """GET /api/registry/stats should return statistics to admin ops only."""
+        monkeypatch.setenv("ADMIN_TOKEN", ADMIN_TEST_TOKEN)
+        response = anon_client.get("/api/registry/stats", headers={"Authorization": f"Bearer {ADMIN_TEST_TOKEN}"})
 
         assert response.status_code == 200
         result = response.json()
         assert "total_documents" in result
+
+    def test_case_endpoints_are_explicitly_disabled(self, client):
+        """Server-side case association/listing endpoints return 410 Gone."""
+        response = client.post(
+            "/api/registry/documents/SEM-2026-000001-ABCD/case",
+            json={"case_number": "CASE-001"},
+        )
+        assert response.status_code == 410
+
+        response = client.get("/api/registry/cases")
+        assert response.status_code == 410
+
+        response = client.get("/api/registry/cases/CASE-001/documents")
+        assert response.status_code == 410
+
+
+# =============================================================================
+# API Authorization Tests
+# =============================================================================
+
+
+class TestRegistryAPIAuthorization:
+    """Authorization regression tests for registry metadata endpoints."""
+
+    def test_protected_endpoints_fail_closed_without_auth(self, anon_client, fresh_registry):
+        """Unauthenticated callers cannot register, verify, inspect, flag, or enumerate metadata."""
+        doc = fresh_registry.register_document(
+            user_id=OWNER_USER_ID,
+            content=b"protected registry content",
+            filename="protected.pdf",
+            mime_type="application/pdf",
+        )
+        files = {"file": ("protected.pdf", b"protected registry content", "application/pdf")}
+
+        response = anon_client.post("/api/registry/register", files=files, data={"user_id": OWNER_USER_ID})
+        assert response.status_code == 401
+
+        response = anon_client.post(f"/api/registry/documents/{doc.document_id}/verify", files=files)
+        assert response.status_code == 401
+
+        response = anon_client.get(f"/api/registry/documents/{doc.document_id}/verify")
+        assert response.status_code == 401
+
+        response = anon_client.get(f"/api/registry/documents/{doc.document_id}/hash")
+        assert response.status_code == 401
+
+        response = anon_client.post(f"/api/registry/documents/{doc.document_id}/flag", json={"reason": "review"})
+        assert response.status_code == 401
+
+        for path in ("/api/registry/flagged", "/api/registry/quarantined", "/api/registry/stats"):
+            response = anon_client.get(path)
+            assert response.status_code == 401
+            assert doc.content_hash not in response.text
+
+    def test_registration_uses_authenticated_owner_when_user_id_omitted(self, client, fresh_registry):
+        """The signed-in session, not a form field, is the registry owner identity."""
+        files = {"file": ("owned.pdf", b"owned registration content", "application/pdf")}
+
+        response = client.post("/api/registry/register", files=files, data={})
+
+        assert response.status_code == 200
+        doc_id = response.json()["document_id"]
+        assert fresh_registry.get_document(doc_id).user_id == OWNER_USER_ID
+
+    def test_registration_rejects_spoofed_user_id(self, client, fresh_registry):
+        """A legacy user_id form value cannot register metadata into another tenant's partition."""
+        before = set(fresh_registry._documents)
+        files = {"file": ("spoof.pdf", b"spoofed registration content", "application/pdf")}
+
+        response = client.post("/api/registry/register", files=files, data={"user_id": OTHER_USER_ID})
+
+        assert response.status_code == 403
+        assert set(fresh_registry._documents) == before
+
+    def test_cross_tenant_verify_hash_and_flag_fail_closed(self, other_client, fresh_registry):
+        """Another tenant receives no document metadata or mutation access."""
+        doc = fresh_registry.register_document(
+            user_id=OWNER_USER_ID,
+            content=b"cross tenant protected content",
+            filename="owner-only.pdf",
+            mime_type="application/pdf",
+        )
+        original_status = doc.status
+        original_integrity = doc.integrity_status
+        original_last_accessed_at = doc.last_accessed_at
+        original_custody_len = len(doc.custody_chain)
+        files = {"file": ("owner-only.pdf", b"cross tenant protected content", "application/pdf")}
+
+        responses = [
+            other_client.post(f"/api/registry/documents/{doc.document_id}/verify", files=files),
+            other_client.get(f"/api/registry/documents/{doc.document_id}/verify"),
+            other_client.get(f"/api/registry/documents/{doc.document_id}/hash"),
+            other_client.post(f"/api/registry/documents/{doc.document_id}/flag", json={"reason": "review"}),
+        ]
+
+        assert [response.status_code for response in responses] == [403, 403, 403, 403]
+        for response in responses:
+            assert doc.content_hash not in response.text
+            assert doc.combined_hash not in response.text
+
+        stored = fresh_registry._documents[doc.document_id]
+        assert stored.status == original_status
+        assert stored.integrity_status == original_integrity
+        assert stored.last_accessed_at == original_last_accessed_at
+        assert len(stored.custody_chain) == original_custody_len
+
+    def test_owner_can_verify_hash_and_flag_own_document(self, client, fresh_registry):
+        """The document owner retains verify/hash/flag access."""
+        doc = fresh_registry.register_document(
+            user_id=OWNER_USER_ID,
+            content=b"owner verification content",
+            filename="owned.pdf",
+            mime_type="application/pdf",
+        )
+        files = {"file": ("owned.pdf", b"owner verification content", "application/pdf")}
+
+        verify_response = client.post(f"/api/registry/documents/{doc.document_id}/verify", files=files)
+        assert verify_response.status_code == 200
+        assert verify_response.json()["verified"] is True
+
+        integrity_response = client.get(f"/api/registry/documents/{doc.document_id}/verify")
+        assert integrity_response.status_code == 200
+        assert integrity_response.json()["content_hash"] == doc.content_hash
+
+        hash_response = client.get(f"/api/registry/documents/{doc.document_id}/hash")
+        assert hash_response.status_code == 200
+        assert hash_response.json()["combined_hash"] == doc.combined_hash
+
+        flag_response = client.post(f"/api/registry/documents/{doc.document_id}/flag", json={"reason": "owner review"})
+        assert flag_response.status_code == 200
+        stored = fresh_registry.get_document(doc.document_id)
+        assert stored.status == DocumentStatus.FLAGGED
+        flag_events = [event for event in stored.custody_chain if event.action == CustodyAction.FLAGGED]
+        assert flag_events[-1].actor == OWNER_USER_ID
+
+    def test_flagged_and_quarantined_require_admin_ops(self, client, anon_client, fresh_registry, monkeypatch):
+        """Global review queues are GOVERN surfaces, not tenant-readable cross-tenant enumerations."""
+        owner_doc = fresh_registry.register_document(
+            user_id=OWNER_USER_ID,
+            content=b"owner flagged content",
+            filename="owner-flagged.pdf",
+            mime_type="application/pdf",
+        )
+        owner_doc.status = DocumentStatus.FLAGGED
+        owner_doc.requires_review = True
+        other_doc = fresh_registry.register_document(
+            user_id=OTHER_USER_ID,
+            content=b"other quarantined content",
+            filename="other-quarantined.pdf",
+            mime_type="application/pdf",
+        )
+        other_doc.status = DocumentStatus.QUARANTINED
+        other_doc.requires_review = True
+
+        assert client.get("/api/registry/flagged").status_code == 401
+        assert client.get("/api/registry/quarantined").status_code == 401
+
+        monkeypatch.setenv("ADMIN_TOKEN", ADMIN_TEST_TOKEN)
+        headers = {"Authorization": f"Bearer {ADMIN_TEST_TOKEN}"}
+        flagged_response = anon_client.get("/api/registry/flagged", headers=headers)
+        quarantined_response = anon_client.get("/api/registry/quarantined", headers=headers)
+
+        assert flagged_response.status_code == 200
+        flagged_ids = {doc["document_id"] for doc in flagged_response.json()}
+        assert {owner_doc.document_id, other_doc.document_id}.issubset(flagged_ids)
+
+        assert quarantined_response.status_code == 200
+        payload = quarantined_response.json()
+        assert payload["count"] == 1
+        assert [doc["document_id"] for doc in payload["documents"]] == [other_doc.document_id]
+
+    def test_tenant_can_list_only_own_flagged_documents(self, client, fresh_registry):
+        """Owner-scoped status filtering remains the tenant path for flagged documents."""
+        owner_doc = fresh_registry.register_document(
+            user_id=OWNER_USER_ID,
+            content=b"owner review content",
+            filename="owner-review.pdf",
+            mime_type="application/pdf",
+        )
+        owner_doc.status = DocumentStatus.FLAGGED
+        owner_doc.requires_review = True
+        other_doc = fresh_registry.register_document(
+            user_id=OTHER_USER_ID,
+            content=b"other review content",
+            filename="other-review.pdf",
+            mime_type="application/pdf",
+        )
+        other_doc.status = DocumentStatus.FLAGGED
+        other_doc.requires_review = True
+
+        response = client.get("/api/registry/documents?status=flagged")
+
+        assert response.status_code == 200
+        ids = {doc["document_id"] for doc in response.json()}
+        assert owner_doc.document_id in ids
+        assert other_doc.document_id not in ids
+
+    def test_stats_fail_closed_without_admin_ops(self, client, anon_client):
+        """Cross-tenant aggregate counts are not tenant or anonymous metadata."""
+        assert anon_client.get("/api/registry/stats").status_code == 401
+        assert client.get("/api/registry/stats").status_code == 401
 
 
 # =============================================================================
@@ -819,7 +1038,7 @@ class TestEdgeCases:
     def test_register_empty_file_rejected(self, client):
         """Should reject empty file registration."""
         files = {"file": ("empty.pdf", b"", "application/pdf")}
-        data = {"user_id": "user_123"}
+        data = {"user_id": OWNER_USER_ID}
 
         response = client.post("/api/registry/register", files=files, data=data)
 
@@ -831,7 +1050,7 @@ class TestEdgeCases:
             user_id="user_123", content=sample_content, filename="notice (copy) [2024].pdf", mime_type="application/pdf"
         )
         assert result is not None
-        assert result.original_filename == "notice (copy) [2024].pdf"
+        assert result.original_filename == ""
 
     def test_unicode_filename(self, fresh_registry, sample_content):
         """Should handle unicode characters in filename."""
@@ -839,7 +1058,7 @@ class TestEdgeCases:
             user_id="user_123", content=sample_content, filename="документ_тест.pdf", mime_type="application/pdf"
         )
         assert result is not None
-        assert "документ" in result.original_filename
+        assert result.original_filename == ""
 
 
 # =============================================================================

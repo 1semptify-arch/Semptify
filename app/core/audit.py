@@ -12,7 +12,7 @@ Usage:
         user_id="user123",
         resource_type="document",
         resource_id="doc456",
-        details={"filename": "lease.pdf"}
+        details={"file_size": 1024}
     )
 
     # Decorator for automatic logging
@@ -21,8 +21,10 @@ Usage:
         ...
 """
 
+import ipaddress
 import json
 import logging
+import re
 from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
@@ -36,6 +38,152 @@ from app.core.utc import utc_now
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+_SENSITIVE_DETAIL_KEYS = frozenset(
+    {
+        "ip",
+        "ipaddress",
+        "clienthost",
+        "remoteaddr",
+        "remoteaddress",
+        "xforwardedfor",
+        "forwardedfor",
+        "useragent",
+        "useragentstring",
+        "deviceinfo",
+        "devicefingerprint",
+        "filename",
+        "originalfilename",
+        "documentfilename",
+        "documentname",
+        "path",
+        "filepath",
+        "fullpath",
+        "storagepath",
+        "sourcepath",
+        "destinationpath",
+        "content",
+        "filecontent",
+        "documentcontent",
+        "extractedcontent",
+        "extracteddata",
+        "extractedtext",
+        "ocrtext",
+        "rawtext",
+        "documenttext",
+        "text",
+        "transcript",
+    }
+)
+_IP_CANDIDATE_RE = re.compile(r"(?<![0-9A-Fa-f:.])[0-9A-Fa-f:.]*(?:[.:][0-9A-Fa-f:.]*){2,}(?![0-9A-Fa-f:.])")
+_MAX_AUDIT_TEXT_LENGTH = 500
+
+
+def _normalized_detail_key(key: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+
+
+def _is_sensitive_detail_key(key: Any) -> bool:
+    return _normalized_detail_key(key) in _SENSITIVE_DETAIL_KEYS
+
+
+def _iter_strings(value: Any):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from _iter_strings(child)
+    elif isinstance(value, (list, tuple, set)):
+        for child in value:
+            yield from _iter_strings(child)
+
+
+def _collect_sensitive_strings(value: Any, sensitive_strings: set[str]):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if _is_sensitive_detail_key(key):
+                sensitive_strings.update(_iter_strings(child))
+            else:
+                _collect_sensitive_strings(child, sensitive_strings)
+    elif isinstance(value, (list, tuple, set)):
+        for child in value:
+            _collect_sensitive_strings(child, sensitive_strings)
+
+
+def _redact_ip_literals(text: str) -> str:
+    def replace_candidate(match: re.Match) -> str:
+        original = match.group(0)
+        try:
+            ipaddress.ip_address(original)
+            return "[withheld-ip]"
+        except ValueError:
+            pass
+
+        candidate = original.rstrip(".")
+        trailing = original[len(candidate) :]
+        if candidate != original:
+            try:
+                ipaddress.ip_address(candidate)
+                return f"[withheld-ip]{trailing}"
+            except ValueError:
+                pass
+
+        if candidate.count(":") == 1:
+            host, port = candidate.rsplit(":", 1)
+            if port.isdigit():
+                try:
+                    ipaddress.ip_address(host)
+                    return f"[withheld-ip]{trailing}"
+                except ValueError:
+                    pass
+        return original
+
+    return _IP_CANDIDATE_RE.sub(replace_candidate, text)
+
+
+def _sanitize_audit_text(text: str | None, sensitive_strings: set[str] | None = None) -> str | None:
+    if text is None:
+        return None
+
+    sanitized = str(text)
+    terms = {
+        term
+        for term in (sensitive_strings or set())
+        if isinstance(term, str) and term and term.lower() not in {"unknown", "none", "null"}
+    }
+    for term in sorted(terms, key=len, reverse=True):
+        sanitized = re.compile(re.escape(term), re.IGNORECASE).sub("[withheld]", sanitized)
+    sanitized = _redact_ip_literals(sanitized)
+    if len(sanitized) > _MAX_AUDIT_TEXT_LENGTH:
+        sanitized = f"{sanitized[:497]}..."
+    return sanitized
+
+
+def _sanitize_audit_value(value: Any, sensitive_strings: set[str]) -> Any:
+    if isinstance(value, dict):
+        sanitized = {}
+        for key, child in value.items():
+            if _is_sensitive_detail_key(key):
+                continue
+            sanitized[key] = _sanitize_audit_value(child, sensitive_strings)
+        return sanitized
+    if isinstance(value, (list, tuple, set)):
+        return [_sanitize_audit_value(child, sensitive_strings) for child in value]
+    if isinstance(value, str):
+        return _sanitize_audit_text(value, sensitive_strings)
+    return value
+
+
+def _sanitize_audit_details(
+    details: dict[str, Any] | None, sensitive_strings: set[str] | None = None
+) -> tuple[dict[str, Any], set[str]]:
+    if not isinstance(details, dict):
+        return {}, set()
+
+    collected_strings: set[str] = set(sensitive_strings or set())
+    _collect_sensitive_strings(details, collected_strings)
+    sanitized = _sanitize_audit_value(details, collected_strings)
+    return sanitized, collected_strings
 
 
 class AuditAction(str, Enum):
@@ -108,17 +256,21 @@ class AuditEntry:
         success: bool = True,
         error_message: str | None = None,
     ):
+        sensitive_strings = {value for value in (ip_address, user_agent) if isinstance(value, str) and value}
+        sanitized_details, detail_sensitive_strings = _sanitize_audit_details(details, sensitive_strings)
+        sensitive_strings.update(detail_sensitive_strings)
+
         self.id = make_id("aud")
         self.timestamp = utc_now()
         self.action = action
         self.user_id = user_id
         self.resource_type = resource_type
         self.resource_id = resource_id
-        self.details = details or {}
-        self.ip_address = ip_address
-        self.user_agent = user_agent
+        self.details = sanitized_details
+        self.ip_address = None
+        self.user_agent = None
         self.success = success
-        self.error_message = error_message
+        self.error_message = _sanitize_audit_text(error_message, sensitive_strings)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -130,8 +282,6 @@ class AuditEntry:
             "resource_type": self.resource_type,
             "resource_id": self.resource_id,
             "details": self.details,
-            "ip_address": self.ip_address,
-            "user_agent": self.user_agent,
             "success": self.success,
             "error_message": self.error_message,
         }
@@ -225,8 +375,6 @@ class AuditLogger:
                     action=entry.action.value,
                     target_user=entry.resource_id,
                     details=entry.details,
-                    ip_address=entry.ip_address,
-                    user_agent=entry.user_agent,
                 )
                 db.add(audit_log)
                 await db.commit()
@@ -331,19 +479,22 @@ async def audit_log(
             user_id="user123",
             resource_type="document",
             resource_id="doc456",
-            details={"filename": "lease.pdf", "size": 1024}
+            details={"file_size": 1024}
         )
     """
+    sensitive_strings = {value for value in (ip_address, user_agent) if isinstance(value, str) and value}
+    sanitized_details, detail_sensitive_strings = _sanitize_audit_details(details, sensitive_strings)
+    sensitive_strings.update(detail_sensitive_strings)
+    sanitized_error_message = _sanitize_audit_text(error_message, sensitive_strings)
+
     entry = AuditEntry(
         action=action,
         user_id=user_id,
         resource_type=resource_type,
         resource_id=resource_id,
-        details=details,
-        ip_address=ip_address,
-        user_agent=user_agent,
+        details=sanitized_details,
         success=success,
-        error_message=error_message,
+        error_message=sanitized_error_message,
     )
     await _audit_logger.log(entry)
 
@@ -423,23 +574,24 @@ async def query_audit_logs(
 # Convenience functions for common audit events
 async def audit_login(user_id: str, success: bool, ip_address: str | None = None, error: str | None = None) -> None:
     """Log login attempt."""
+    sensitive_strings = {ip_address} if isinstance(ip_address, str) and ip_address else set()
     await audit_log(
         action=AuditAction.LOGIN_SUCCESS if success else AuditAction.LOGIN_FAILURE,
         user_id=user_id,
-        ip_address=ip_address,
         success=success,
-        error_message=error,
+        error_message=_sanitize_audit_text(error, sensitive_strings),
     )
 
 
 async def audit_document_access(user_id: str, doc_id: str, action: str = "view", filename: str | None = None) -> None:
     """Log document access."""
+    sensitive_strings = {filename} if isinstance(filename, str) and filename else set()
     await audit_log(
         action=AuditAction.DOCUMENT_ACCESS,
         user_id=user_id,
         resource_type="document",
         resource_id=doc_id,
-        details={"action": action, "filename": filename},
+        details={"action": _sanitize_audit_text(action, sensitive_strings)},
     )
 
 
@@ -447,9 +599,10 @@ async def audit_security_event(
     event_type: AuditAction, ip_address: str | None = None, details: dict | None = None
 ) -> None:
     """Log security event."""
+    sensitive_strings = {ip_address} if isinstance(ip_address, str) and ip_address else set()
+    sanitized_details, _ = _sanitize_audit_details(details, sensitive_strings)
     await audit_log(
         action=event_type,
-        ip_address=ip_address,
-        details=details,
+        details=sanitized_details,
         success=False,
     )

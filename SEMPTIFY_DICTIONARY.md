@@ -369,3 +369,74 @@ To be explicit, these things are **not** modules:
 | A FastAPI `Depends()` | A dependency injection function |
 | A middleware | A request/response interceptor |
 | A background task | An async job, not user-facing |
+
+
+---
+
+## Security Architecture Terms (added 2026-12-08 — canonical, do not paraphrase in user- or funder-facing copy)
+
+### Vault
+
+The tenant's own cloud storage space (`Semptify5.0/` in their Google Drive,
+OneDrive, or Dropbox). The ONLY place user data exists. Semptify processes
+but never holds; the server is stateless about user content.
+
+### Vault Key model
+
+Semptify's security architecture. Four pieces, never stored together,
+combined only in memory at the instant of use:
+
+1. **Provider key** — the OAuth token from the user's storage provider.
+   Outside the vault.
+2. **Semptify server key** — the server-side secret. Outside the vault.
+3. **User key** — inside the vault. The user never sees it, never carries
+   it, never knows it exists. It appears in no query, no browser, no
+   external location — vault-bound absolutely.
+4. **Master key** — the key that actually encrypts vault content. Exists
+   at rest only SEALED inside the vault. When pieces 1+2+3 combine in the
+   correct order, the master key is unsealed in memory for the milliseconds
+   of the unlock, then gone. Nobody ever holds it — it is never a stored,
+   complete secret anywhere.
+
+The unlock event mints a session token; modules use that derivative
+credential for reads/writes — they never touch the master key.
+
+Design record: queue task `plan-20261209-design-direction-four-key-vault-security-d5db`
+(iterations logged 2026-12-08, design in progress). Related prior spec:
+`handoffs/vault-security-pair-spec-2026-09-06.md` (Scope A shipped as
+`app/core/key_derivation.py`; Scope B unbuilt — superseded in part by the
+2026-12-08 vault-bound refinement).
+
+### Key wrapping / envelope encryption
+
+The established cryptographic pattern the Vault Key model is built on —
+a master content key stored only in encrypted (wrapped) form, unwrapped
+just-in-time by keys derived from separated factors. Same family of
+construction used by password managers and disk encryption. Use this term
+with technical audiences; use "Vault Key model" everywhere else.
+
+### Zero-custody
+
+Semptify's accurate, verifiable differentiator: we HOLD nothing — no user
+documents, no personal data, no complete keys. There is nothing to breach,
+nothing to subpoena, nothing to misuse, because nothing is in our custody.
+
+**Never say "zero-knowledge."** Zero-knowledge is a specific technical claim
+(that the server mathematically cannot read user data). Semptify's server
+does decrypt during active sessions in order to work — the honest claim is
+zero-custody, not zero-knowledge. Overclaiming voids credibility with
+technical reviewers.
+
+### Canonical one-sentence description (approved language — use verbatim)
+
+> **Your records live in your own storage, encrypted under a key that exists
+> only inside your vault and is never held by anyone — not even us.**
+
+### Claims rules for all user/funder-facing security copy (binding)
+
+- Never write "unhackable," "military-grade," or any absolute.
+- Write only what can be verified: where data lives, who holds keys, what
+  a breach would yield (nothing).
+- The security architecture's funding value is the compliance answer,
+  the cost structure, and the differentiation — never the lead pitch.
+  Mission leads; architecture is the trust evidence.

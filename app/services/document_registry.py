@@ -4,26 +4,30 @@ Document Registry & Chain of Custody System
 Provides:
 - Unique Document IDs with timestamp encoding
 - Tamper-proof hashing (SHA-256 + metadata hash)
-- Duplicate detection with copy marking
-- Case number association
-- Forgery/alteration detection
-- Complete audit trail (chain of custody)
-- Version tracking for document modifications
+- Per-user duplicate detection with copy marking
+- Forgery/alteration detection with privacy-safe alert metadata
+- Ephemeral chain of custody records
+
+Privacy boundary:
+- The registry is process-memory only. It never reads or writes server-side files.
+- Original filenames, case numbers, IP addresses, device information, free-text
+  tenant-authored details, and document-derived alert evidence are not retained
+  in registry records.
+- Durable certification metadata belongs in the tenant's own vault overlay.
 
 Every document gets:
 1. Unique SEMPTIFY Document ID (SEM-YYYY-NNNNNN-XXXX)
 2. Intake timestamp (UTC, ISO 8601)
 3. Content hash (SHA-256) - tamper detection
-4. Metadata hash - tracks any changes to document metadata
-5. Chain of custody record
-6. Integrity verification on every access
+4. Metadata hash - tracks privacy-safe registration metadata
+5. Chain of custody record for the current process lifetime
+6. Integrity verification while the process-memory record exists
 """
 
 import base64
 import hashlib
 import hmac
 import json
-import logging
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -33,9 +37,6 @@ from pathlib import Path
 
 from app.core.config import get_settings
 from app.core.utc import utc_now
-
-logger = logging.getLogger(__name__)
-
 
 # =============================================================================
 # ENUMS
@@ -97,52 +98,127 @@ class CustodyAction(StrEnum):
 
 
 # =============================================================================
+# PRIVACY-SAFE RECORD HELPERS
+# =============================================================================
+
+SAFE_CUSTODY_DETAILS = frozenset(
+    {
+        "Document registered",
+        "Document retrieved via API",
+        "Document flagged for review",
+        "TAMPER DETECTED: Content hash mismatch",
+        "Integrity hash mismatch: Stored combined hash invalid",
+        "Integrity verified: All hashes match",
+    }
+)
+
+SAFE_VERSION_CHANGES = frozenset({"Initial registration"})
+
+SAFE_FORGERY_DESCRIPTIONS = {
+    ForgeryIndicator.NONE: "Integrity review requested",
+    ForgeryIndicator.DATE_INCONSISTENCY: "Date inconsistency detected",
+    ForgeryIndicator.SIGNATURE_ANOMALY: "Signature anomaly detected",
+    ForgeryIndicator.FONT_MISMATCH: "Font mismatch detected",
+    ForgeryIndicator.METADATA_TAMPERING: "Metadata inconsistency detected",
+    ForgeryIndicator.COPY_PASTE_ARTIFACTS: "Copy/paste artifacts detected",
+    ForgeryIndicator.IMAGE_MANIPULATION: "Image manipulation indicators detected",
+    ForgeryIndicator.TEXT_OVERLAY: "Text alteration indicators detected",
+    ForgeryIndicator.WHITE_OUT_DETECTED: "Redaction/overwrite indicators detected",
+    ForgeryIndicator.DIGITAL_ALTERATION: "Digital alteration indicators detected",
+    ForgeryIndicator.TIMELINE_IMPOSSIBILITY: "Impossible date detected",
+    ForgeryIndicator.DUPLICATE_WITH_CHANGES: "Modified duplicate detected",
+}
+
+
+def _safe_custody_details(details: str) -> str:
+    """Return only fixed, non-authored custody detail strings."""
+    return details if details in SAFE_CUSTODY_DETAILS else ""
+
+
+def _safe_version_changes(changes: str) -> str:
+    """Return only fixed, non-authored version detail strings."""
+    return changes if changes in SAFE_VERSION_CHANGES else ""
+
+
+def _safe_forgery_description(indicator: ForgeryIndicator) -> str:
+    """Return a non-authored description for a forgery indicator."""
+    return SAFE_FORGERY_DESCRIPTIONS.get(indicator, "Potential document integrity concern detected")
+
+
+def _safe_actor(actor: str) -> str:
+    """Remove legacy ``@ip``/domain suffixes from custody actor identifiers."""
+    return actor.split("@", 1)[0] if "@" in actor else actor
+
+
+def _integrity_metadata(document_id: str, file_size: int, mime_type: str, registered_at: datetime) -> dict:
+    """Build the privacy-safe metadata preimage used for integrity hashes."""
+    return {
+        "schema": "registry-metadata-v2",
+        "document_id": document_id,
+        "file_size": file_size,
+        "mime_type": mime_type,
+        "registered_at": registered_at.isoformat(),
+    }
+
+
+# =============================================================================
 # DATA CLASSES
 # =============================================================================
 
 
 @dataclass
 class CustodyRecord:
-    """Single entry in chain of custody."""
+    """Single privacy-minimized entry in chain of custody."""
 
     timestamp: datetime
     action: CustodyAction
-    actor: str  # user_id or "system"
+    actor: str  # opaque user_id or "system"
     details: str = ""
     ip_address: str | None = None
     device_info: str | None = None
     integrity_hash: str | None = None  # Hash at time of action
 
+    def __post_init__(self):
+        self.actor = _safe_actor(self.actor)
+        self.details = _safe_custody_details(self.details)
+        self.ip_address = None
+        self.device_info = None
+
     def to_dict(self) -> dict:
         return {
             "timestamp": self.timestamp.isoformat(),
             "action": self.action.value,
-            "actor": self.actor,
-            "details": self.details,
-            "ip_address": self.ip_address,
-            "device_info": self.device_info,
+            "actor": _safe_actor(self.actor),
+            "details": _safe_custody_details(self.details),
+            "ip_address": None,
+            "device_info": None,
             "integrity_hash": self.integrity_hash,
         }
 
 
 @dataclass
 class ForgeryAlert:
-    """Alert for suspected forgery or alteration."""
+    """Privacy-safe alert for suspected forgery or alteration."""
 
     indicator: ForgeryIndicator
     severity: str  # critical, high, medium, low
     description: str
-    affected_area: str | None = None  # e.g., "page 2, signature block"
-    evidence: str | None = None  # Supporting evidence for the alert
+    affected_area: str | None = None
+    evidence: str | None = None
     detected_at: datetime = field(default_factory=utc_now)
+
+    def __post_init__(self):
+        self.description = _safe_forgery_description(self.indicator)
+        self.affected_area = None
+        self.evidence = None
 
     def to_dict(self) -> dict:
         return {
             "indicator": self.indicator.value,
             "severity": self.severity,
-            "description": self.description,
-            "affected_area": self.affected_area,
-            "evidence": self.evidence,
+            "description": _safe_forgery_description(self.indicator),
+            "affected_area": None,
+            "evidence": None,
             "detected_at": self.detected_at.isoformat(),
         }
 
@@ -157,13 +233,17 @@ class DocumentVersion:
     changes: str
     changed_by: str
 
+    def __post_init__(self):
+        self.changes = _safe_version_changes(self.changes)
+        self.changed_by = _safe_actor(self.changed_by)
+
     def to_dict(self) -> dict:
         return {
             "version": self.version,
             "timestamp": self.timestamp.isoformat(),
             "content_hash": self.content_hash,
-            "changes": self.changes,
-            "changed_by": self.changed_by,
+            "changes": _safe_version_changes(self.changes),
+            "changed_by": _safe_actor(self.changed_by),
         }
 
 
@@ -219,12 +299,18 @@ class RegisteredDocument:
     # Linked intake document
     intake_document_id: str | None = None
 
+    def __post_init__(self):
+        self.case_number = None
+        self.original_filename = ""
+        self.storage_path = None
+        self.intake_document_id = None
+
     def to_dict(self) -> dict:
         return {
             "document_id": self.document_id,
             "user_id": self.user_id,
-            "case_number": self.case_number,
-            "original_filename": self.original_filename,
+            "case_number": None,
+            "original_filename": "",
             "file_size": self.file_size,
             "mime_type": self.mime_type,
             "content_hash": self.content_hash,
@@ -245,8 +331,8 @@ class RegisteredDocument:
             "custody_chain": [c.to_dict() for c in self.custody_chain],
             "versions": [v.to_dict() for v in self.versions],
             "current_version": self.current_version,
-            "storage_path": self.storage_path,
-            "intake_document_id": self.intake_document_id,
+            "storage_path": None,
+            "intake_document_id": None,
         }
 
 
@@ -584,15 +670,14 @@ class DocumentRegistry:
     Features:
     - Unique document ID generation
     - Tamper-proof hashing
-    - Duplicate detection
-    - Case number association
+    - Tenant-scoped duplicate detection
     - Forgery detection
-    - Complete audit trail
+    - Privacy-minimized transient custody records
     """
 
     _instance = None
 
-    def __new__(cls):
+    def __new__(cls, *args, **kwargs):
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
@@ -602,60 +687,30 @@ class DocumentRegistry:
         if self._initialized:
             return
 
+        # Backward-compatible constructor argument only. The registry is
+        # deliberately memory-only; this path is never opened, created, read,
+        # or written because server-side persistence violates zero-possession.
         self.storage_dir = Path(storage_dir)
-        self.storage_dir.mkdir(parents=True, exist_ok=True)
 
-        # In-memory registries (in production, use database)
         self._documents: dict[str, RegisteredDocument] = {}
-        self._hash_index: dict[str, str] = {}  # content_hash -> document_id
-        self._case_index: dict[str, list[str]] = {}  # case_number -> document_ids
+        self._hash_index: dict[tuple[str, str], str] = {}  # (user_id, content_hash) -> document_id
+        self._case_index: dict[str, list[str]] = {}  # retained as an empty compatibility surface
         self._user_index: dict[str, list[str]] = {}  # user_id -> document_ids
 
-        self._load_registry()
         self._initialized = True
 
+    @staticmethod
+    def _hash_key(user_id: str, content_hash: str) -> tuple[str, str]:
+        """Scope duplicate detection to the owning tenant."""
+        return (user_id, content_hash)
+
     def _load_registry(self):
-        """Load registry from storage."""
-        registry_file = self.storage_dir / "registry.json"
-        if registry_file.exists():
-            try:
-                with open(registry_file) as f:
-                    data = json.load(f)
-                    for doc_id, doc_data in data.items():
-                        # Reconstruct document
-                        doc_data["status"] = DocumentStatus(doc_data["status"])
-                        doc_data["integrity_status"] = IntegrityStatus(doc_data["integrity_status"])
-                        doc_data["registered_at"] = datetime.fromisoformat(doc_data["registered_at"])
-                        if doc_data.get("last_verified_at"):
-                            doc_data["last_verified_at"] = datetime.fromisoformat(doc_data["last_verified_at"])
-                        if doc_data.get("last_accessed_at"):
-                            doc_data["last_accessed_at"] = datetime.fromisoformat(doc_data["last_accessed_at"])
-
-                        # Reconstruct nested objects
-                        doc_data["forgery_alerts"] = []
-                        doc_data["custody_chain"] = []
-                        doc_data["versions"] = []
-
-                        self._documents[doc_id] = RegisteredDocument(**doc_data)
-
-                        # Rebuild indexes
-                        self._hash_index[doc_data["content_hash"]] = doc_id
-                        if doc_data.get("case_number"):
-                            if doc_data["case_number"] not in self._case_index:
-                                self._case_index[doc_data["case_number"]] = []
-                            self._case_index[doc_data["case_number"]].append(doc_id)
-                        if doc_data["user_id"] not in self._user_index:
-                            self._user_index[doc_data["user_id"]] = []
-                        self._user_index[doc_data["user_id"]].append(doc_id)
-            except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-                logger.error("Failed to load document registry from disk: %s", exc)
+        """Server-side registry persistence is disabled; never load legacy files."""
+        return
 
     def _save_registry(self):
-        """Save registry to storage."""
-        registry_file = self.storage_dir / "registry.json"
-        data = {doc_id: doc.to_dict() for doc_id, doc in self._documents.items()}
-        with open(registry_file, "w") as f:
-            json.dump(data, f, indent=2, default=str)
+        """Server-side registry persistence is disabled; never write registry files."""
+        return
 
     def register_document(
         self,
@@ -678,17 +733,24 @@ class DocumentRegistry:
         - Forgery analysis results
         - Initial custody record
         """
+        # Compatibility inputs accepted by the historical API but never retained.
+        # They may be present in the request for the caller's own processing;
+        # zero-possession records must not store them server-side.
+        _ = (case_number, intake_document_id, ip_address, device_info)
+
         # Generate hashes
         content_hash = HashGenerator.content_hash(content)
+        hash_key = self._hash_key(user_id, content_hash)
 
-        # Check for duplicate
+        # Check for a duplicate belonging to the same tenant only. A global
+        # content index would be a cross-tenant possession oracle.
         is_duplicate = False
         original_doc_id = None
         status = DocumentStatus.ORIGINAL
 
-        if content_hash in self._hash_index:
+        if hash_key in self._hash_index:
             is_duplicate = True
-            original_doc_id = self._hash_index[content_hash]
+            original_doc_id = self._hash_index[hash_key]
             status = DocumentStatus.COPY
 
             # Update original's duplicate tracking
@@ -698,23 +760,17 @@ class DocumentRegistry:
 
         # Generate document ID
         doc_id = DocumentIDGenerator.generate()
+        registered_at = utc_now()
 
-        # Build metadata for hashing
-        metadata = {
-            "document_id": doc_id,
-            "filename": filename,
-            "file_size": len(content),
-            "mime_type": mime_type,
-            "user_id": user_id,
-            "case_number": case_number,
-            "registered_at": utc_now().isoformat(),
-        }
+        # Build privacy-safe metadata for hashing. Filenames, case numbers,
+        # and user-supplied free text are deliberately outside the preimage.
+        metadata = _integrity_metadata(doc_id, len(content), mime_type, registered_at)
 
         metadata_hash = HashGenerator.metadata_hash(metadata)
         combined_hash = HashGenerator.combined_hash(content_hash, metadata_hash, doc_id)
 
-        # Run forgery detection
-        existing_docs = list(self._documents.values())
+        # Run forgery detection using only same-tenant records for comparison.
+        existing_docs = self.get_documents_by_user(user_id)
         forgery_alerts, forgery_score = ForgeryDetector.analyze(
             content=content,
             text=content.decode("utf-8", errors="ignore"),
@@ -732,12 +788,11 @@ class DocumentRegistry:
         elif forgery_score > 0.4:
             status = DocumentStatus.FLAGGED
 
-        # Create registered document
+        # Create registered document. RegisteredDocument enforces the privacy
+        # boundary as well; these omissions are deliberate rather than lost data.
         doc = RegisteredDocument(
             document_id=doc_id,
             user_id=user_id,
-            case_number=case_number,
-            original_filename=filename,
             file_size=len(content),
             mime_type=mime_type,
             content_hash=content_hash,
@@ -750,7 +805,7 @@ class DocumentRegistry:
             forgery_alerts=forgery_alerts,
             forgery_score=forgery_score,
             requires_review=requires_review,
-            intake_document_id=intake_document_id,
+            registered_at=registered_at,
         )
 
         # Add initial custody record
@@ -759,9 +814,7 @@ class DocumentRegistry:
                 timestamp=utc_now(),
                 action=CustodyAction.RECEIVED,
                 actor=user_id,
-                details=f"Document registered: {filename}",
-                ip_address=ip_address,
-                device_info=device_info,
+                details="Document registered",
                 integrity_hash=combined_hash,
             )
         )
@@ -777,14 +830,10 @@ class DocumentRegistry:
             )
         )
 
-        # Store
+        # Store in process memory only. Case numbers are not indexed server-side.
         self._documents[doc_id] = doc
-        self._hash_index[content_hash] = doc_id
-
-        if case_number:
-            if case_number not in self._case_index:
-                self._case_index[case_number] = []
-            self._case_index[case_number].append(doc_id)
+        if not is_duplicate:
+            self._hash_index[hash_key] = doc_id
 
         if user_id not in self._user_index:
             self._user_index[user_id] = []
@@ -823,16 +872,8 @@ class DocumentRegistry:
             self._save_registry()
             return IntegrityStatus.TAMPERED
 
-        # Verify combined hash
-        metadata = {
-            "document_id": doc.document_id,
-            "filename": doc.original_filename,
-            "file_size": doc.file_size,
-            "mime_type": doc.mime_type,
-            "user_id": doc.user_id,
-            "case_number": doc.case_number,
-            "registered_at": doc.registered_at.isoformat(),
-        }
+        # Verify combined hash using the same privacy-safe registration preimage.
+        metadata = _integrity_metadata(doc.document_id, doc.file_size, doc.mime_type, doc.registered_at)
 
         current_metadata_hash = HashGenerator.metadata_hash(metadata)
         if current_metadata_hash != doc.metadata_hash:
@@ -872,16 +913,28 @@ class DocumentRegistry:
         return IntegrityStatus.VERIFIED
 
     def get_document(self, doc_id: str) -> RegisteredDocument | None:
-        """Get a document by ID."""
-        doc = self._documents.get(doc_id)
-        if doc:
-            doc.last_accessed_at = utc_now()
-        return doc
+        """Get a document by ID without recording access."""
+        return self._documents.get(doc_id)
+
+    def enrich_document(
+        self,
+        document_id: str,
+        case_number: str | None = None,
+        ip_address: str | None = None,
+        vault_metadata: dict | None = None,
+    ) -> bool:
+        """Compatibility no-op for legacy enrichment callers.
+
+        Case numbers, network metadata, and vault metadata are tenant/vault
+        data and must not be copied into server-side registry records.
+        """
+        _ = (case_number, ip_address, vault_metadata)
+        return document_id in self._documents
 
     def get_documents_by_case(self, case_number: str) -> list[RegisteredDocument]:
-        """Get all documents for a case."""
-        doc_ids = self._case_index.get(case_number, [])
-        return [self._documents[did] for did in doc_ids if did in self._documents]
+        """Server-side case indexes are disabled; always return empty."""
+        _ = case_number
+        return []
 
     def get_documents_by_user(self, user_id: str) -> list[RegisteredDocument]:
         """Get all documents for a user."""
@@ -904,34 +957,9 @@ class DocumentRegistry:
         ]
 
     def associate_case(self, doc_id: str, case_number: str, actor: str) -> bool:
-        """Associate a document with a case number."""
-        doc = self._documents.get(doc_id)
-        if not doc:
-            return False
-
-        old_case = doc.case_number
-        doc.case_number = case_number
-
-        # Update indexes
-        if old_case and old_case in self._case_index:
-            self._case_index[old_case] = [did for did in self._case_index[old_case] if did != doc_id]
-
-        if case_number not in self._case_index:
-            self._case_index[case_number] = []
-        self._case_index[case_number].append(doc_id)
-
-        # Record in custody chain
-        doc.custody_chain.append(
-            CustodyRecord(
-                timestamp=utc_now(),
-                action=CustodyAction.MODIFIED,
-                actor=actor,
-                details=f"Case association changed: {old_case} -> {case_number}",
-            )
-        )
-
-        self._save_registry()
-        return True
+        """Server-side case association is disabled because case details are vault-only."""
+        _ = (doc_id, case_number, actor)
+        return False
 
     def flag_document(
         self, doc_id: str, reason: str, actor: str, indicator: ForgeryIndicator = ForgeryIndicator.NONE
@@ -958,7 +986,7 @@ class DocumentRegistry:
                 timestamp=utc_now(),
                 action=CustodyAction.FLAGGED,
                 actor=actor,
-                details=f"Flagged: {reason}",
+                details="Document flagged for review",
             )
         )
 
@@ -968,7 +996,8 @@ class DocumentRegistry:
     def record_access(
         self, doc_id: str, actor: str, action: CustodyAction, details: str = "", ip_address: str | None = None
     ):
-        """Record document access in custody chain."""
+        """Record a privacy-minimized custody event in process memory."""
+        _ = ip_address  # accepted for backward compatibility; never retained
         doc = self._documents.get(doc_id)
         if not doc:
             return
@@ -980,12 +1009,45 @@ class DocumentRegistry:
                 action=action,
                 actor=actor,
                 details=details,
-                ip_address=ip_address,
                 integrity_hash=doc.combined_hash,
             )
         )
 
         self._save_registry()
+
+    def remove_document(self, doc_id: str) -> bool:
+        """Remove a document from the process-memory registry."""
+        doc = self._documents.pop(doc_id, None)
+        if doc is None:
+            return False
+
+        hash_key = self._hash_key(doc.user_id, doc.content_hash)
+        if self._hash_index.get(hash_key) == doc_id:
+            self._hash_index.pop(hash_key, None)
+
+        user_doc_ids = self._user_index.get(doc.user_id, [])
+        remaining_ids = [existing_id for existing_id in user_doc_ids if existing_id != doc_id]
+        if remaining_ids:
+            self._user_index[doc.user_id] = remaining_ids
+        else:
+            self._user_index.pop(doc.user_id, None)
+
+        for other in self._documents.values():
+            if doc_id in other.duplicate_ids:
+                other.duplicate_ids = [existing_id for existing_id in other.duplicate_ids if existing_id != doc_id]
+                other.duplicate_count = len(other.duplicate_ids)
+            if other.original_document_id == doc_id:
+                other.original_document_id = None
+
+        return True
+
+    def remove_documents_for_user(self, user_id: str) -> int:
+        """Remove all process-memory registry records belonging to one user."""
+        removed = 0
+        for doc in list(self.get_documents_by_user(user_id)):
+            if self.remove_document(doc.document_id):
+                removed += 1
+        return removed
 
     def get_custody_chain(self, doc_id: str) -> list[CustodyRecord]:
         """Get full custody chain for a document."""

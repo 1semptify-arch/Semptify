@@ -35,19 +35,22 @@ import functools
 import hashlib
 import json
 import logging
+import sqlite3
+from collections import OrderedDict
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.core.database import get_db_session
+from app.core.document_types import DOCUMENT_TYPES
 from app.core.event_bus import EventType, event_bus
 from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.overlay_types import OverlayType
+from app.core.user_id import parse_user_id
 from app.core.utc import utc_now
 from app.core.vault_paths import CANONICAL_VAULT_FOLDERS, VAULT_CERTIFICATES, VAULT_DOCUMENTS, VAULT_ROOT
-from app.models.models import VaultHashIndexDB, VaultIndexDB, VaultUserIndexDB
 from app.models.unified_overlay_models import CreateOverlayRequest
+from app.sdk.vault.db import VaultDbError, mutate_remote_ensured, read_remote
 from app.services.storage import get_provider
 from app.services.unified_overlay_manager import get_unified_overlay_manager
 
@@ -95,8 +98,10 @@ class VaultDocument:
     # Registration - every vault doc auto-registers for chain of custody
     registry_id: str | None = None  # SEM-YYYY-NNNNNN-XXXX format
     integrity_status: str = "unverified"  # verified, tampered, unverified
-    # Processing state
+    # Processing/review state (stored in the tenant's vault.db manifest)
     processed: bool = False
+    verification_state: str = "unverified"  # unverified, in_review, verified, mismatched
+    has_text_layer: bool | None = None
     # Document Center review state JSON (field confirmations/corrections + manual status)
     review_state_json: str | None = None
     # Source tracking
@@ -125,11 +130,31 @@ class VaultDocument:
 # =============================================================================
 
 
-class VaultDocumentIndex:
-    """DB-backed index of vault documents for fast queries without hitting cloud storage.
+# Module-level write locks are shared across every VaultUploadService instance.
+# Many callers instantiate the service directly; an instance-local lock would not
+# serialize writes to the same tenant vault. Cross-instance locking remains the
+# documented vault.db hardening follow-up — this only preserves the current
+# single-process safety posture.
+_WRITE_LOCKS: dict[str, asyncio.Lock] = {}
+_OWNER_HINT_LIMIT = 512
 
-    Uses PostgreSQL as the source of truth with optional local disk cache.
-    All writes go to DB first, then optionally to disk for redundancy.
+
+class VaultDocumentIndex:
+    """Tenant-owned vault.db document manifest.
+
+    This class intentionally keeps the historical ``VaultDocumentIndex`` name
+    because ``VaultUploadService.index`` is an existing internal surface, but
+    the backing store is no longer PostgreSQL or disk. Every method is scoped
+    by owner_user_id, opens that tenant's own vault.db through the Vault SDK,
+    and never writes user_id into a row. There is no server-side manifest to
+    query: when the owner's vault is unavailable, reads behave as empty and
+    writes fail rather than falling back to Semptify-owned storage.
+
+    ``_owner_hints`` is a small process-memory compatibility map from vault_id
+    to owner_user_id. It exists so onboarding's ownerless legacy reads can keep
+    working immediately after that same process uploaded or listed the owner's
+    documents. It is never persisted, never used for cross-tenant resolution,
+    and is not a document cache.
     """
 
     IMMUTABLE_FIELDS = {
@@ -146,277 +171,468 @@ class VaultDocumentIndex:
         "uploaded_at",
     }
 
-    def __init__(self, data_dir: str = "data/vault_index"):
-        self.data_dir = Path(data_dir)
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        # In-memory cache (loaded from DB on demand)
-        self._documents: dict[str, VaultDocument] = {}
-        self._loaded_from_db: set[str] = set()  # Track which vault_ids were loaded from DB
+    _UPDATE_COLUMNS = {
+        "document_type": "doc_type",
+        "description": "description",
+        "tags": "tags_json",
+        "event_date": "event_date",
+        "received_date": "received_date",
+        "registry_id": "registry_id",
+        "integrity_status": "integrity_status",
+        "processed": "processed",
+        "verification_state": "verification_state",
+        "has_text_layer": "has_text_layer",
+        "review_state_json": "review_state_json",
+        "source_module": "source_module",
+    }
 
-    def _doc_to_db_model(self, doc: VaultDocument) -> VaultIndexDB:
-        """Convert VaultDocument to DB model."""
-        return VaultIndexDB(
-            vault_id=doc.vault_id,
-            user_id=doc.user_id,
-            filename=doc.filename,
-            safe_filename=doc.safe_filename,
-            sha256_hash=doc.sha256_hash,
-            file_size=doc.file_size,
-            mime_type=doc.mime_type,
-            storage_path=doc.storage_path,
-            provider_file_id=doc.provider_file_id,
-            storage_provider=doc.storage_provider,
-            document_type=doc.document_type,
-            description=doc.description,
-            tags=",".join(doc.tags) if doc.tags else None,
-            certificate_id=doc.certificate_id,
-            registry_id=doc.registry_id,
-            integrity_status=doc.integrity_status,
-            processed=doc.processed,
-            review_state_json=doc.review_state_json,
-            source_module=doc.source_module,
-            uploaded_at=datetime.fromisoformat(doc.uploaded_at) if doc.uploaded_at else utc_now(),
-            event_date=datetime.fromisoformat(doc.event_date) if doc.event_date else None,
-            received_date=datetime.fromisoformat(doc.received_date) if doc.received_date else None,
-            updated_at=utc_now(),
-        )
+    _VERIFICATION_STATES = {"unverified", "in_review", "verified", "mismatched"}
 
-    def _doc_from_db_model(self, db_doc: VaultIndexDB) -> VaultDocument:
-        """Convert DB model to VaultDocument."""
-        return VaultDocument(
-            vault_id=db_doc.vault_id,
-            user_id=db_doc.user_id,
-            filename=db_doc.filename,
-            safe_filename=db_doc.safe_filename,
-            sha256_hash=db_doc.sha256_hash,
-            file_size=db_doc.file_size,
-            mime_type=db_doc.mime_type,
-            document_type=db_doc.document_type,
-            description=db_doc.description,
-            tags=db_doc.tags.split(",") if db_doc.tags else [],
-            storage_path=db_doc.storage_path,
-            provider_file_id=db_doc.provider_file_id,
-            storage_provider=db_doc.storage_provider,
-            certificate_id=db_doc.certificate_id,
-            uploaded_at=db_doc.uploaded_at.isoformat() if db_doc.uploaded_at else None,
-            event_date=db_doc.event_date.isoformat() if db_doc.event_date else None,
-            received_date=db_doc.received_date.isoformat() if db_doc.received_date else None,
-            registry_id=db_doc.registry_id,
-            integrity_status=db_doc.integrity_status,
-            processed=db_doc.processed,
-            review_state_json=db_doc.review_state_json,
-            source_module=db_doc.source_module,
-        )
+    def __init__(self, data_dir: str | None = None, local_root_getter=None):
+        # data_dir is accepted only so old construction call sites do not fail;
+        # the server-disk index it used to point at has been deleted by design.
+        self._local_root_getter = local_root_getter
+        self._owner_hints: OrderedDict[str, str] = OrderedDict()
 
-    async def _add_to_db(self, doc: VaultDocument) -> None:
-        """Add document to database index."""
-        try:
-            from sqlalchemy import select
+    # ------------------------------------------------------------------
+    # Owner/storage resolution
+    # ------------------------------------------------------------------
 
-            async with get_db_session() as session:
-                # Add to vault_index
-                db_doc = self._doc_to_db_model(doc)
-                await session.merge(db_doc)
-                await session.flush()  # Ensure vault_index row exists before FK check
+    def _remember_owner(self, vault_id: str, owner_user_id: str) -> None:
+        if not vault_id or not owner_user_id:
+            return
+        self._owner_hints[vault_id] = owner_user_id
+        self._owner_hints.move_to_end(vault_id)
+        while len(self._owner_hints) > _OWNER_HINT_LIMIT:
+            self._owner_hints.popitem(last=False)
 
-                # Add to user index
-                user_idx = VaultUserIndexDB(
-                    user_id=doc.user_id,
-                    vault_id=doc.vault_id,
-                    added_at=utc_now(),
-                )
-                await session.merge(user_idx)
+    def owner_hint(self, vault_id: str) -> str | None:
+        owner = self._owner_hints.get(vault_id)
+        if owner:
+            self._owner_hints.move_to_end(vault_id)
+        return owner
 
-                # Add/update hash index
-                result = await session.execute(
-                    select(VaultHashIndexDB).where(VaultHashIndexDB.sha256_hash == doc.sha256_hash)
-                )
-                hash_idx = result.scalar_one_or_none()
-                if hash_idx:
-                    hash_idx.ref_count += 1
-                    hash_idx.vault_id = doc.vault_id  # Update to latest
-                else:
-                    hash_idx = VaultHashIndexDB(
-                        sha256_hash=doc.sha256_hash,
-                        vault_id=doc.vault_id,
-                        user_id=doc.user_id,
-                        ref_count=1,
-                        created_at=utc_now(),
-                    )
-                    session.add(hash_idx)
+    def _local_root(self) -> Path:
+        if self._local_root_getter is not None:
+            return Path(self._local_root_getter())
+        return Path(get_settings().vault_dir)
 
-                await session.commit()
-                logger.debug("Document %s added to DB index", doc.vault_id)
-        except Exception as e:
-            logger.error("Failed to add document %s to DB index: %s", doc.vault_id, e)
-            raise
+    def _local_storage(self):
+        """StorageProvider-shaped local filesystem rooted at the dev/test vault."""
+        from app.services.storage.local_disk import LocalDiskProvider
 
-    async def _get_from_db(self, vault_id: str) -> VaultDocument | None:
-        """Get document from database."""
-        try:
-            from sqlalchemy import select
+        storage = LocalDiskProvider()
+        storage.root = self._local_root()
+        storage.root.mkdir(parents=True, exist_ok=True)
+        return storage
 
-            async with get_db_session() as session:
-                result = await session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == vault_id))
-                db_doc = result.scalar_one_or_none()
-                if db_doc:
-                    return self._doc_from_db_model(db_doc)
-                return None
-        except Exception as e:
-            logger.error("Failed to get document %s from DB: %s", vault_id, e)
+    @staticmethod
+    def _provider_name(storage_provider: str | None) -> str | None:
+        if storage_provider is None:
             return None
+        return getattr(storage_provider, "value", str(storage_provider))
 
-    async def _get_by_hash_from_db(self, sha256_hash: str) -> VaultDocument | None:
-        """Find document by hash from database."""
-        try:
-            from sqlalchemy import select
+    async def _storage_for_owner(
+        self,
+        owner_user_id: str,
+        *,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ):
+        """Resolve the owner's storage without ever consulting a server manifest."""
+        explicit_provider = self._provider_name(storage_provider)
+        if explicit_provider == "local":
+            return self._local_storage()
 
-            async with get_db_session() as session:
-                result = await session.execute(
-                    select(VaultHashIndexDB).where(VaultHashIndexDB.sha256_hash == sha256_hash)
-                )
-                hash_idx = result.scalar_one_or_none()
-                if hash_idx:
-                    return await self._get_from_db(hash_idx.vault_id)
-                return None
-        except Exception as e:
-            logger.error("Failed to get document by hash from DB: %s", e)
-            return None
+        provider_name = explicit_provider or parse_user_id(owner_user_id)[0]
+        token = access_token
 
-    async def _get_user_docs_from_db(self, user_id: str, document_type: str | None = None) -> list[VaultDocument]:
-        """Get user's documents from database."""
-        try:
-            from sqlalchemy import select
-
-            async with get_db_session() as session:
-                result = await session.execute(
-                    select(VaultIndexDB)
-                    .where(VaultIndexDB.user_id == user_id)
-                    .order_by(VaultIndexDB.uploaded_at.desc())
-                )
-                docs = result.scalars().all()
-                vault_docs = [self._doc_from_db_model(d) for d in docs]
-                if document_type:
-                    vault_docs = [d for d in vault_docs if d.document_type == document_type]
-                return vault_docs
-        except Exception as e:
-            logger.error("Failed to get user docs from DB: %s", e)
-            return []
-
-    async def _update_in_db(self, vault_id: str, **kwargs) -> None:
-        """Update document in database."""
-        try:
-            from sqlalchemy import select
-
-            async with get_db_session() as session:
-                result = await session.execute(select(VaultIndexDB).where(VaultIndexDB.vault_id == vault_id))
-                db_doc = result.scalar_one_or_none()
-                if db_doc:
-                    for key, value in kwargs.items():
-                        if hasattr(db_doc, key):
-                            setattr(db_doc, key, value)
-                        elif key == "tags":
-                            db_doc.tags = ",".join(value) if value else None
-                    db_doc.updated_at = utc_now()
-                    await session.commit()
-                    logger.debug("Document %s updated in DB index", vault_id)
-        except Exception as e:
-            logger.error("Failed to update document %s in DB: %s", vault_id, e)
-            raise
-
-    def _legacy_load(self):
-        """Load index from disk (legacy migration support)."""
-        index_file = self.data_dir / "vault_index.json"
-        if index_file.exists():
+        if not token:
             try:
-                with index_file.open(encoding="utf-8") as f:
-                    data = json.load(f)
-                for vault_id, doc_data in data.get("documents", {}).items():
-                    doc = VaultDocument.from_dict(doc_data)
-                    self._documents[vault_id] = doc
-            except Exception as e:
-                logger.error("Failed to load legacy vault index: %s", e)
+                from app.core.user_context import build_context_for_user_id
 
-    def _legacy_save(self):
-        """Save index to disk (backup/redundancy)."""
-        index_file = self.data_dir / "vault_index.json"
-        data = {
-            "documents": {vid: doc.to_dict() for vid, doc in self._documents.items()},
-            "updated_at": utc_now().isoformat(),
-        }
-        with index_file.open("w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+                user = await build_context_for_user_id(owner_user_id)
+            except Exception as exc:
+                logger.debug("vault manifest token resolution failed for owner %s***: %s", owner_user_id[:6], exc)
+                user = None
+            if user is not None:
+                token = user.access_token
+                provider_name = provider_name or self._provider_name(user.provider)
 
-    async def add(self, doc: VaultDocument) -> None:
-        """Add document to index (DB primary, disk backup)."""
-        self._documents[doc.vault_id] = doc
-        self._loaded_from_db.add(doc.vault_id)
-        await self._add_to_db(doc)
-        self._legacy_save()  # Redundant backup
+        if token and provider_name:
+            try:
+                return get_provider(provider_name, access_token=token)
+            except Exception as exc:
+                logger.debug(
+                    "vault manifest provider resolution failed for owner %s*** provider=%s: %s",
+                    owner_user_id[:6],
+                    provider_name,
+                    exc,
+                )
 
-    async def get(self, vault_id: str) -> VaultDocument | None:
-        """Get document by vault ID (from cache or DB)."""
-        # Check cache first
-        if vault_id in self._documents:
-            return self._documents[vault_id]
-        # Load from DB
-        doc = await self._get_from_db(vault_id)
-        if doc:
-            self._documents[vault_id] = doc
-            self._loaded_from_db.add(vault_id)
+        # Dev/test explicit-local users often predate signed provider user ids.
+        # They may use the server-local test vault only outside enforced mode.
+        # A parseable cloud user NEVER falls back here: a missing token means
+        # the tenant vault is unavailable, not that the server may substitute one.
+        if get_settings().security_mode != "enforced":
+            if token:
+                from app.services.storage.local_disk import DEV_TOKEN, LocalDiskProvider
+
+                if token == DEV_TOKEN:
+                    return LocalDiskProvider()
+            if parse_user_id(owner_user_id)[0] is None:
+                return self._local_storage()
+        return None
+
+    # ------------------------------------------------------------------
+    # Row conversion and validation
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_dict(row) -> dict:
+        if row is None:
+            return {}
+        if isinstance(row, sqlite3.Row):
+            return {key: row[key] for key in row.keys()}
+        return dict(row)
+
+    @staticmethod
+    def _canonical_document_type(document_type: str | None) -> str | None:
+        if not document_type:
+            return None
+        return document_type if document_type in DOCUMENT_TYPES else None
+
+    def _doc_from_row(self, row, owner_user_id: str) -> VaultDocument | None:
+        data = self._row_to_dict(row)
+        if not data:
+            return None
+        try:
+            tags = json.loads(data.get("tags_json") or "[]")
+            if not isinstance(tags, list):
+                tags = []
+        except (json.JSONDecodeError, TypeError):
+            tags = []
+        has_text_layer = data.get("has_text_layer")
+        doc = VaultDocument(
+            vault_id=data["id"],
+            user_id=owner_user_id,
+            filename=data.get("name") or "",
+            safe_filename=data.get("safe_filename") or data.get("name") or data["id"],
+            sha256_hash=data.get("sha256_hash") or "",
+            file_size=int(data.get("file_size") or 0),
+            mime_type=data.get("mime_type") or "application/octet-stream",
+            document_type=data.get("doc_type"),
+            description=data.get("description"),
+            tags=[str(tag) for tag in tags],
+            storage_path=data.get("storage_ref") or "",
+            storage_provider=data.get("storage_provider") or "local",
+            provider_file_id=data.get("provider_file_id"),
+            certificate_id=data.get("certificate_id"),
+            uploaded_at=data.get("uploaded_at"),
+            event_date=data.get("event_date"),
+            received_date=data.get("received_date"),
+            registry_id=data.get("registry_id"),
+            integrity_status=data.get("integrity_status") or "unverified",
+            processed=bool(data.get("processed")),
+            verification_state=data.get("verification_state") or "unverified",
+            has_text_layer=None if has_text_layer is None else bool(has_text_layer),
+            review_state_json=data.get("review_state_json"),
+            source_module=data.get("source_module") or "direct",
+        )
+        self._remember_owner(doc.vault_id, owner_user_id)
         return doc
 
-    async def get_by_hash(self, sha256_hash: str) -> VaultDocument | None:
-        """Find document by hash (deduplication)."""
-        # Check cache first
-        for doc in self._documents.values():
-            if doc.sha256_hash == sha256_hash:
-                return doc
-        # Load from DB
-        return await self._get_by_hash_from_db(sha256_hash)
+    def _prepare_update_value(self, key: str, value):
+        if key == "tags":
+            return json.dumps([str(tag) for tag in (value or [])])
+        if key == "document_type":
+            if value in (None, ""):
+                return None
+            if value not in DOCUMENT_TYPES:
+                raise ValueError(f"Unknown document_type: {value}")
+            return value
+        if key == "verification_state":
+            if value not in self._VERIFICATION_STATES:
+                raise ValueError(f"Unknown verification_state: {value}")
+            return value
+        if key == "processed":
+            return 1 if value else 0
+        if key == "has_text_layer":
+            return None if value is None else (1 if value else 0)
+        if key in {"event_date", "received_date"} and value is not None and hasattr(value, "isoformat"):
+            return value.isoformat()
+        return value
 
-    async def get_user_documents(self, user_id: str, document_type: str | None = None) -> list[VaultDocument]:
-        """Get all documents for a user, optionally filtered by type."""
-        return await self._get_user_docs_from_db(user_id, document_type)
+    async def _read(self, owner_user_id: str, work, default, *, access_token=None, storage_provider=None):
+        storage = await self._storage_for_owner(
+            owner_user_id,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+        if storage is None:
+            return default
+        return await read_remote(storage, work, default=default)
 
-    async def update(self, vault_id: str, **kwargs) -> VaultDocument | None:
-        """Update document metadata."""
-        # Check immutable fields
+    async def _mutate(self, owner_user_id: str, work, *, access_token=None, storage_provider=None):
+        storage = await self._storage_for_owner(
+            owner_user_id,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+        if storage is None:
+            raise VaultDbError(f"tenant vault unavailable for owner {owner_user_id[:6]}***")
+        lock = _WRITE_LOCKS.setdefault(owner_user_id, asyncio.Lock())
+        async with lock:
+            return await mutate_remote_ensured(storage, work)
+
+    # ------------------------------------------------------------------
+    # Manifest operations
+    # ------------------------------------------------------------------
+
+    async def add(self, doc: VaultDocument, *, access_token: str | None = None) -> None:
+        """Insert one manifest row into the owner's vault.db."""
+        doc.document_type = self._canonical_document_type(doc.document_type)
+        now = utc_now().isoformat()
+        uploaded_at = doc.uploaded_at or now
+        tags_json = json.dumps([str(tag) for tag in (doc.tags or [])])
+
+        def work(conn):
+            conn.execute(
+                """
+                INSERT INTO documents (
+                  id, name, doc_type, verification_state, event_date, received_date,
+                  uploaded_at, storage_ref, has_text_layer, safe_filename, file_size,
+                  mime_type, sha256_hash, provider_file_id, storage_provider,
+                  certificate_id, registry_id, integrity_status, processed,
+                  source_module, description, tags_json, review_state_json,
+                  created_at, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    doc.vault_id,
+                    doc.filename,
+                    doc.document_type,
+                    doc.verification_state or "unverified",
+                    doc.event_date,
+                    doc.received_date,
+                    uploaded_at,
+                    doc.storage_path,
+                    None if doc.has_text_layer is None else (1 if doc.has_text_layer else 0),
+                    doc.safe_filename,
+                    doc.file_size,
+                    doc.mime_type,
+                    doc.sha256_hash,
+                    doc.provider_file_id,
+                    doc.storage_provider,
+                    doc.certificate_id,
+                    doc.registry_id,
+                    doc.integrity_status or "unverified",
+                    1 if doc.processed else 0,
+                    doc.source_module or "direct",
+                    doc.description,
+                    tags_json,
+                    doc.review_state_json,
+                    now,
+                    now,
+                ),
+            )
+
+        await self._mutate(
+            doc.user_id,
+            work,
+            access_token=access_token,
+            storage_provider=doc.storage_provider,
+        )
+        self._remember_owner(doc.vault_id, doc.user_id)
+
+    async def get(
+        self,
+        owner_user_id: str,
+        vault_id: str,
+        *,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ) -> VaultDocument | None:
+        """Get one document from the owner's vault.db manifest."""
+
+        def work(conn):
+            conn.row_factory = sqlite3.Row
+            return conn.execute("SELECT * FROM documents WHERE id = ?", (vault_id,)).fetchone()
+
+        row = await self._read(
+            owner_user_id,
+            work,
+            None,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+        return self._doc_from_row(row, owner_user_id) if row else None
+
+    async def get_by_hash(
+        self,
+        owner_user_id: str,
+        sha256_hash: str,
+        *,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ) -> VaultDocument | None:
+        """Find a duplicate inside one tenant's vault only — never cross-tenant."""
+
+        def work(conn):
+            conn.row_factory = sqlite3.Row
+            return conn.execute(
+                "SELECT * FROM documents WHERE sha256_hash = ? ORDER BY uploaded_at DESC LIMIT 1",
+                (sha256_hash,),
+            ).fetchone()
+
+        row = await self._read(
+            owner_user_id,
+            work,
+            None,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+        return self._doc_from_row(row, owner_user_id) if row else None
+
+    async def get_user_documents(
+        self,
+        user_id: str,
+        document_type: str | None = None,
+        *,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ) -> list[VaultDocument]:
+        """List documents from the owner's vault.db, newest first."""
+
+        def work(conn):
+            conn.row_factory = sqlite3.Row
+            return conn.execute("SELECT * FROM documents ORDER BY uploaded_at DESC").fetchall()
+
+        rows = await self._read(
+            user_id,
+            work,
+            [],
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+        docs = [doc for doc in (self._doc_from_row(row, user_id) for row in rows or []) if doc is not None]
+        if document_type:
+            docs = [doc for doc in docs if doc.document_type == document_type]
+        return docs
+
+    async def get_processed_count(
+        self,
+        owner_user_id: str,
+        *,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ) -> int:
+        """Read the monotonic processed-document counter from vault_meta."""
+
+        def work(conn):
+            row = conn.execute(
+                "SELECT value FROM vault_meta WHERE key = 'processed_document_count'"
+            ).fetchone()
+            try:
+                return int(row[0]) if row and row[0] else 0
+            except (TypeError, ValueError):
+                return 0
+
+        return int(
+            await self._read(
+                owner_user_id,
+                work,
+                0,
+                access_token=access_token,
+                storage_provider=storage_provider,
+            )
+            or 0
+        )
+
+    async def update(
+        self,
+        owner_user_id: str,
+        vault_id: str,
+        *,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+        **kwargs,
+    ) -> VaultDocument | None:
+        """Update mutable manifest fields inside one vault.db transaction."""
         attempted_immutable = set(kwargs.keys()) & self.IMMUTABLE_FIELDS
         if attempted_immutable:
             fields = ", ".join(sorted(attempted_immutable))
             raise ValueError(f"Immutable vault fields cannot be modified: {fields}")
+        unknown = set(kwargs.keys()) - set(self._UPDATE_COLUMNS)
+        if unknown:
+            fields = ", ".join(sorted(unknown))
+            raise ValueError(f"Unknown vault manifest fields: {fields}")
 
-        # Convert date strings to datetime objects for the DB; the VaultDocument
-        # dataclass still stores dates as ISO strings, so we re-read from the DB
-        # to keep the in-memory object type-consistent.
-        db_kwargs = {}
-        for key, value in kwargs.items():
-            if key in ("event_date", "received_date") and value is not None:
-                db_kwargs[key] = datetime.fromisoformat(value) if isinstance(value, str) else value
-            else:
-                db_kwargs[key] = value
+        now = utc_now().isoformat()
 
-        # Update in DB
-        await self._update_in_db(vault_id, **db_kwargs)
+        def work(conn):
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM documents WHERE id = ?", (vault_id,)).fetchone()
+            if row is None:
+                return None
+            old_state = row["verification_state"] or "unverified"
 
-        # Refresh from DB so the cache always holds the canonical object.
-        doc = await self._get_from_db(vault_id)
-        if doc:
-            self._documents[doc.vault_id] = doc
-            self._loaded_from_db.add(doc.vault_id)
-            self._legacy_save()
-        return doc
+            assignments: list[str] = []
+            values: list = []
+            for key, value in kwargs.items():
+                column = self._UPDATE_COLUMNS[key]
+                assignments.append(f"{column} = ?")
+                values.append(self._prepare_update_value(key, value))
+            if assignments:
+                assignments.append("updated_at = ?")
+                values.append(now)
+                values.append(vault_id)
+                conn.execute(
+                    f"UPDATE documents SET {', '.join(assignments)} WHERE id = ?",  # nosec B608 — assignments contain only whitelisted _UPDATE_COLUMNS keys as `key = ?`; values are parameterized
+                    tuple(values),
+                )
 
-    def delete(self, vault_id: str) -> bool:
-        """Remove document from index (does not delete from storage)."""
-        doc = self._documents.pop(vault_id, None)
-        if doc:
-            self._loaded_from_db.discard(vault_id)
-            self._legacy_save()
-            return True
-        return False
+            new_state = kwargs.get("verification_state")
+            if old_state == "unverified" and new_state and new_state != "unverified":
+                conn.execute(
+                    "UPDATE vault_meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+                    " WHERE key = 'processed_document_count'"
+                )
 
+            updated = conn.execute("SELECT * FROM documents WHERE id = ?", (vault_id,)).fetchone()
+            return updated
+
+        row = await self._mutate(
+            owner_user_id,
+            work,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+        return self._doc_from_row(row, owner_user_id) if row else None
+
+    async def delete(
+        self,
+        owner_user_id: str,
+        vault_id: str,
+        *,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ) -> bool:
+        """Delete the manifest row after the caller verifies file deletion."""
+
+        def work(conn):
+            cur = conn.execute("DELETE FROM documents WHERE id = ?", (vault_id,))
+            return cur.rowcount > 0
+
+        deleted = await self._mutate(
+            owner_user_id,
+            work,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+        if deleted:
+            self._owner_hints.pop(vault_id, None)
+        return bool(deleted)
 
 # =============================================================================
 # Vault Upload Service
@@ -434,9 +650,9 @@ class VaultUploadService:
     CERTS_FOLDER = VAULT_CERTIFICATES
 
     def __init__(self):
-        self.index = VaultDocumentIndex()
         # Local-dev / test storage root. Cloud uploads ignore this.
         self._local_dir = Path(get_settings().vault_dir)
+        self.index = VaultDocumentIndex(local_root_getter=lambda: self._local_dir)
 
     def _compute_sha256(self, content: bytes) -> str:
         """Compute SHA-256 hash of file content."""
@@ -537,10 +753,10 @@ class VaultUploadService:
             if result.success:
                 logger.debug("Created %s overlay for %s: %s", overlay_type.value, doc.vault_id, result.overlay_id)
             else:
-                logger.warning("Failed to create overlay for %s: %s", doc.vault_id, result.message)
+                logger.warning("Failed to create overlay for %s", doc.vault_id)
 
         except Exception as ex:
-            logger.debug("Overlay creation skipped for %s: %s", doc.vault_id, ex)
+            logger.debug("Overlay creation skipped for %s: %s", doc.vault_id, safe_exception_log_details(ex))
 
     async def _ensure_folders(self, storage) -> None:
         """Ensure vault folders exist in storage."""
@@ -550,7 +766,7 @@ class VaultUploadService:
             for folder_path in CANONICAL_VAULT_FOLDERS:
                 await storage.create_folder(normalize_cloud_path(folder_path))
         except Exception as e:
-            logger.warning("Could not create folders: %s", e)
+            logger.warning("Could not create folders: %s", safe_exception_log_details(e))
 
     async def upload(
         self,
@@ -603,14 +819,20 @@ class VaultUploadService:
         # Compute hash for deduplication
         sha256_hash = self._compute_sha256(content)
 
-        # Check for duplicate
-        existing = await self.index.get_by_hash(sha256_hash)
-        if existing and existing.user_id == user_id:
+        # Check for duplicate inside this tenant's vault only. There is no
+        # cross-tenant hash index or global dedupe oracle.
+        existing = await self.index.get_by_hash(
+            user_id,
+            sha256_hash,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+        if existing:
             if await self._verify_existing_document(existing, access_token):
                 logger.info("Document already in vault: %s", existing.vault_id)
                 return existing
             logger.warning(
-                "Stale vault index entry detected for %s: storage file missing, uploading new copy",
+                "Stale vault manifest entry detected for %s: storage file missing, uploading new copy",
                 existing.vault_id,
             )
 
@@ -626,7 +848,6 @@ class VaultUploadService:
             {
                 "vault_id": vault_id,
                 "user_id": user_id,
-                "filename": filename,
                 "mime_type": mime_type,
             },
             source="vault_upload_service",
@@ -713,7 +934,6 @@ class VaultUploadService:
                     {
                         "vault_id": vault_id,
                         "user_id": user_id,
-                        "filename": filename,
                         "overlay_type": OverlayType.VAULT_UPLOAD_MANIFEST.value,
                     },
                     source="vault_upload_service",
@@ -747,7 +967,6 @@ class VaultUploadService:
                     {
                         "vault_id": vault_id,
                         "user_id": user_id,
-                        "filename": filename,
                         "overlay_type": OverlayType.VAULT_UPLOAD_MANIFEST.value,
                     },
                     source="vault_upload_service",
@@ -758,20 +977,17 @@ class VaultUploadService:
                     "VAULT_UPLOAD_MANIFEST overlay creation failed for %s: %s — "
                     "doc is indexed with registry_id but cert overlay is missing",
                     vault_id,
-                    overlay_err,
+                    safe_exception_log_details(overlay_err),
                 )
 
             logger.info(f"✅ Document certified: {reg_doc.document_id} for vault {vault_id}")
 
         except Exception as e:
-            import traceback
-
-            logger.error(f"Certification failed for {vault_id}: {type(e).__name__}: {e}")
-            logger.error(f"Certification traceback for {vault_id}:\n{traceback.format_exc()}")
+            logger.error("Certification failed for %s: %s", vault_id, safe_exception_log_details(e))
             raise RuntimeError(f"Document certification failed for {vault_id}. Please retry or contact support.") from e
 
-        # Add to index (now with registry info if available)
-        await self.index.add(doc)
+        # Add to the tenant-owned vault.db manifest (now with registry info).
+        await self.index.add(doc, access_token=access_token)
 
         # Overlays are created on-demand by the requesting process — NOT here.
         # Upload stores the document, certifies it, and indexes it. That is all.
@@ -797,7 +1013,7 @@ class VaultUploadService:
                 logger.warning(
                     "Existing local document verification failed for %s: %s",
                     existing.vault_id,
-                    exc,
+                    safe_exception_log_details(exc),
                 )
                 return False
 
@@ -815,7 +1031,7 @@ class VaultUploadService:
             logger.warning(
                 "Existing cloud document verification failed for %s: %s",
                 existing.vault_id,
-                exc,
+                safe_exception_log_details(exc),
             )
             return False
 
@@ -939,90 +1155,301 @@ class VaultUploadService:
                 {
                     "vault_id": doc.vault_id,
                     "user_id": doc.user_id,
-                    "filename": doc.filename,
                     "document_type": doc.document_type,
-                    "storage_path": doc.storage_path,
                     "source_module": doc.source_module,
-                    "sha256_hash": doc.sha256_hash or "",
                 },
                 user_id=doc.user_id,
             )
         except Exception as e:
-            logger.debug("Event emission failed: %s", e)
+            logger.debug("Event emission failed: %s", safe_exception_log_details(e))
 
     # =========================================================================
     # Document Access Methods (for modules to use)
     # =========================================================================
 
-    async def get_document(self, vault_id: str) -> VaultDocument | None:
-        """Get document metadata by vault ID."""
-        return await self.index.get(vault_id)
+    def _resolve_owner_and_vault(
+        self,
+        owner_user_id: str | None,
+        vault_id: str | None,
+        *,
+        user_id: str | None = None,
+    ) -> tuple[str | None, str | None]:
+        """Resolve owner-scoped calls while tolerating the pre-teardown shape.
 
-    async def get_user_documents(self, user_id: str, document_type: str | None = None) -> list[VaultDocument]:
-        """Get all documents for a user."""
-        return await self.index.get_user_documents(user_id, document_type)
+        Canonical form is ``(owner_user_id, vault_id)``. The old ownerless form
+        ``(vault_id)`` still resolves only through this process's ephemeral
+        owner hint — never through a server-side index. That narrow shim keeps
+        the NO-TOUCH onboarding module working after its own upload/list call.
+        """
+        if vault_id is None:
+            vid = owner_user_id
+            owner = user_id or (self.index.owner_hint(vid) if vid else None)
+        else:
+            vid = vault_id
+            owner = user_id or owner_user_id
+        return owner, vid
+
+    async def _token_for_owner(self, owner_user_id: str, access_token: str | None) -> str | None:
+        if access_token:
+            return access_token
+        try:
+            from app.core.user_context import build_context_for_user_id
+
+            user = await build_context_for_user_id(owner_user_id)
+            return user.access_token if user else None
+        except Exception:
+            return None
+
+    async def get_document(
+        self,
+        owner_user_id: str | None = None,
+        vault_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ) -> VaultDocument | None:
+        """Get document metadata by owner user ID and vault ID.
+
+        Canonical call: ``get_document(owner_user_id, vault_id)``. A foreign
+        vault_id simply does not exist in the caller's tenant vault.
+        """
+        owner, vid = self._resolve_owner_and_vault(owner_user_id, vault_id, user_id=user_id)
+        if not owner or not vid:
+            return None
+        return await self.index.get(
+            owner,
+            vid,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+
+    async def get_user_documents(
+        self,
+        user_id: str,
+        document_type: str | None = None,
+        *,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ) -> list[VaultDocument]:
+        """Get all documents for a user from that user's own vault.db."""
+        return await self.index.get_user_documents(
+            user_id,
+            document_type,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+
+    async def get_processed_count(
+        self,
+        user_id: str,
+        *,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ) -> int:
+        """Read the tenant vault's processed-document counter."""
+        return await self.index.get_processed_count(
+            user_id,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
 
     async def get_document_content(
         self,
-        vault_id: str,
+        owner_user_id: str | None = None,
+        vault_id: str | None = None,
         access_token: str | None = None,
+        *,
+        user_id: str | None = None,
+        storage_provider: str | None = None,
     ) -> bytes | None:
+        """Get document bytes from the owner's storage.
+
+        Canonical call: ``get_document_content(owner_user_id, vault_id, access_token)``.
+        The old positional ``(vault_id, access_token)`` shape is detected by the
+        ``doc_`` prefix and remains ownerless only through the ephemeral hint shim.
         """
-        Get document content from storage.
-        Modules call this to read document content from vault.
-        """
-        doc = await self.index.get(vault_id)
+        legacy_token = None
+        if (
+            owner_user_id
+            and vault_id
+            and str(owner_user_id).startswith("doc_")
+            and not str(vault_id).startswith("doc_")
+        ):
+            legacy_token = str(vault_id)
+            vault_id = None
+        if legacy_token and not access_token:
+            access_token = legacy_token
+
+        owner, vid = self._resolve_owner_and_vault(owner_user_id, vault_id, user_id=user_id)
+        if not owner or not vid:
+            return None
+        doc = await self.index.get(
+            owner,
+            vid,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
         if not doc:
             return None
 
         if doc.storage_provider == "local":
             return self._local_read_file(doc.storage_path)
 
+        access_token = await self._token_for_owner(owner, access_token)
         if not access_token:
-            logger.debug("Storage provider unavailable or missing access token for vault_id=%s", vault_id)
+            logger.debug("Storage provider unavailable or missing access token for vault_id=%s", vid)
             return None
 
         storage = get_provider(doc.storage_provider, access_token=access_token)
 
-        # Prefer provider file id if available — avoids fragile name-based lookups
+        # Prefer provider file id if available — avoids fragile name-based lookups.
         attempts = []
         if getattr(doc, "provider_file_id", None):
             fid = doc.provider_file_id
             attempts.append((f"id:{fid}", "by_id"))
-
-        # Always try the recorded storage_path as fallback
         attempts.append((doc.storage_path, "by_path"))
 
         for path, why in attempts:
             try:
                 result = await storage.download_file(path)
                 if result:
-                    logger.debug("Downloaded document %s via %s", vault_id, why)
+                    logger.debug("Downloaded document %s via %s", vid, why)
                     return result
             except Exception as e:
-                logger.warning("Download attempt failed for vault_id=%s path=%s (%s): %s", vault_id, path, why, e)
+                logger.warning(
+                    "Download attempt failed for vault_id=%s method=%s: %s",
+                    vid,
+                    why,
+                    safe_exception_log_details(e),
+                )
 
-        logger.error(
-            "All download attempts failed for vault_id=%s storage_path=%s provider_file_id=%s",
-            vault_id,
-            doc.storage_path,
-            getattr(doc, "provider_file_id", None),
-        )
+        logger.error("All download attempts failed for vault_id=%s", vid)
         return None
+
+    async def update_document(
+        self,
+        owner_user_id: str | None = None,
+        vault_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+        **updates,
+    ) -> VaultDocument | None:
+        """Update mutable manifest fields in the owner's vault.db."""
+        owner, vid = self._resolve_owner_and_vault(owner_user_id, vault_id, user_id=user_id)
+        if not owner or not vid:
+            return None
+
+        # verification_state is the canonical state column. review_state_json
+        # still carries DC field details; when a caller writes manual_status
+        # there, mirror it into the column in the same transaction unless the
+        # caller explicitly supplied a state.
+        if "review_state_json" in updates and "verification_state" not in updates:
+            try:
+                state = json.loads(updates.get("review_state_json") or "{}").get("manual_status")
+                state = {"new": "unverified", "review": "in_review"}.get(state, state)
+                if state in self.index._VERIFICATION_STATES:
+                    updates["verification_state"] = state
+            except (json.JSONDecodeError, TypeError, AttributeError):
+                pass
+
+        return await self.index.update(
+            owner,
+            vid,
+            access_token=access_token,
+            storage_provider=storage_provider,
+            **updates,
+        )
+
+    def _local_delete_file(self, storage_path: str) -> bool:
+        path = Path(self._local_dir) / storage_path.strip("/")
+        if not path.exists() or not path.is_file():
+            return False
+        path.unlink()
+        return not path.exists()
+
+    async def delete_document(
+        self,
+        owner_user_id: str | None = None,
+        vault_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        access_token: str | None = None,
+        storage_provider: str | None = None,
+    ) -> bool:
+        """Delete the stored file, verify the delete, then remove its manifest row.
+
+        The manifest row is removed only after storage deletion is verified. If
+        the cloud delete fails, the row stays so the tenant can still see and
+        retry the document instead of silently losing track of it.
+        """
+        owner, vid = self._resolve_owner_and_vault(owner_user_id, vault_id, user_id=user_id)
+        if not owner or not vid:
+            return False
+        doc = await self.index.get(
+            owner,
+            vid,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
+        if not doc:
+            return False
+
+        if doc.storage_provider == "local":
+            if not self._local_delete_file(doc.storage_path):
+                return False
+        else:
+            access_token = await self._token_for_owner(owner, access_token)
+            if not access_token:
+                return False
+            storage = get_provider(doc.storage_provider, access_token=access_token)
+            try:
+                deleted = await storage.delete_file(doc.storage_path)
+            except Exception as exc:
+                logger.warning("cloud delete failed for vault_id=%s: %s", vid, exc)
+                return False
+            if not deleted:
+                return False
+            try:
+                if await storage.file_exists(doc.storage_path):
+                    logger.warning("cloud delete verification failed for vault_id=%s", vid)
+                    return False
+            except Exception as exc:
+                logger.warning("cloud delete verification errored for vault_id=%s: %s", vid, exc)
+                return False
+
+        return await self.index.delete(
+            owner,
+            vid,
+            access_token=access_token,
+            storage_provider=storage_provider or doc.storage_provider,
+        )
 
     async def mark_processed(
         self,
-        vault_id: str,
+        owner_user_id: str | None = None,
+        vault_id: str | None = None,
         extracted_data: dict | None = None,
         parties: list | None = None,
         timeline_events: list | None = None,
         access_token: str | None = None,
         storage_provider: str = "google_drive",
+        *,
+        user_id: str | None = None,
     ) -> VaultDocument | None:
-        """Mark document as processed. Extraction results go to user cloud overlays only.
-        No extracted content is written to our database — only the processed=True state flag.
-        """
-        doc = await self.index.update(vault_id, processed=True)
+        """Mark document processed; extraction results stay in tenant overlays."""
+        owner, vid = self._resolve_owner_and_vault(owner_user_id, vault_id, user_id=user_id)
+        if not owner or not vid:
+            return None
+        doc = await self.index.update(
+            owner,
+            vid,
+            processed=True,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
         if doc:
             if extracted_data is not None:
                 await self._create_unified_overlay(
@@ -1055,13 +1482,25 @@ class VaultUploadService:
 
     async def update_document_type(
         self,
-        vault_id: str,
-        document_type: str,
+        owner_user_id: str | None = None,
+        vault_id: str | None = None,
+        document_type: str | None = None,
         access_token: str | None = None,
         storage_provider: str = "google_drive",
+        *,
+        user_id: str | None = None,
     ) -> VaultDocument | None:
-        """Update document type after classification."""
-        doc = await self.index.update(vault_id, document_type=document_type)
+        """Update document type after classification in the owner's manifest."""
+        owner, vid = self._resolve_owner_and_vault(owner_user_id, vault_id, user_id=user_id)
+        if not owner or not vid or document_type is None:
+            return None
+        doc = await self.index.update(
+            owner,
+            vid,
+            document_type=document_type,
+            access_token=access_token,
+            storage_provider=storage_provider,
+        )
         if doc:
             await self._create_unified_overlay(
                 doc,

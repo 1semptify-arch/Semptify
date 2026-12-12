@@ -1,21 +1,80 @@
 """Regression tests for durable storage sessions and OAuth state."""
 
+import asyncio
 import importlib
-from datetime import timedelta
+from datetime import UTC, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.dialects import postgresql, sqlite
 
-from app.core.database import get_session_factory
+from app.core.cookie_auth import sign_user_id
+from app.core.database import get_engine, get_session_factory
 from app.core.utc import utc_now
-from app.models.models import OAuthState, Session as SessionModel
+from app.models.models import FunctionAccessToken, OAuthState, Session as SessionModel, StorageConfig
 
 storage_router = importlib.import_module("app.modules.storage.router")
 
 pytestmark = pytest.mark.asyncio
+
+
+def _session_upsert_values(user_id: str = "GUcompile1") -> dict:
+    now = utc_now()
+    return {
+        "user_id": user_id,
+        "provider": "google_drive",
+        "access_token_encrypted": "encrypted-access",
+        "refresh_token_encrypted": "encrypted-refresh",
+        "key_version": 0,
+        "authenticated_at": now,
+        "last_activity": now,
+        "expires_at": now + timedelta(hours=1),
+    }
+
+
+async def _save_numbered_session(factory, user_id: str, index: int) -> None:
+    async with factory() as session:
+        await storage_router.save_session_to_db(
+            session,
+            user_id=user_id,
+            provider="google_drive",
+            access_token=f"access-token-{index}",
+            refresh_token=f"refresh-token-{index}",
+            expires_at=utc_now() + timedelta(hours=1),
+        )
+
+
+async def test_session_upsert_uses_atomic_conflict_write_for_supported_dialects():
+    values = _session_upsert_values()
+
+    for dialect_name, dialect in (
+        ("postgresql", postgresql.dialect()),
+        ("sqlite", sqlite.dialect()),
+    ):
+        statement = storage_router._build_session_upsert(dialect_name, values)
+        compiled = str(statement.compile(dialect=dialect)).upper()
+
+        assert "ON CONFLICT" in compiled
+        assert "DO UPDATE" in compiled
+        assert "ROLE_AUTHORIZED_AT" not in compiled
+
+
+async def test_session_upsert_rejects_unsupported_database_dialects():
+    with pytest.raises(RuntimeError, match="Unsupported database dialect"):
+        storage_router._build_session_upsert("mysql", _session_upsert_values())
+
+async def _seed_storage_session(db_session, user_id: str, access_token: str = "access-token") -> None:
+    await storage_router.save_session_to_db(
+        db_session,
+        user_id=user_id,
+        provider="google_drive",
+        access_token=access_token,
+        refresh_token="refresh-token",
+        expires_at=utc_now() + timedelta(hours=1),
+    )
 
 
 async def test_storage_router_has_no_process_local_session_state():
@@ -50,6 +109,150 @@ async def test_session_round_trip_uses_database_across_connections(db_session):
     row = result.scalar_one()
     assert row.access_token_encrypted != "access-token-1"
     assert row.refresh_token_encrypted != "refresh-token-1"
+
+
+async def test_save_session_write_emits_atomic_upsert_statement(db_session):
+    statements = []
+
+    def capture_insert(conn, cursor, statement, parameters, context, executemany):
+        if "INSERT INTO SESSIONS" in statement.upper():
+            statements.append(statement.upper())
+
+    engine = get_engine()
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_insert)
+    try:
+        await storage_router.save_session_to_db(
+            db_session,
+            user_id="GUatomic00",
+            provider="google_drive",
+            access_token="access-token-upsert",
+            refresh_token="refresh-token-upsert",
+            expires_at=utc_now() + timedelta(hours=1),
+        )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_insert)
+
+    assert statements
+    assert all("ON CONFLICT" in statement and "DO UPDATE" in statement for statement in statements)
+
+
+async def test_concurrent_first_session_save_is_atomic_and_coherent():
+    user_id = "GUatomic01"
+    factory = get_session_factory()
+    writes = [(f"access-token-{index}", f"refresh-token-{index}") for index in range(8)]
+
+    results = await asyncio.gather(
+        *(_save_numbered_session(factory, user_id, index) for index in range(8)),
+        return_exceptions=True,
+    )
+    errors = [result for result in results if isinstance(result, Exception)]
+    assert not errors, [str(error) for error in errors]
+
+    async with factory() as verify_session:
+        result = await verify_session.execute(select(SessionModel).where(SessionModel.user_id == user_id))
+        rows = result.scalars().all()
+        loaded = await storage_router.get_session_from_db(verify_session, user_id)
+
+    assert len(rows) == 1
+    assert loaded is not None
+    assert (loaded["access_token"], loaded["refresh_token"]) in writes
+
+
+async def test_concurrent_session_updates_keep_token_pairs_coherent():
+    user_id = "GUatomic02"
+    factory = get_session_factory()
+
+    async with factory() as session:
+        await storage_router.save_session_to_db(
+            session,
+            user_id=user_id,
+            provider="google_drive",
+            access_token="access-token-initial",
+            refresh_token="refresh-token-initial",
+            expires_at=utc_now() + timedelta(hours=1),
+        )
+
+    writes = [(f"access-token-{index}", f"refresh-token-{index}") for index in range(8)]
+    results = await asyncio.gather(
+        *(_save_numbered_session(factory, user_id, index) for index in range(8)),
+        return_exceptions=True,
+    )
+    errors = [result for result in results if isinstance(result, Exception)]
+    assert not errors, [str(error) for error in errors]
+
+    async with factory() as verify_session:
+        loaded = await storage_router.get_session_from_db(verify_session, user_id)
+
+    assert loaded is not None
+    assert (loaded["access_token"], loaded["refresh_token"]) in writes
+
+
+async def test_save_session_upsert_is_visible_when_row_is_already_in_identity_map(db_session):
+    user_id = "GUatomic03"
+
+    await storage_router.save_session_to_db(
+        db_session,
+        user_id=user_id,
+        provider="google_drive",
+        access_token="access-token-old",
+        refresh_token="refresh-token-old",
+        expires_at=utc_now() + timedelta(hours=1),
+    )
+    first = await storage_router.get_session_from_db(db_session, user_id)
+    assert first is not None
+    assert first["access_token"] == "access-token-old"
+
+    await storage_router.save_session_to_db(
+        db_session,
+        user_id=user_id,
+        provider="google_drive",
+        access_token="access-token-new",
+        refresh_token="refresh-token-new",
+        expires_at=utc_now() + timedelta(hours=2),
+    )
+    loaded = await storage_router.get_session_from_db(db_session, user_id)
+
+    assert loaded is not None
+    assert loaded["access_token"] == "access-token-new"
+    assert loaded["refresh_token"] == "refresh-token-new"
+
+
+async def test_save_session_upsert_preserves_role_authorization_timestamp(db_session):
+    user_id = "GUatomic04"
+
+    await storage_router.save_session_to_db(
+        db_session,
+        user_id=user_id,
+        provider="google_drive",
+        access_token="access-token-initial",
+        refresh_token="refresh-token-initial",
+        expires_at=utc_now() + timedelta(hours=1),
+    )
+    result = await db_session.execute(select(SessionModel).where(SessionModel.user_id == user_id))
+    row = result.scalar_one()
+    expected_role_authorized_at = utc_now()
+    row.role_authorized_at = expected_role_authorized_at
+    await db_session.commit()
+
+    await storage_router.save_session_to_db(
+        db_session,
+        user_id=user_id,
+        provider="google_drive",
+        access_token="access-token-updated",
+        refresh_token="refresh-token-updated",
+        expires_at=utc_now() + timedelta(hours=2),
+    )
+
+    factory = get_session_factory()
+    async with factory() as verify_session:
+        result = await verify_session.execute(select(SessionModel).where(SessionModel.user_id == user_id))
+        stored = result.scalar_one()
+
+    assert stored.role_authorized_at is not None
+    stored_role_authorized_at = stored.role_authorized_at
+    if stored_role_authorized_at.tzinfo is None:
+        stored_role_authorized_at = stored_role_authorized_at.replace(tzinfo=UTC)
+    assert stored_role_authorized_at == expected_role_authorized_at
 
 
 async def test_get_session_ignores_legacy_inmemory_session(db_session, monkeypatch):
@@ -173,3 +376,218 @@ async def test_oauth_callback_consumes_db_state_and_persists_session(client, db_
 
     set_cookies = response.headers.get_list("set-cookie")
     assert any(cookie.startswith("semptify_uid=") for cookie in set_cookies)
+
+
+async def test_storage_status_missing_cookie_is_unauthenticated(client):
+    response = await client.get("/storage/status")
+
+    assert response.status_code == 200
+    assert response.json() == {"authenticated": False}
+
+
+async def test_storage_status_rejects_raw_victim_user_id_without_leaking_token(client, db_session):
+    victim_id = "GUvictim01"
+    await _seed_storage_session(db_session, victim_id, access_token="victim-access-token")
+
+    client.cookies.set("semptify_uid", victim_id)
+    response = await client.get("/storage/status")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["authenticated"] is False
+    assert data["reason"] == "invalid_cookie"
+    assert "access_token" not in data
+    assert data.get("user_id") is None
+
+
+async def test_storage_status_rejects_tampered_signed_cookie_without_leaking_token(client, db_session):
+    victim_id = "GUvictim02"
+    await _seed_storage_session(db_session, victim_id, access_token="victim-access-token")
+    signed_cookie = sign_user_id(victim_id)
+    tampered_cookie = signed_cookie[:-1] + ("0" if signed_cookie[-1] != "0" else "1")
+
+    client.cookies.set("semptify_uid", tampered_cookie)
+    response = await client.get("/storage/status")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["authenticated"] is False
+    assert data["reason"] == "invalid_cookie"
+    assert "access_token" not in data
+
+
+async def test_storage_status_accepts_valid_signed_cookie_and_uses_raw_user_id(client, db_session):
+    user_id = "GUowner123"
+    await _seed_storage_session(db_session, user_id, access_token="owner-access-token")
+
+    client.cookies.set("semptify_uid", sign_user_id(user_id))
+    response = await client.get("/storage/status")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["authenticated"] is True
+    assert data["user_id"] == user_id
+    assert data["provider"] == "google_drive"
+    assert data["role"] == "tenant"
+    assert data["access_token"] == "owner-access-token"
+
+
+async def test_storage_session_missing_cookie_is_unauthenticated(client):
+    response = await client.get("/storage/session")
+
+    assert response.status_code == 200
+    assert response.json() == {"authenticated": False}
+
+
+async def test_storage_session_rejects_raw_victim_user_id(client, db_session):
+    victim_id = "GUvictim03"
+    await _seed_storage_session(db_session, victim_id, access_token="victim-access-token")
+
+    client.cookies.set("semptify_uid", victim_id)
+    response = await client.get("/storage/session")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data == {"authenticated": False, "reason": "invalid_cookie"}
+    assert "access_token" not in data
+
+
+async def test_storage_session_accepts_valid_signed_cookie_without_access_token(client, db_session):
+    user_id = "GUowner124"
+    await _seed_storage_session(db_session, user_id, access_token="owner-access-token")
+
+    client.cookies.set("semptify_uid", sign_user_id(user_id))
+    response = await client.get("/storage/session")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["authenticated"] is True
+    assert data["user_id"] == user_id
+    assert data["session_present"] is True
+    assert data["needs_reauth"] is False
+    assert "access_token" not in data
+
+
+async def test_storage_session_status_missing_cookie(client):
+    response = await client.get("/storage/session/status")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["has_session"] is False
+    assert data["is_valid"] is False
+
+
+async def test_storage_session_status_rejects_invalid_cookie(client, db_session):
+    victim_id = "GUvictim04"
+    await _seed_storage_session(db_session, victim_id, access_token="victim-access-token")
+    db_session.add(
+        StorageConfig(
+            user_id=victim_id,
+            primary_provider="google_drive",
+            connected_providers="google_drive",
+        )
+    )
+    await db_session.commit()
+
+    client.cookies.set("semptify_uid", victim_id)
+    response = await client.get("/storage/session/status")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["has_session"] is True
+    assert data["is_valid"] is False
+    assert data.get("user_id") is None
+
+
+async def test_storage_session_status_accepts_valid_signed_cookie_with_db_session_and_storage(client, db_session):
+    user_id = "GUowner125"
+    await _seed_storage_session(db_session, user_id, access_token="owner-access-token")
+    db_session.add(
+        StorageConfig(
+            user_id=user_id,
+            primary_provider="google_drive",
+            connected_providers="google_drive",
+        )
+    )
+    await db_session.commit()
+
+    client.cookies.set("semptify_uid", sign_user_id(user_id))
+    response = await client.get("/storage/session/status")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["has_session"] is True
+    assert data["is_valid"] is True
+    assert data["user_id"] == user_id
+    assert data["provider"] == "google_drive"
+    assert data["role"] == "tenant"
+    assert data["has_storage"] is True
+
+
+async def test_prepare_reconnect_raw_victim_user_id_cannot_delete_session(client, db_session, monkeypatch):
+    victim_id = "GUvictim05"
+    await _seed_storage_session(db_session, victim_id, access_token="victim-access-token")
+    monkeypatch.setattr(storage_router, "validate_token_with_provider", AsyncMock(return_value=False))
+    monkeypatch.setattr(storage_router, "refresh_access_token", AsyncMock(return_value=None))
+
+    client.cookies.set("semptify_uid", victim_id)
+    response = await client.post("/storage/prepare-reconnect")
+
+    assert response.status_code == 200
+    assert response.json()["ready_for_reconnect"] is True
+    result = await db_session.execute(select(SessionModel).where(SessionModel.user_id == victim_id))
+    assert result.scalar_one_or_none() is not None
+
+
+async def test_function_token_issue_rejects_raw_victim_user_id(client, db_session):
+    victim_id = "GUvictim06"
+    await _seed_storage_session(db_session, victim_id, access_token="victim-access-token")
+
+    client.cookies.set("semptify_uid", victim_id)
+    response = await client.post("/storage/function-token/issue")
+
+    assert response.status_code == 401
+    assert "token" not in response.json()
+
+
+async def test_function_token_issue_verify_roundtrip_uses_durable_rows(client, db_session, monkeypatch):
+    user_id = "GUowner126"
+    await _seed_storage_session(db_session, user_id, access_token="owner-access-token")
+    monkeypatch.setattr(storage_router, "_vault_access_ready", AsyncMock(return_value=(True, "enabled")))
+
+    client.cookies.set("semptify_uid", sign_user_id(user_id))
+    issue_response = await client.post("/storage/function-token/issue")
+
+    assert issue_response.status_code == 200
+    issued = issue_response.json()
+    assert issued["success"] is True
+    assert issued["token"]
+
+    factory = get_session_factory()
+    async with factory() as second_connection:
+        result = await second_connection.execute(select(FunctionAccessToken))
+        token_row = result.scalar_one()
+    assert token_row.user_id == user_id
+    assert token_row.token_hash != issued["token"]
+    assert issued["token"] not in str(token_row.__dict__)
+    assert token_row.context["reason"] == "vault_functions"
+
+    verify_response = await client.get(
+        "/storage/function-token/verify",
+        headers={"X-Function-Token": issued["token"]},
+    )
+
+    assert verify_response.status_code == 200
+    verified = verify_response.json()
+    assert verified["valid"] is True
+    assert verified["user_id"] == user_id
+    assert verified["needs_reauth"] is False
+    assert verified["context"]["document_ids"] == ["*"]
+
+    logout_response = await client.post("/storage/logout")
+    assert logout_response.status_code == 200
+
+    async with factory() as third_connection:
+        result = await third_connection.execute(select(FunctionAccessToken))
+        revoked_row = result.scalar_one()
+    assert revoked_row.revoked_at is not None

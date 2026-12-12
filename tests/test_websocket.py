@@ -338,6 +338,9 @@ class TestBrainWebSocket:
     @pytest.mark.anyio
     async def test_brain_websocket_trigger_workflow(self):
         """Test Brain WebSocket workflow trigger."""
+        import os
+        from unittest.mock import patch
+
         from app.modules.brain.router import brain_websocket
         from app.services.positronic_brain import get_brain
 
@@ -345,11 +348,14 @@ class TestBrainWebSocket:
         ws.queue_message({"type": "trigger_workflow", "workflow_name": "test_workflow", "data": {"test": True}})
 
         brain = get_brain()
-        await brain_websocket(ws, brain)
+        # Brain workflow triggers are frozen unless the runtime profile
+        # enables them (Phase 0 freeze) — opt into the diagnosis profile.
+        with patch.dict(os.environ, {"LOAD_PROFILE": "full"}):
+            await brain_websocket(ws, brain)
 
         workflow_msgs = [m for m in ws.messages_sent if m.get("type") == "workflow_started"]
         assert len(workflow_msgs) == 1
-        assert "workflow_id" in workflow_msgs[0]
+        assert workflow_msgs[0]["workflow_id"]
 
     @pytest.mark.anyio
     async def test_brain_websocket_client_tracking(self):

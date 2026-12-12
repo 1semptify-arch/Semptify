@@ -22,9 +22,14 @@ from typing import Any
 from app.core.id_gen import make_id
 from app.core.mesh_config import get_mesh_config
 from app.core.mesh_deferral import deferral_queue
+from app.core.runtime_profile import get_active_profile
 from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
+
+
+def _mesh_runtime_enabled() -> bool:
+    return get_active_profile().mesh_network
 
 
 # =============================================================================
@@ -392,8 +397,12 @@ class PositronicMesh:
         user_id: str,
         trigger: str,
         initial_context: dict[str, Any] = None,
-    ) -> Workflow:
-        """Start a new workflow for a user"""
+    ) -> Workflow | None:
+        """Start a new workflow for a user, or return None when mesh is frozen."""
+
+        if not _mesh_runtime_enabled():
+            logger.info("Positronic mesh workflow start blocked by active runtime profile")
+            return None
 
         if workflow_type not in self.workflow_templates:
             raise ValueError(f"Unknown workflow type: {workflow_type}")
@@ -661,6 +670,10 @@ class PositronicMesh:
     ) -> dict[str, Any]:
         """Directly invoke a module action without a full workflow"""
 
+        if not _mesh_runtime_enabled():
+            logger.info("Positronic mesh invocation blocked by active runtime profile")
+            return {"frozen": True, "module": module, "action": action}
+
         # Check mesh mode
         mesh_config = get_mesh_config()
         if not mesh_config.is_action_allowed(module, action):
@@ -777,7 +790,7 @@ positronic_mesh = PositronicMesh()
 # =============================================================================
 
 
-async def trigger_eviction_workflow(user_id: str, document_data: dict[str, Any]) -> Workflow:
+async def trigger_eviction_workflow(user_id: str, document_data: dict[str, Any]) -> Workflow | None:
     """Convenience function to start eviction defense workflow"""
     return await positronic_mesh.start_workflow(
         WorkflowType.EVICTION_DEFENSE,
@@ -787,7 +800,7 @@ async def trigger_eviction_workflow(user_id: str, document_data: dict[str, Any])
     )
 
 
-async def trigger_lease_analysis(user_id: str, lease_data: dict[str, Any]) -> Workflow:
+async def trigger_lease_analysis(user_id: str, lease_data: dict[str, Any]) -> Workflow | None:
     """Convenience function to start lease analysis workflow"""
     return await positronic_mesh.start_workflow(
         WorkflowType.LEASE_ANALYSIS,
@@ -797,7 +810,7 @@ async def trigger_lease_analysis(user_id: str, lease_data: dict[str, Any]) -> Wo
     )
 
 
-async def trigger_court_prep(user_id: str, case_data: dict[str, Any]) -> Workflow:
+async def trigger_court_prep(user_id: str, case_data: dict[str, Any]) -> Workflow | None:
     """Convenience function to start court prep workflow"""
     return await positronic_mesh.start_workflow(
         WorkflowType.COURT_PREP,
@@ -807,122 +820,10 @@ async def trigger_court_prep(user_id: str, case_data: dict[str, Any]) -> Workflo
     )
 
 
-async def sync_all_modules(user_id: str) -> Workflow:
+async def sync_all_modules(user_id: str) -> Workflow | None:
     """Sync all module states for a user"""
     return await positronic_mesh.start_workflow(
         WorkflowType.FULL_SYNC,
         user_id,
         trigger="sync_request",
-    )
-
-
-# =============================================================================
-# TELEMETRY-TRIGGERED WORKFLOWS
-# =============================================================================
-
-# Mapping from telemetry event types to workflow types
-# This connects the telemetry_hooks.py system to mesh workflows
-TELEMETRY_WORKFLOW_TRIGGERS: dict[str, WorkflowType] = {
-    # Document upload ▸ Auto analysis
-    "vault_upload_complete": WorkflowType.LEASE_ANALYSIS,
-    # Eviction answer flow ▸ Full eviction defense
-    "eviction_answer_load": WorkflowType.EVICTION_DEFENSE,
-    # Crisis intake ▸ Emergency mode + escalation
-    "crisis_intake_load": WorkflowType.EMERGENCY_MODE,
-    # Court packet ▸ Court prep
-    "court_packet_load": WorkflowType.COURT_PREP,
-}
-
-
-def mesh_trigger_workflow(
-    workflow_id: str,
-    payload: dict[str, Any],
-    user_id: str | None = None,
-) -> Workflow | None:
-    """
-    Trigger a mesh workflow from external systems (telemetry, webhooks, etc.)
-
-    Args:
-        workflow_id: The workflow type identifier
-        payload: Context data for the workflow
-        user_id: Optional user identifier (extracted from payload if not provided)
-
-    Returns:
-        Started Workflow or None if trigger failed
-    """
-    # Extract user_id from payload if not provided
-    if user_id is None:
-        user_id = payload.get("session_id", payload.get("user_id", "anonymous"))
-
-    # Map string workflow_id to WorkflowType enum
-    workflow_type = None
-    try:
-        workflow_type = WorkflowType(workflow_id)
-    except ValueError:
-        # Check telemetry trigger mapping
-        if workflow_id in TELEMETRY_WORKFLOW_TRIGGERS:
-            workflow_type = TELEMETRY_WORKFLOW_TRIGGERS[workflow_id]
-        else:
-            logger.warning(f"Unknown workflow_id: {workflow_id}")
-            return None
-
-    # Start workflow asynchronously
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            # Schedule in background if event loop is running
-            asyncio.create_task(
-                positronic_mesh.start_workflow(
-                    workflow_type,
-                    user_id,
-                    trigger="telemetry_event",
-                    initial_context=payload,
-                )
-            )
-            # Return a placeholder - actual workflow retrieved via status
-            return Workflow(
-                workflow_type=workflow_type,
-                user_id=user_id,
-                workflow_id=make_id("wf"),
-                stage=WorkflowStage.PENDING,
-                context=payload,
-            )
-        else:
-            # Run synchronously if no event loop
-            return loop.run_until_complete(
-                positronic_mesh.start_workflow(
-                    workflow_type,
-                    user_id,
-                    trigger="telemetry_event",
-                    initial_context=payload,
-                )
-            )
-    except Exception as e:
-        logger.error(f"Failed to trigger workflow {workflow_id}: {e}")
-        return None
-
-
-# Convenience: Trigger workflow from telemetry event
-def trigger_workflow_from_telemetry(
-    event_type: str,
-    page_id: str,
-    session_id: str,
-    metadata: dict[str, Any],
-) -> Workflow | None:
-    """
-    Convenience function to trigger workflows from telemetry events.
-    Called automatically by telemetry_hooks.py for HIGH/CRITICAL events.
-    """
-    if event_type not in TELEMETRY_WORKFLOW_TRIGGERS:
-        return None
-
-    return mesh_trigger_workflow(
-        workflow_id=event_type,
-        payload={
-            "event_type": event_type,
-            "page_id": page_id,
-            "session_id": session_id,
-            **metadata,
-        },
-        user_id=session_id,
     )

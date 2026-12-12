@@ -19,6 +19,12 @@ What is honestly generic (FGC has no data for it):
   ui_state_change/notification output types)
 - narrative_events: empty — verbs cannot be derived from FGC data
 
+In normal derivation mode, existing module_contract.json files are not
+rewritten wholesale. Write mode refreshes only process_description from the
+registered FunctionGroupContract descriptions and preserves hand-polished
+non-derived fields. The onboarding module remains excluded from normal
+derive/write passes.
+
 flow: derived from ContractStage grammar fields (subject/verb/object/
 next_condition/ui_component). A stage contributes a flow step only when it
 carries the full sentence (subject + verb + object all set).
@@ -26,7 +32,8 @@ carries the full sentence (subject + verb + object all set).
 Usage (from module root, venv311):
     python tools/derive_module_contracts.py --dry-run          # report only
     python tools/derive_module_contracts.py --only journal vault
-    python tools/derive_module_contracts.py --write            # all eligible
+    python tools/derive_module_contracts.py --write            # write missing,
+                                                             # refresh descriptions
     python tools/derive_module_contracts.py --sync-flow intake # update only the
                                                              # flow key in an
                                                              # existing contract
@@ -47,6 +54,30 @@ MODULES_DIR = MODULE_ROOT / "app" / "modules"
 
 def humanize(dirname: str) -> str:
     return dirname.replace("_", " ").replace("-", " ").title()
+
+
+def derive_process_description(groups: list) -> str:
+    """Concatenate the canonical FunctionGroupContract descriptions."""
+    return " ".join(g.description.strip() for g in groups if g.description)
+
+
+def refresh_process_description(data: dict, groups: list) -> tuple[dict, bool]:
+    """Return contract data with only the derived description refreshed."""
+    description = derive_process_description(groups)
+    if data.get("process_description") == description:
+        return data, False
+    refreshed = dict(data)
+    refreshed["process_description"] = description
+    return refreshed, True
+
+
+def write_contract_json(target: Path, data: dict) -> None:
+    """Write one contract with stable LF line endings across platforms."""
+    target.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
 
 def derive_flow(groups: list) -> list[dict]:
@@ -132,9 +163,7 @@ def derive(module_dir: Path, groups: list) -> dict:
             f"Serves the {humanize(mod)} functions declared in its "
             f"FunctionGroupContracts."
         ),
-        "process_description": " ".join(
-            g.description.strip() for g in groups if g.description
-        ),
+        "process_description": derive_process_description(groups),
         "process_context": (
             f"Derived record. Invoked via the {mod} module's registered "
             f"routes and dependencies."
@@ -146,7 +175,11 @@ def derive(module_dir: Path, groups: list) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--write", action="store_true", help="write files (default: dry run)")
+    ap.add_argument(
+        "--write",
+        action="store_true",
+        help="write missing files and refresh stale descriptions (default: dry run)",
+    )
     ap.add_argument("--dry-run", action="store_true", help="report only (default)")
     ap.add_argument("--only", nargs="*", default=None, help="limit to module dirs")
     ap.add_argument(
@@ -157,9 +190,11 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    from pydantic import ValidationError
+
     from app.core.contract_loader import load_all_contracts
-    from app.core.module_contracts import contract_registry
     from app.core.module_contract import ModuleContract
+    from app.core.module_contracts import contract_registry
 
     load_all_contracts()
     by_module: dict[str, list] = {}
@@ -203,6 +238,7 @@ def main() -> int:
         return 1 if errors else 0
 
     written, skipped, would_write = [], [], []
+    refreshed, would_refresh, descriptions_current = [], [], []
     for module_dir in sorted(MODULES_DIR.iterdir()):
         if not module_dir.is_dir():
             continue
@@ -213,10 +249,39 @@ def main() -> int:
         if mod == "onboarding":
             skipped.append((mod, "NO-TOUCH module — excluded"))
             continue
-        if (module_dir / "module_contract.json").exists():
-            skipped.append((mod, "module_contract.json exists"))
-            continue
+
+        target = module_dir / "module_contract.json"
         groups = by_module.get(mod)
+        if target.exists():
+            if not groups:
+                skipped.append((mod, "module_contract.json exists; no FunctionGroupContracts"))
+                continue
+            try:
+                existing = json.loads(target.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+                skipped.append((mod, f"existing module_contract.json unreadable: {exc}"))
+                continue
+            if not isinstance(existing, dict):
+                skipped.append((mod, "existing module_contract.json is not a JSON object"))
+                continue
+
+            data, changed = refresh_process_description(existing, groups)
+            if not changed:
+                descriptions_current.append(mod)
+                continue
+            try:
+                ModuleContract.model_validate(data)
+            except ValidationError as exc:
+                skipped.append((mod, f"refreshed contract fails schema: {exc}"))
+                continue
+
+            if args.write:
+                write_contract_json(target, data)
+                refreshed.append(mod)
+            else:
+                would_refresh.append(mod)
+            continue
+
         if not groups:
             skipped.append((mod, "no FunctionGroupContracts"))
             continue
@@ -225,27 +290,34 @@ def main() -> int:
         # Validate against the real schema before offering to write.
         try:
             ModuleContract.model_validate(data)
-        except Exception as exc:
+        except ValidationError as exc:
             skipped.append((mod, f"derived contract fails schema: {exc}"))
             continue
 
-        target = module_dir / "module_contract.json"
         if args.write:
-            target.write_text(
-                json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
+            write_contract_json(target, data)
             written.append(mod)
         else:
             would_write.append(mod)
 
-    print(f"written: {len(written)}  would-write: {len(would_write)}  skipped: {len(skipped)}")
+    print(
+        f"written: {len(written)}  would-write: {len(would_write)}  "
+        f"descriptions-refreshed: {len(refreshed)}  "
+        f"descriptions-would-refresh: {len(would_refresh)}  "
+        f"descriptions-current: {len(descriptions_current)}  skipped: {len(skipped)}"
+    )
     for m in written:
         print(f"  WROTE  {m}")
+    for m in refreshed:
+        print(f"  REFRESH  {m}")
     for m in would_write[:40]:
         print(f"  WOULD  {m}")
     if len(would_write) > 40:
         print(f"  … and {len(would_write) - 40} more")
+    for m in would_refresh[:40]:
+        print(f"  WOULD-REFRESH  {m}")
+    if len(would_refresh) > 40:
+        print(f"  … and {len(would_refresh) - 40} more stale descriptions")
     for m, why in skipped:
         print(f"  SKIP   {m}: {why}")
     return 0

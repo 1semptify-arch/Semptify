@@ -13,6 +13,7 @@ import logging
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.routing import Match
 
 from app.core.navigation import navigation
 from app.core.ssot_guard import ssot_redirect
@@ -164,16 +165,6 @@ PUBLIC_PATHS: set[str] = {
     "/api/stories",
     # Resource directory — public list endpoint (detail routes covered by prefix)
     "/api/resources",
-    # Public forms — anonymous submissions + public lists (public_forms router,
-    # explicitly designed "public, no auth": voice board, tool requests,
-    # contact, feedback, tenant autofill)
-    "/api/feedback",
-    "/api/tool-request",
-    "/api/tool-requests",
-    "/api/voice-post",
-    "/api/voice-posts",
-    "/api/contact",
-    "/api/tenant/autofill",
     # SEO files
     "/robots.txt",
     "/sitemap.xml",
@@ -293,6 +284,82 @@ def is_valid_storage_user(user_id: str) -> bool:
     return not len(str(unique)) < 6
 
 
+def _dependant_uses_require_admin(dependant, require_admin_dependency) -> bool:
+    """Return True when a FastAPI dependant tree contains the canonical admin dependency.
+
+    Router-level dependencies, decorator dependencies, and parameter dependencies are
+    all represented in the dependant tree. The walk is exact-object matching: role-based
+    admin helpers with the same name elsewhere in the codebase do not qualify.
+    """
+    pending = [dependant]
+    seen: set[int] = set()
+
+    while pending:
+        current = pending.pop()
+        if current is None:
+            continue
+        marker = id(current)
+        if marker in seen:
+            continue
+        seen.add(marker)
+
+        if getattr(current, "call", None) is require_admin_dependency:
+            return True
+        pending.extend(getattr(current, "dependencies", ()) or ())
+
+    return False
+
+
+def _iter_route_candidates(routes):
+    """Yield concrete route candidates, seeing through FastAPI >=0.141 lazy routers."""
+    for route in routes:
+        effective_contexts = getattr(route, "effective_route_contexts", None)
+        if effective_contexts is not None:
+            yield from effective_contexts()
+        else:
+            yield route
+
+
+def _is_admin_ops_route_request(request: Request) -> bool:
+    """Whether this request carries an admin credential for a route that declares require_admin.
+
+    Middleware runs before routing and therefore before route dependencies. Admin ops
+    endpoints are deliberately outside the storage-account identity system, but mixed
+    routers (for example /api/registry) must never be exempted by prefix. The safe
+    boundary is the route's own declared dependency graph: step aside only when an
+    admin credential is present AND the fully matched route positively declares
+    app.core.security.require_admin. Any resolution failure returns False (fail closed),
+    leaving the normal storage gate in force; require_admin still performs the actual
+    authentication and authorization inside the route.
+    """
+    try:
+        from app.core.security import get_admin_token_from_request, require_admin
+    except Exception:
+        logger.warning("Unable to resolve canonical admin auth dependency", exc_info=True)
+        return False
+
+    if not get_admin_token_from_request(request):
+        return False
+
+    app = request.scope.get("app")
+    routes = getattr(app, "routes", ())
+    try:
+        for candidate in _iter_route_candidates(routes):
+            matches = getattr(candidate, "matches", None)
+            if matches is None:
+                continue
+            match, _child_scope = matches(request.scope)
+            if match == Match.FULL:
+                return _dependant_uses_require_admin(
+                    getattr(candidate, "dependant", None),
+                    require_admin,
+                )
+    except Exception:
+        logger.warning("Admin ops route resolution failed; keeping storage gate closed", exc_info=True)
+
+    return False
+
+
 class StorageRequirementMiddleware(BaseHTTPMiddleware):
     """
     Middleware that enforces storage connection requirement.
@@ -321,6 +388,11 @@ class StorageRequirementMiddleware(BaseHTTPMiddleware):
 
         # Public paths don't need storage
         if is_public_path(path):
+            return await call_next(request)
+
+        # Independently authenticated admin ops routes don't need tenant storage.
+        # This is route-metadata exact, not a prefix exemption: mixed routers stay gated.
+        if _is_admin_ops_route_request(request):
             return await call_next(request)
 
         # Get user ID from cookie — pass the signed cookie directly.

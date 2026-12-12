@@ -19,7 +19,7 @@ register_function_group(
             "CANONICAL internal/service upload endpoint. Stores a document in the "
             "user's cloud storage with SHA-256 hash, certificate, and metadata. "
             "Called by VaultUploadService — NOT directly from the tenant UI. "
-            "UI uploads must go through /api/intake/upload/auto."
+            "UI uploads must go through /api/dc/intake/upload/auto."
         ),
         inputs=("file", "user_id", "document_type?", "description?", "tags?"),
         outputs=("document_id", "certificate_id", "sha256_hash", "storage_path"),
@@ -119,13 +119,17 @@ register_function_group(
         group_name="vault_delete_document",
         title="Vault Delete Document (SSOT)",
         description=(
-            "CANONICAL deletion of a document from the user's vault. Tenant-only. "
-            "Removes the file and its certificate from cloud storage. "
-            "Legal/advocate roles cannot delete (read-only vault access)."
+            "CANONICAL deletion of a document from the user's vault. Tenant-only and owner-scoped: "
+            "the stable role encoded in the authenticated user ID must be tenant/user, so legal, "
+            "advocate, and other professional roles cannot delete even when the row belongs to "
+            "their user ID. Requires RED access: the storage token is confirmed live with the "
+            "provider before deletion. Cloud/local storage deletion must be confirmed before vault "
+            "index rows are removed. Certificates are retained for chain-of-custody audit. "
+            "Professional vault access is read-only."
         ),
         inputs=("document_id", "user_id"),
         outputs=("status",),
-        dependencies=("app.modules.vault.router",),
+        dependencies=("app.modules.vault.router", "app.services.vault_upload_service"),
         deterministic=False,
     )
 )

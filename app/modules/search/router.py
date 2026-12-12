@@ -19,15 +19,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
 
 from app.core.capabilities import require_capability
 from app.core.database import get_db_session
 from app.core.search_engine import SearchOperator, SearchType, get_search_engine
 from app.core.security import StorageUser, green_access
-from app.models.models import (
-    Document as DocumentModel,
-)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_capability("app.modules.search.router"))])
@@ -284,43 +280,46 @@ async def global_search(
 
     except Exception as e:
         logger.warning(f"Advanced document search error: {e}")
-        # Fallback to SQL search if advanced search fails
+        # Fallback: search the tenant's own vault.db manifest. Zero-possession —
+        # the server holds no document table; vault.db is the only manifest and
+        # carries no extracted text, so matching covers metadata fields only.
         try:
-            async with get_db_session() as session:
-                doc_query = (
-                    select(DocumentModel)
-                    .where(
-                        DocumentModel.user_id == user.user_id,
-                        or_(
-                            DocumentModel.filename.ilike(f"%{q}%"),
-                            DocumentModel.document_type.ilike(f"%{q}%"),
-                            DocumentModel.extracted_text.ilike(f"%{q}%"),
-                        ),
+            from app.services.vault_upload_service import get_vault_service
+
+            q_lower = q.lower()
+            docs = await get_vault_service().get_user_documents(user.user_id)
+
+            for doc in docs:
+                searchable = " ".join(
+                    part
+                    for part in (
+                        doc.filename or "",
+                        doc.document_type or "",
+                        doc.description or "",
+                        " ".join(doc.tags or []),
                     )
-                    .limit(limit)
+                    if part
                 )
+                if q_lower not in searchable.lower():
+                    continue
+                score = _score_match(searchable, q)
 
-                result = await session.execute(doc_query)
-                docs = result.scalars().all()
-
-                for doc in docs:
-                    searchable = f"{doc.filename or ''} {doc.extracted_text or ''}"
-                    score = _score_match(searchable, q)
-
-                    response.documents.append(
-                        SearchResult(
-                            id=doc.id,
-                            type="document",
-                            title=doc.filename or "Untitled Document",
-                            snippet=_snippet(doc.extracted_text or doc.filename or "", q),
-                            url=f"/documents?id={doc.id}",
-                            score=score,
-                            metadata={
-                                "document_type": doc.document_type,
-                                "created_at": doc.created_at.isoformat() if doc.created_at else None,
-                            },
-                        )
+                response.documents.append(
+                    SearchResult(
+                        id=doc.vault_id,
+                        type="document",
+                        title=doc.filename or "Untitled Document",
+                        snippet=_snippet(doc.description or doc.filename or "", q),
+                        url=f"/documents?id={doc.vault_id}",
+                        score=score,
+                        metadata={
+                            "document_type": doc.document_type,
+                            "created_at": doc.uploaded_at,
+                        },
                     )
+                )
+                if len(response.documents) >= limit:
+                    break
         except Exception as e2:
             logger.warning(f"Fallback document search error: {e2}")
 
@@ -522,37 +521,37 @@ async def index_document(
     Manually index a document for search.
     """
     try:
-        # Get document from database
-        async with get_db_session() as session:
-            doc_query = select(DocumentModel).where(
-                DocumentModel.id == document_id, DocumentModel.user_id == user.user_id
-            )
-            result = await session.execute(doc_query)
-            doc = result.scalar_one_or_none()
+        # Get document metadata from the tenant's own vault.db (zero-possession:
+        # the server holds no document table). vault.db carries no extracted
+        # text, so indexable content is limited to manifest metadata.
+        from app.services.vault_upload_service import get_vault_service
 
-            if not doc:
-                return {"error": "Document not found"}
+        doc = await get_vault_service().get_document(user.user_id, document_id)
 
-            # Index document
-            search_engine = get_search_engine()
-            success = search_engine.index_document(
-                document_id=doc.id,
-                user_id=doc.user_id,
-                title=doc.filename or "Untitled",
-                content=doc.extracted_text or "",
-                metadata={
-                    "document_type": doc.document_type,
-                    "created_at": doc.created_at.isoformat() if doc.created_at else None,
-                },
-                file_type=doc.document_type or "unknown",
-                tags=[],
-            )
+        if not doc:
+            return {"error": "Document not found"}
 
-            return {
-                "success": success,
-                "document_id": document_id,
-                "message": "Document indexed successfully" if success else "Indexing failed",
-            }
+        # Index document
+        search_engine = get_search_engine()
+        success = search_engine.index_document(
+            document_id=doc.vault_id,
+            user_id=doc.user_id,
+            title=doc.filename or "Untitled",
+            content=doc.description or "",
+            metadata={
+                "document_type": doc.document_type,
+                "created_at": doc.uploaded_at,
+                "vault_id": doc.vault_id,
+            },
+            file_type=doc.document_type or "unknown",
+            tags=doc.tags or [],
+        )
+
+        return {
+            "success": success,
+            "document_id": document_id,
+            "message": "Document indexed successfully" if success else "Indexing failed",
+        }
 
     except Exception as e:
         logger.error(f"Document indexing error: {e}")

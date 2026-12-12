@@ -10,11 +10,10 @@ the owning vault without any server-side index. owner_user_id was already
 returned to recipients in the shared-document response, so embedding it in
 the token exposes nothing new.
 
-Legacy `document_shares` rows migrate on the owner's first share listing:
-non-destructive, idempotent via `payload["legacy_id"]`, bounded 25 rows/call.
-Migrated tokens are rewritten to owner-scoped form (`{owner}:{old_token}`);
-bare-token links created before the migration still resolve through a
-read-only fallback query against the legacy table until it is dropped.
+The server-side `document_shares` table was dropped in the vault-index
+zero-possession teardown (it was empty in prod and a server-side metadata
+store of who-shared-what). No data migration: pre-teardown bare tokens simply
+no longer resolve.
 
 View contract: SimpleNamespace carrying the ORM surface used by
 document_center/router.py (id, owner_user_id, vault_id,
@@ -74,7 +73,6 @@ def _view(overlay, owner_id: str) -> SimpleNamespace:
         access_count=p.get("access_count") or 0,
         created_at=_parse_dt(p.get("created_at")) or overlay.created_at,
         overlay_id=overlay.overlay_id,
-        is_legacy_row=False,
     )
 
 
@@ -131,8 +129,7 @@ async def create_share(
 
 
 async def list_shares(user: UserContext, vault_id: str | None = None) -> list[SimpleNamespace]:
-    """Shares owned by the user (optionally one document). Migrates legacy rows first."""
-    await migrate_legacy_shares(user)
+    """Shares owned by the user (optionally one document)."""
     overlays = await _list_overlays(user)
     if vault_id:
         overlays = [o for o in overlays if o.payload.get("vault_id") == vault_id]
@@ -144,9 +141,9 @@ async def list_shares(user: UserContext, vault_id: str | None = None) -> list[Si
 async def resolve_share(share_token: str) -> SimpleNamespace | None:
     """Resolve a share token to its record — no user context required.
 
-    Owner-scoped tokens (`owner:token`) read the owner's vault. Bare legacy
-    tokens fall back to a read-only query on the legacy table (rows persist
-    until the Alembic drop phase)."""
+    Owner-scoped tokens (`owner:token`) read the owner's vault. Bare
+    pre-teardown tokens do not resolve — the legacy server-side table they
+    keyed into was dropped, by design, in the zero-possession teardown."""
     owner_id, sep, _raw = share_token.rpartition(":")
     if sep and owner_id:
         user = await build_context_for_user_id(owner_id)
@@ -156,11 +153,11 @@ async def resolve_share(share_token: str) -> SimpleNamespace | None:
                 if o.payload.get("share_token") == share_token:
                     return _view(o, effective_id)
         return None
-    return await _resolve_legacy_token(share_token)
+    return None
 
 
 async def record_share_access(share_token: str) -> None:
-    """Bump access_count/accessed_at on the share record (vault or legacy row)."""
+    """Bump access_count/accessed_at on the share record."""
     owner_id, sep, _raw = share_token.rpartition(":")
     if sep and owner_id:
         user = await build_context_for_user_id(owner_id)
@@ -174,140 +171,3 @@ async def record_share_access(share_token: str) -> None:
                 await manager.update_overlay(o.overlay_id, payload=o.payload)
                 return
         return
-    await _record_legacy_access(share_token)
-
-
-def _legacy_view(row) -> SimpleNamespace:
-    return SimpleNamespace(
-        id=row.id,
-        owner_user_id=row.owner_user_id,
-        vault_id=row.vault_id,
-        recipient_identifier=row.recipient_identifier,
-        scope=row.scope,
-        message=row.message,
-        share_token=row.share_token,
-        expires_at=row.expires_at,
-        accessed_at=row.accessed_at,
-        access_count=row.access_count or 0,
-        created_at=row.created_at,
-        overlay_id=None,
-        is_legacy_row=True,
-    )
-
-
-async def _resolve_legacy_token(share_token: str) -> SimpleNamespace | None:
-    """Bare-token resolution for pre-migration share links. Read-mostly: the
-    row is migrated to the owner's vault on access so state converges."""
-    try:
-        from sqlalchemy import select
-
-        from app.core.database import get_db_session
-        from app.models.models import DocumentShare
-    except Exception:
-        return None
-    try:
-        async with get_db_session() as db:
-            result = await db.execute(select(DocumentShare).where(DocumentShare.share_token == share_token))
-            row = result.scalar_one_or_none()
-            if not row:
-                return None
-            view = _legacy_view(row)
-            # Converge: import this share into the owner's vault so subsequent
-            # resolution/metrics use the overlay. Best-effort — failure is fine.
-            try:
-                user = await build_context_for_user_id(row.owner_user_id)
-                if user:
-                    await _import_legacy_row(user, row)
-            except Exception:
-                logger.debug("Legacy share import skipped for %s", row.owner_user_id[:8])
-            return view
-    except Exception:
-        logger.exception("Legacy share token resolution failed")
-        return None
-
-
-async def _record_legacy_access(share_token: str) -> None:
-    try:
-        from sqlalchemy import select
-
-        from app.core.database import get_db_session
-        from app.models.models import DocumentShare
-    except Exception:
-        return
-    try:
-        async with get_db_session() as db:
-            result = await db.execute(select(DocumentShare).where(DocumentShare.share_token == share_token))
-            row = result.scalar_one_or_none()
-            if row:
-                row.access_count = (row.access_count or 0) + 1
-                row.accessed_at = utc_now()
-                await db.commit()
-    except Exception:
-        logger.debug("Legacy share access update failed")
-
-
-async def _import_legacy_row(user: UserContext, row) -> bool:
-    """Import one legacy row, rewriting its token to owner-scoped form."""
-    effective_id = user.get_effective_user_id()
-    overlays = await _list_overlays(user)
-    if any(o.payload.get("legacy_id") == row.id for o in overlays):
-        return False
-    manager = await _get_manager(user)
-    response = await manager.create_overlay(
-        CreateOverlayRequest(
-            overlay_type=OverlayType.DOCUMENT_SHARE,
-            document_id=_anchor(effective_id),
-            vault_path=VAULT_RECORDS_FILE,
-            payload={
-                "share_id": row.id,
-                "vault_id": row.vault_id,
-                "recipient_identifier": row.recipient_identifier,
-                "scope": row.scope,
-                "message": row.message,
-                "share_token": f"{effective_id}:{row.share_token}",
-                "legacy_token": row.share_token,
-                "expires_at": row.expires_at.isoformat() if row.expires_at else None,
-                "accessed_at": row.accessed_at.isoformat() if row.accessed_at else None,
-                "access_count": row.access_count or 0,
-                "created_at": row.created_at.isoformat() if row.created_at else None,
-                "legacy_id": row.id,
-                "migrated_from": "document_shares",
-            },
-            metadata={"scope": row.scope, "scope_area": "shares"},
-        )
-    )
-    return bool(response.success)
-
-
-async def migrate_legacy_shares(user: UserContext, limit: int = 25) -> int:
-    """Bounded import of legacy `document_shares` rows owned by the user.
-    Non-destructive, idempotent via payload["legacy_id"]. Tokens are rewritten
-    to owner-scoped form; the bare old token is kept in payload["legacy_token"]
-    and still resolves via the legacy-table fallback until the drop phase."""
-    try:
-        from sqlalchemy import select
-
-        from app.core.database import get_db_session
-        from app.models.models import DocumentShare
-    except Exception:
-        return 0
-
-    imported = 0
-    try:
-        async with get_db_session() as db:
-            result = await db.execute(
-                select(DocumentShare)
-                .where(DocumentShare.owner_user_id == user.user_id)
-                .order_by(DocumentShare.created_at)
-                .limit(limit)
-            )
-            for row in result.scalars().all():
-                if imported >= limit:
-                    break
-                if await _import_legacy_row(user, row):
-                    imported += 1
-    except Exception:
-        logger.exception("Legacy share migration failed for user %s", user.user_id[:8])
-        return imported
-
-    return imported

@@ -277,7 +277,7 @@ async def ls_create_share(
 
         vault_service = get_vault_service()
         for vid in doc_ids:
-            doc = await vault_service.get_document(vid)
+            doc = await vault_service.get_document(user.user_id, vid)
             if doc is None or doc.user_id != user.user_id:
                 # G5.8 — never echo vault ids or paths in error text, even to
                 # the owner. One generic message covers not-found + not-yours.
@@ -526,13 +526,13 @@ async def rs_threads(token: str, request: Request):
 
 @router.get("/r/{token}/document/{vault_id}")
 async def rs_document_meta(token: str, vault_id: str, request: Request):
-    share, _owner = await _gate(request)
+    share, owner = await _gate(request)
     if vault_id not in service.shared_document_ids(share):
         raise HTTPException(status_code=403, detail={"error": "document_not_shared"})
     try:
         from app.services.vault_upload_service import get_vault_service
 
-        doc = await get_vault_service().get_document(vault_id)
+        doc = await get_vault_service().get_document(owner.user_id, vault_id)
     except Exception as exc:
         logger.warning("Reviewer doc meta lookup failed: %s", exc)
         doc = None
@@ -552,13 +552,13 @@ async def rs_document_meta(token: str, vault_id: str, request: Request):
 @router.get("/r/{token}/document/{vault_id}/content")
 async def rs_document_content(token: str, vault_id: str, request: Request):
     """Read-only stream of a shared document — same path as document shares."""
-    share, _owner = await _gate(request)
+    share, owner = await _gate(request)
     if vault_id not in service.shared_document_ids(share):
         raise HTTPException(status_code=403, detail={"error": "document_not_shared"})
 
     from app.services.shared_document_stream import stream_vault_document
 
-    return await stream_vault_document(vault_id, download=bool(request.query_params.get("download")))
+    return await stream_vault_document(owner.user_id, vault_id, download=bool(request.query_params.get("download")))
 
 
 @router.post("/r/{token}/questions", status_code=201)
@@ -652,39 +652,53 @@ async def _resolve_for_owner(user: UserContext, doc_id: str, db: AsyncSession):
 async def _resolve_for_release(user: UserContext, doc_id: str, db: AsyncSession):
     """Ownership gate for the gated release. A linked advocate gets an
     explicit, logged denial (the release is the owner's act — never silent);
-    anyone else gets the plain 404."""
+    anyone else gets the plain 404.
+
+    Zero-possession resolution detail: there is no server-side manifest, so
+    the only way to tell a linked advocate's attempt apart from a stranger's
+    probe is to open the vaults the advocacy relationships actually point at
+    (the relationships themselves are server-side state, not a document
+    index). A stranger has no links — the scan is empty and the 404 stays
+    uniform with nonexistent ids, so nothing leaks. A linked advocate is
+    inside the owner's trust boundary already; the explicit denial exists so
+    the attempt is never silent."""
     from sqlalchemy import select
 
     from app.models.models import RelationshipType, UserRelationship
 
     ref = await release_service.resolve_document(user, doc_id, db)
-    if ref is None:
-        raise HTTPException(status_code=404, detail={"error": "document_not_found"})
-    if ref.owner_user_id == user.user_id:
+    if ref is not None and ref.owner_user_id == user.user_id:
         return ref
 
     result = await db.execute(
         select(UserRelationship).where(
             UserRelationship.from_user_id == user.user_id,
-            UserRelationship.to_user_id == ref.owner_user_id,
             UserRelationship.relationship_type == RelationshipType.ADVOCACY.value,
             UserRelationship.is_active.is_(True),
         )
     )
-    if result.scalars().first() is not None:
-        await _deny_log(
-            db,
-            user.user_id,
-            ref.owner_user_id,
-            ref.canonical_id,
-            "Only the document owner can release a copy.",
-        )
-        logger.info("Release denied for advocate %s on doc %s (owner %s)", user.user_id, ref.canonical_id, ref.owner_user_id)
-        raise HTTPException(
-            status_code=403,
-            detail={"error": "release_denied", "message": "Only the document owner can release a copy."},
-        )
-    raise HTTPException(status_code=404, detail={"error": "document_not_found"})
+    if ref is None:
+        for relationship in result.scalars().all():
+            ref = await release_service.resolve_document_for_owner(relationship.to_user_id, doc_id)
+            if ref is not None:
+                break
+
+    if ref is None or ref.owner_user_id == user.user_id:
+        raise HTTPException(status_code=404, detail={"error": "document_not_found"})
+
+    # Found in a linked owner's vault — the denial is explicit and audited.
+    await _deny_log(
+        db,
+        user.user_id,
+        ref.owner_user_id,
+        ref.canonical_id,
+        "Only the document owner can release a copy.",
+    )
+    logger.info("Release denied for advocate %s on doc %s (owner %s)", user.user_id, ref.canonical_id, ref.owner_user_id)
+    raise HTTPException(
+        status_code=403,
+        detail={"error": "release_denied", "message": "Only the document owner can release a copy."},
+    )
 
 
 @router.get("/release/documents")

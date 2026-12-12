@@ -5,6 +5,8 @@
 **Scope:** Verify Document Center implementation against `docs/planning/DOCUMENT_CENTER_PLAN.md`  
 **Status:** **SUBSTANTIALLY COMPLETE** — Feature is production-ready with minor gaps
 
+> **2026-12-12 update:** this is a historical 2026-08-26 audit. Its `/api/intake/*` upload/process references are superseded: production browser intake now uses vault-first `POST /api/dc/intake/upload/auto` and `POST /api/dc/intake/process/vault/{vault_id}`. The legacy disk-backed intake router is non-MVP compatibility only.
+
 ---
 
 ## Executive Summary

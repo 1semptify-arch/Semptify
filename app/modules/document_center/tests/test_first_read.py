@@ -148,7 +148,7 @@ def test_idempotency_guard_logic():
     )
 
     class FakeVaultService:
-        async def get_document(self, vault_id):
+        async def get_document(self, owner_user_id, vault_id, access_token=None, storage_provider=None):
             return doc if vault_id == "doc_test1" else None
 
     existing = {"extraction_status": "complete", "summary": "already here"}
@@ -276,10 +276,10 @@ def test_first_read_attempt_cap_is_terminal(monkeypatch):
     extract_calls = []
 
     class FakeVaultService:
-        async def get_document(self, requested_vault_id):
+        async def get_document(self, owner_user_id, requested_vault_id, access_token=None, storage_provider=None):
             return doc if requested_vault_id == vault_id else None
 
-        async def get_document_content(self, requested_vault_id, access_token=None):
+        async def get_document_content(self, owner_user_id, requested_vault_id, access_token=None):
             return b"image-bytes"
 
     async def fake_fetch(doc_arg, user_id):

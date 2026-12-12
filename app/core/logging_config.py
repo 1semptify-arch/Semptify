@@ -8,6 +8,7 @@ and human-readable logs for development.
 import json
 import logging
 import sys
+from pathlib import Path
 from typing import Any
 
 from app.core.utc import utc_now
@@ -37,6 +38,8 @@ class JSONFormatter(logging.Formatter):
         # Add exception info if present
         if record.exc_info:
             log_data["exception"] = self.formatException(record.exc_info)
+        elif record.exc_text:
+            log_data["exception"] = record.exc_text
 
         # Add extra fields from record
         if self.include_extras:
@@ -120,6 +123,8 @@ class ColoredFormatter(logging.Formatter):
         # Add exception if present
         if record.exc_info:
             message += f"\n{self.formatException(record.exc_info)}"
+        elif record.exc_text:
+            message += f"\n{record.exc_text}"
 
         return message
 
@@ -156,7 +161,9 @@ def setup_logging(
 
     # File handler (if specified)
     if log_file:
-        file_handler = logging.FileHandler(log_file)
+        log_path = Path(log_file)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(log_path)
         file_handler.setLevel(getattr(logging, level.upper()))
         # Always use JSON for file logs
         file_handler.setFormatter(JSONFormatter())

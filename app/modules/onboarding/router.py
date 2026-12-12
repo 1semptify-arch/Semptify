@@ -414,7 +414,7 @@ def create_router(config: OnboardingConfig) -> APIRouter:
             return {"success": False, "error": str(e), "folders_created": [], "files_created": [], "errors": [str(e)]}
 
     # ------------------------------------------------------------------
-    # API: Vault Security — Step 2: Token backup
+    # API: Vault Security — Step 2: Token backup + live system probe
     # ------------------------------------------------------------------
     @router.post("/api/vault/security")
     async def vault_security(
@@ -435,9 +435,7 @@ def create_router(config: OnboardingConfig) -> APIRouter:
 
         results = {"success": False, "files_created": [], "errors": []}
         try:
-            logger.info("Step 2: Writing token backup + system files for user %s", user.user_id[:6] + "***")
-            # Write the critical token backup synchronously (short timeout) so
-            # the probe and subsequent steps can rely on it being present.
+            logger.info("Step 2: Writing token backup for user %s", user.user_id[:6] + "***")
             try:
                 await asyncio.wait_for(installer._create_token_backup(results), timeout=20.0)
             except TimeoutError:
@@ -445,7 +443,7 @@ def create_router(config: OnboardingConfig) -> APIRouter:
                 return {
                     "success": False,
                     "error": "Timed out writing token backup — please retry",
-                    "files_created": [],
+                    "files_created": results.get("files_created", []),
                     "errors": ["timeout"],
                 }
 
@@ -527,7 +525,7 @@ def create_router(config: OnboardingConfig) -> APIRouter:
             return results
         except Exception as e:
             logger.error("Vault security error for user %s: %s", user.user_id[:6] + "***", str(e))
-            return {"success": False, "error": str(e), "files_created": [], "errors": [str(e)]}
+            return {"success": False, "error": str(e), "files_created": results.get("files_created", []), "errors": [str(e)]}
 
     # ------------------------------------------------------------------
     # API: Verify Vault

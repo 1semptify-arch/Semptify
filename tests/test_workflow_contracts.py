@@ -1,6 +1,14 @@
+import os
+from unittest.mock import patch
+
 import pytest
 
 from app.services.positronic_brain import get_brain
+
+# Positronic brain emission is frozen unless the active runtime profile
+# enables it (Phase 0 freeze). Tests that exercise brain event behavior opt
+# into the explicit local-diagnosis profile.
+BRAIN_ENABLED_ENV = {"LOAD_PROFILE": "full"}
 
 
 async def _seed_connected_user(user_id: str, role: str = "user") -> None:
@@ -161,18 +169,19 @@ async def test_help_telemetry_summary_aggregates_help_clicks(client):
     # Brain router is disabled; emit events directly to the brain service.
     from app.services.positronic_brain import BrainEvent, EventType, ModuleType
 
-    for page, action, href in [
-        ("tenant_help", "hotline_211", "tel:211"),
-        ("tenant_help", "hotline_211", "tel:211"),
-        ("welcome", "welcome_county_hennepin", "tel:612-348-3000"),
-    ]:
-        await brain.emit(
-            BrainEvent(
-                event_type=EventType.USER_ACTION,
-                source_module=ModuleType.UI,
-                data={"page": page, "action": action, "href": href},
+    with patch.dict(os.environ, BRAIN_ENABLED_ENV):
+        for page, action, href in [
+            ("tenant_help", "hotline_211", "tel:211"),
+            ("tenant_help", "hotline_211", "tel:211"),
+            ("welcome", "welcome_county_hennepin", "tel:612-348-3000"),
+        ]:
+            await brain.emit(
+                BrainEvent(
+                    event_type=EventType.USER_ACTION,
+                    source_module=ModuleType.UI,
+                    data={"page": page, "action": action, "href": href},
+                )
             )
-        )
 
     response = await client.get("/api/workflow/help-telemetry-summary?limit=200")
 
@@ -192,17 +201,18 @@ async def test_help_telemetry_summary_filters_by_page(client):
 
     from app.services.positronic_brain import BrainEvent, EventType, ModuleType
 
-    for page, action, href in [
-        ("tenant_help", "hotline_home_line", "tel:612-728-5767"),
-        ("welcome", "welcome_call_211", "tel:211"),
-    ]:
-        await brain.emit(
-            BrainEvent(
-                event_type=EventType.USER_ACTION,
-                source_module=ModuleType.UI,
-                data={"page": page, "action": action, "href": href},
+    with patch.dict(os.environ, BRAIN_ENABLED_ENV):
+        for page, action, href in [
+            ("tenant_help", "hotline_home_line", "tel:612-728-5767"),
+            ("welcome", "welcome_call_211", "tel:211"),
+        ]:
+            await brain.emit(
+                BrainEvent(
+                    event_type=EventType.USER_ACTION,
+                    source_module=ModuleType.UI,
+                    data={"page": page, "action": action, "href": href},
+                )
             )
-        )
 
     response = await client.get("/api/workflow/help-telemetry-summary?page=tenant_help")
 

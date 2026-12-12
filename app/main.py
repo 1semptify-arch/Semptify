@@ -300,6 +300,19 @@ def setup_logging():
     install_log_redaction()
 
 
+DEFAULT_SETUP_TIMEOUT_SECONDS = 300
+SETUP_TIMEOUT_ENV_VAR = "SEMPTIFY_SETUP_TIMEOUT_SECONDS"
+
+
+def _setup_timeout_seconds() -> int:
+    """Return the startup budget, defaulting to twice the observed cold-SQLite cost."""
+    try:
+        value = int(os.getenv(SETUP_TIMEOUT_ENV_VAR, str(DEFAULT_SETUP_TIMEOUT_SECONDS)))
+    except (TypeError, ValueError):
+        return DEFAULT_SETUP_TIMEOUT_SECONDS
+    return value if value > 0 else DEFAULT_SETUP_TIMEOUT_SECONDS
+
+
 # =============================================================================
 # Lifespan (Startup/Shutdown)
 # =============================================================================
@@ -311,18 +324,16 @@ async def lifespan(_app: FastAPI):
     Application lifespan handler with staged setup.
     - Runs setup in stages with verification
     - Retries failed stages up to max attempts
-    - Total timeout: 20 seconds
-    - If all retries fail, wipes and starts fresh
+    - Total timeout is configurable and defaults to 300 seconds
+    - Setup failure leaves runtime data intact
     """
     lifespan_settings = get_settings()
     lifespan_logger = logging.getLogger(__name__)
 
     # Configuration
-    TOTAL_TIMEOUT = 120  # Total seconds allowed for setup (increased for slow migrations)
+    TOTAL_TIMEOUT = _setup_timeout_seconds()
     MAX_RETRIES = 3  # Max retries per stage
     STAGE_DELAY = 0.5  # Delay between retries
-
-    import shutil
 
     start_time = time.time()
 
@@ -374,29 +385,6 @@ async def lifespan(_app: FastAPI):
                 else:
                     raise RuntimeError(f"Stage {stage_num} '{name}' failed after {MAX_RETRIES} attempts: {e}") from e
         return False
-
-    async def wipe_and_reset():
-        """Wipe everything clean for fresh start."""
-        lifespan_logger.warning("=" * 50)
-        lifespan_logger.warning("âš ï¸  WIPING EVERYTHING FOR FRESH START...")
-        lifespan_logger.warning("=" * 50)
-
-        # Remove runtime directories
-        dirs_to_wipe = ["uploads", "logs", "data/semptify.db"]
-        for dir_path in dirs_to_wipe:
-            path = Path(dir_path)
-            if path.exists():
-                if path.is_file():
-                    path.unlink()
-                    lifespan_logger.info("  Removed file: %s", dir_path)
-                else:
-                    shutil.rmtree(path, ignore_errors=True)
-                    lifespan_logger.info("  Removed directory: %s", dir_path)
-
-        # Sessions and OAuth states are now DB-backed (no in-memory dicts to clear)
-        lifespan_logger.info("  Sessions/OAuth states are DB-backed - no cache to clear")
-
-        lifespan_logger.warning("ðŸ§¹ Wipe complete - ready for fresh start")
 
     # =========================================================================
     # STAGED SETUP PROCESS
@@ -849,12 +837,12 @@ async def lifespan(_app: FastAPI):
 
     except TimeoutError as e:
         lifespan_logger.error("âŒ SETUP TIMEOUT: %s", e)
-        await wipe_and_reset()
+        lifespan_logger.error("Setup failed; runtime data directories were left intact")
         raise SystemExit("Setup failed - timeout exceeded") from e
 
     except (RuntimeError, ValueError, ImportError, AssertionError, OSError) as e:
         lifespan_logger.error("âŒ SETUP FAILED: %s", e)
-        await wipe_and_reset()
+        lifespan_logger.error("Setup failed; runtime data directories were left intact")
         raise SystemExit(f"Setup failed after retries: {e}") from e
 
     # Register graceful shutdown handler
@@ -1779,7 +1767,6 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                 data = event.data if hasattr(event, "data") else {}
             vault_id = data.get("vault_id")
             user_id = data.get("user_id")
-            filename = data.get("filename", "")
             if not vault_id or not user_id:
                 return
             try:
@@ -1790,7 +1777,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                 from app.services.vault_upload_service import VaultUploadService
 
                 vault_svc = VaultUploadService()
-                doc = await vault_svc.get_document(vault_id)
+                doc = await vault_svc.get_document(user_id, vault_id)
                 content = b""
                 access_token = None
                 if doc:
@@ -1803,7 +1790,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                             _, token_obj, _ = await ensure_valid_token(user_id, db)
                             access_token = token_obj.access_token if token_obj else None
                         if access_token:
-                            content = await vault_svc.get_document_content(vault_id, access_token=access_token) or b""
+                            content = await vault_svc.get_document_content(user_id, vault_id, access_token=access_token) or b""
                     except Exception:  # noqa: S110
                         # Token fetch failed, will continue without content
                         pass
@@ -1838,9 +1825,9 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                 await process_uploaded_document(
                     vault_id=vault_id,
                     user_id=user_id,
-                    filename=filename,
+                    filename=doc.filename if doc else "",
                     content=content,
-                    sha256_hash=data.get("sha256_hash", ""),
+                    sha256_hash=(doc.sha256_hash if doc and doc.sha256_hash else ""),
                     enable_ai=False,
                     overlay_manager=overlay_manager,
                 )
@@ -3518,16 +3505,17 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
     ):
         """In-task guide preview for adding a document (RECORD pillar).
 
-        Grammar-to-UI proof of concept: intake_upload_auto carries the
-        first three-step sentence grammar (upload → Semptify reads → check
-        the saved record); the fnav rail renders it as step intents.
+        Grammar-to-UI proof of concept: document_center's dc_vault_intake
+        contract carries the first three-step sentence grammar (upload →
+        Semptify reads → check the saved record); the fnav rail renders it
+        as step intents.
         """
         from app.core.module_contracts import contract_registry
         from app.core.module_gate import is_function_resolved
         from app.modules.ui_composer.explanation import get_explanation_for_guide
         from app.modules.ui_composer.tapering import set_experience_token_cookie
 
-        contract = contract_registry.get("intake", "intake_upload_auto")
+        contract = contract_registry.get("document_center", "dc_vault_intake")
         if contract is None:
             raise HTTPException(status_code=404, detail="Function contract not found")
 
@@ -5333,16 +5321,12 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
         """Suggest protected/adverse timeline candidates from recognized documents.
 
         Takes the tenant's documents that document_recognition has already
-        classified (Document.document_type) and maps them through
+        classified (vault manifest document_type) and maps them through
         ``suggest_from_documents`` — an eviction notice suggests an adverse
         action, a repair request a protected one. Documents already attached
         to a logged tracker event are skipped. Suggestions are candidates
         only; the user confirms before anything is logged.
         """
-        from sqlalchemy import select
-
-        from app.core.database import get_db_session
-        from app.models.models import Document
         from app.services.retaliation_tracker import (
             DOC_TYPE_TO_INDICATOR,
             EVENT_TYPE_ADVERSE,
@@ -5351,6 +5335,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
             suggest_from_documents,
         )
         from app.services.timeline_store import list_events_for_user_id
+        from app.services.vault_upload_service import get_vault_service
 
         guard_redirect = await _guard_role_page(request, {"tenant"})
         if guard_redirect:
@@ -5366,26 +5351,24 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
             if e.event_type in (EVENT_TYPE_PROTECTED, EVENT_TYPE_ADVERSE):
                 already_attached.update(parse_event_tags(getattr(e, "attached_document_ids", None)))
 
-        async with get_db_session() as db:
-            result = await db.execute(
-                select(Document).where(
-                    Document.user_id == user_id,
-                    Document.document_type.is_not(None),
-                )
-            )
-            documents = result.scalars().all()
+        # The tenant's vault.db is the only document manifest — no server copy.
+        try:
+            documents = await get_vault_service().get_user_documents(user_id)
+        except Exception as exc:
+            logger.warning("Retaliation doc-suggestions: vault list failed for %s: %s", user_id[:8], exc)
+            documents = []
 
         normalized = [
             {
-                "id": d.id,
+                "id": d.vault_id,
                 "doc_type": (d.document_type or "").lower(),
-                "title": d.original_filename or d.filename,
+                "title": d.filename or d.safe_filename,
                 "description": d.description,
-                "date": d.uploaded_at.isoformat() if d.uploaded_at else None,
+                "date": d.uploaded_at or None,
             }
             for d in documents
             if (d.document_type or "").lower() in DOC_TYPE_TO_INDICATOR
-            and d.id not in already_attached
+            and d.vault_id not in already_attached
         ]
 
         return {"suggestions": suggest_from_documents(normalized)}

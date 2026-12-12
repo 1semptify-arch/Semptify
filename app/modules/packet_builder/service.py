@@ -98,7 +98,7 @@ async def _load_case(case_id: str, user_id: str) -> dict[str, Any] | None:
 
 async def _find_vault_document(user_id: str, reference: str, vault_service: Any) -> Any:
     """Resolve a vault document from a vault_id, storage_path, or filename."""
-    doc = await vault_service.get_document(reference)
+    doc = await vault_service.get_document(user_id, reference)
     if doc and getattr(doc, "user_id", None) == user_id:
         return doc
 
@@ -330,7 +330,7 @@ async def _get_document_bytes(user_id: str, doc: Any) -> bytes | None:
         logger.debug("No token for document download: %s", exc)
 
     try:
-        content = await vault_service.get_document_content(doc.vault_id, access_token=token)
+        content = await vault_service.get_document_content(user_id, doc.vault_id, access_token=token)
         if content:
             return content
     except Exception as exc:
@@ -660,7 +660,7 @@ async def _build_zip(spec: dict[str, Any], mode: str) -> bytes:
         zip_file.writestr("legend.txt", _legend_text(legend).encode("utf-8"))
 
         for index, doc_spec in enumerate(spec.get("documents", [])):
-            doc = await vault_service.get_document(doc_spec["vault_id"])
+            doc = await vault_service.get_document(user_id, doc_spec["vault_id"])
             if not doc:
                 continue
             content = await _get_document_bytes(user_id, doc)

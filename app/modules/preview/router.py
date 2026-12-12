@@ -14,9 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 
-from app.core.database import get_db_session
 from app.core.preview_generator import (
     PreviewType,
     clear_preview_cache,
@@ -27,10 +25,41 @@ from app.core.preview_generator import (
     get_preview_statistics,
 )
 from app.core.security import StorageUser, green_access
-from app.models.models import Document as DocumentModel
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _vault_doc_for_user(user: StorageUser, document_id: str):
+    """Resolve a vault document owned by this user, or raise 404.
+
+    Zero-possession: the tenant's vault.db is the only manifest."""
+    from app.services.vault_upload_service import get_vault_service
+
+    doc = await get_vault_service().get_document(user.user_id, document_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return doc
+
+
+async def _download_to_temp(user: StorageUser, doc) -> str:
+    """Download vault bytes to a temp file for path-based preview generation.
+
+    The temp file is the caller's responsibility to unlink after use."""
+    import tempfile
+
+    from app.services.vault_upload_service import get_vault_service
+
+    content = await get_vault_service().get_document_content(
+        user.user_id, doc.vault_id, access_token=getattr(user, "access_token", None)
+    )
+    if not content:
+        raise HTTPException(status_code=404, detail="Document file not found")
+    suffix = os.path.splitext(doc.safe_filename or doc.filename or "")[1] or ".bin"
+    fd, temp_path = tempfile.mkstemp(prefix="preview_", suffix=suffix)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(content)
+    return temp_path
 
 # =============================================================================
 # Schemas
@@ -74,54 +103,49 @@ async def generate_preview_endpoint(request: PreviewRequest, user: StorageUser =
     - Office documents (fallback preview)
     """
     try:
-        # Get document from database
-        async with get_db_session() as session:
-            doc_query = select(DocumentModel).where(
-                DocumentModel.id == request.document_id, DocumentModel.user_id == user.user_id
-            )
-            result = await session.execute(doc_query)
-            doc = result.scalar_one_or_none()
+        doc = await _vault_doc_for_user(user, request.document_id)
 
-            if not doc:
-                raise HTTPException(status_code=404, detail="Document not found")
+        # Determine preview type
+        preview_type = PreviewType.THUMBNAIL if request.preview_type == "thumbnail" else PreviewType.PREVIEW
 
-            if not doc.file_path or not os.path.exists(doc.file_path):
-                raise HTTPException(status_code=404, detail="Document file not found")
-
-            # Determine preview type
-            preview_type = PreviewType.THUMBNAIL if request.preview_type == "thumbnail" else PreviewType.PREVIEW
-
-            # Check cache first
-            cached_preview = get_cached_preview(request.document_id, preview_type)
-            if cached_preview:
-                return PreviewResponse(
-                    success=True,
-                    document_id=request.document_id,
-                    preview_type=request.preview_type,
-                    preview_url=f"/preview/serve/{cached_preview.cache_key}",
-                    metadata=cached_preview.metadata,
-                    message="Preview retrieved from cache",
-                )
-
-            # Generate preview
-            if preview_type == PreviewType.THUMBNAIL:
-                preview_result = await generate_document_thumbnail(
-                    request.document_id, doc.file_path, request.page_number
-                )
-            else:
-                preview_result = await generate_document_preview(request.document_id, doc.file_path, request.max_pages)
-
-            if not preview_result:
-                raise HTTPException(status_code=500, detail="Preview generation failed")
-
+        # Check cache first
+        cached_preview = get_cached_preview(request.document_id, preview_type)
+        if cached_preview:
             return PreviewResponse(
                 success=True,
                 document_id=request.document_id,
                 preview_type=request.preview_type,
-                preview_url=f"/preview/serve/{preview_result.cache_key}",
-                metadata=preview_result.metadata,
-                message="Preview generated successfully",
+                preview_url=f"/preview/serve/{cached_preview.cache_key}",
+                metadata=cached_preview.metadata,
+                message="Preview retrieved from cache",
             )
+
+        temp_path = await _download_to_temp(user, doc)
+        try:
+            # Generate preview
+            if preview_type == PreviewType.THUMBNAIL:
+                preview_result = await generate_document_thumbnail(
+                    request.document_id, temp_path, request.page_number
+                )
+            else:
+                preview_result = await generate_document_preview(request.document_id, temp_path, request.max_pages)
+        finally:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+        if not preview_result:
+            raise HTTPException(status_code=500, detail="Preview generation failed")
+
+        return PreviewResponse(
+            success=True,
+            document_id=request.document_id,
+            preview_type=request.preview_type,
+            preview_url=f"/preview/serve/{preview_result.cache_key}",
+            metadata=preview_result.metadata,
+            message="Preview generated successfully",
+        )
 
     except HTTPException:
         raise
@@ -190,33 +214,37 @@ async def get_text_preview(document_id: str, user: StorageUser = Depends(green_a
     Returns extracted text content for text-based documents.
     """
     try:
-        async with get_db_session() as session:
-            doc_query = select(DocumentModel).where(
-                DocumentModel.id == document_id, DocumentModel.user_id == user.user_id
+        doc = await _vault_doc_for_user(user, document_id)
+
+        # Prefer the first-read extraction overlay text when present.
+        try:
+            from app.modules.document_center.public import read_summary
+
+            summary = await read_summary(user.user_id, document_id)
+        except Exception:
+            summary = None
+        if summary and summary.get("read") and summary["read"].get("text"):
+            return Response(
+                content=str(summary["read"]["text"])[:10000],  # Limit to 10k chars
+                media_type="text/plain",
+                headers={"Cache-Control": "public, max-age=3600"},
             )
-            result = await session.execute(doc_query)
-            doc = result.scalar_one_or_none()
 
-            if not doc:
-                raise HTTPException(status_code=404, detail="Document not found")
+        # Fall back to the raw bytes for text-type documents.
+        if (doc.mime_type or "").startswith("text/"):
+            from app.services.vault_upload_service import get_vault_service
 
-            # Return extracted text if available
-            if doc.extracted_text:
+            content = await get_vault_service().get_document_content(
+                user.user_id, doc.vault_id, access_token=getattr(user, "access_token", None)
+            )
+            if content:
                 return Response(
-                    content=doc.extracted_text[:10000],  # Limit to 10k chars
+                    content=content[:10000].decode("utf-8", errors="ignore"),
                     media_type="text/plain",
                     headers={"Cache-Control": "public, max-age=3600"},
                 )
 
-            # Try to read text file directly
-            if doc.file_path and os.path.exists(doc.file_path):
-                with open(doc.file_path, encoding="utf-8", errors="ignore") as f:
-                    content = f.read(10000)
-                    return Response(
-                        content=content, media_type="text/plain", headers={"Cache-Control": "public, max-age=3600"}
-                    )
-
-            raise HTTPException(status_code=404, detail="Text content not available")
+        raise HTTPException(status_code=404, detail="Text content not available")
 
     except HTTPException:
         raise
@@ -231,16 +259,7 @@ async def get_preview_info(document_id: str, user: StorageUser = Depends(green_a
     Get information about available previews for a document.
     """
     try:
-        # Verify document ownership
-        async with get_db_session() as session:
-            doc_query = select(DocumentModel).where(
-                DocumentModel.id == document_id, DocumentModel.user_id == user.user_id
-            )
-            result = await session.execute(doc_query)
-            doc = result.scalar_one_or_none()
-
-            if not doc:
-                raise HTTPException(status_code=404, detail="Document not found")
+        doc = await _vault_doc_for_user(user, document_id)
 
         get_preview_generator()
 
@@ -265,10 +284,10 @@ async def get_preview_info(document_id: str, user: StorageUser = Depends(green_a
                 },
             },
             "document_info": {
-                "filename": doc.filename,
+                "filename": doc.filename or doc.safe_filename,
                 "file_type": doc.document_type,
                 "file_size": doc.file_size,
-                "created_at": doc.created_at.isoformat() if doc.created_at else None,
+                "created_at": doc.uploaded_at or None,
             },
         }
 
@@ -285,16 +304,7 @@ async def clear_document_cache(document_id: str, user: StorageUser = Depends(gre
     Clear cached previews for a document.
     """
     try:
-        # Verify document ownership
-        async with get_db_session() as session:
-            doc_query = select(DocumentModel).where(
-                DocumentModel.id == document_id, DocumentModel.user_id == user.user_id
-            )
-            result = await session.execute(doc_query)
-            doc = result.scalar_one_or_none()
-
-            if not doc:
-                raise HTTPException(status_code=404, detail="Document not found")
+        await _vault_doc_for_user(user, document_id)
 
         # Clear cache
         clear_preview_cache(document_id)
@@ -336,46 +346,37 @@ async def batch_generate_previews(
 
         for document_id in document_ids:
             try:
-                # Get document from database
-                async with get_db_session() as session:
-                    doc_query = select(DocumentModel).where(
-                        DocumentModel.id == document_id, DocumentModel.user_id == user.user_id
-                    )
-                    result = await session.execute(doc_query)
-                    doc = result.scalar_one_or_none()
+                doc = await _vault_doc_for_user(user, document_id)
 
-                    if not doc:
-                        results.append({"document_id": document_id, "success": False, "error": "Document not found"})
-                        continue
+                # Determine preview type
+                preview_type_enum = PreviewType.THUMBNAIL if preview_type == "thumbnail" else PreviewType.PREVIEW
 
-                    if not doc.file_path or not os.path.exists(doc.file_path):
-                        results.append(
-                            {"document_id": document_id, "success": False, "error": "Document file not found"}
-                        )
-                        continue
-
-                    # Determine preview type
-                    preview_type_enum = PreviewType.THUMBNAIL if preview_type == "thumbnail" else PreviewType.PREVIEW
-
+                temp_path = await _download_to_temp(user, doc)
+                try:
                     # Generate preview
                     if preview_type_enum == PreviewType.THUMBNAIL:
-                        preview_result = await generate_document_thumbnail(document_id, doc.file_path)
+                        preview_result = await generate_document_thumbnail(document_id, temp_path)
                     else:
-                        preview_result = await generate_document_preview(document_id, doc.file_path)
+                        preview_result = await generate_document_preview(document_id, temp_path)
+                finally:
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
 
-                    if preview_result:
-                        results.append(
-                            {
-                                "document_id": document_id,
-                                "success": True,
-                                "preview_url": f"/preview/serve/{preview_result.cache_key}",
-                                "metadata": preview_result.metadata,
-                            }
-                        )
-                    else:
-                        results.append(
-                            {"document_id": document_id, "success": False, "error": "Preview generation failed"}
-                        )
+                if preview_result:
+                    results.append(
+                        {
+                            "document_id": document_id,
+                            "success": True,
+                            "preview_url": f"/preview/serve/{preview_result.cache_key}",
+                            "metadata": preview_result.metadata,
+                        }
+                    )
+                else:
+                    results.append(
+                        {"document_id": document_id, "success": False, "error": "Preview generation failed"}
+                    )
 
             except Exception as e:
                 logger.error(f"Batch preview error for {document_id}: {e}")

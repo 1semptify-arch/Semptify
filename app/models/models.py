@@ -8,19 +8,25 @@ Use utc_now() from app.core.utc for all timestamp defaults.
 =============================================================================
 SSOT — DATABASE BOUNDARY RULE
 =============================================================================
-PostgreSQL holds: POINTERS and STRUCTURE only.
-User's cloud storage holds: CONTENT and OVERLAYS.
+The binding policy is the fail-closed tuple in app/core/privacy_aup.py
+(`may_store_on_server`): anonymous_user_id, storage_provider_name,
+provider_subject_id, onboarding_gate_flags, role_preference, timestamps,
+jurisdiction_state_code, encrypted_oauth_tokens,
+tenant_created_landlord_contacts. Anything unlisted is vault-only — full
+stop. There is no consent gate for server copies of tenant content, and
+"short labels" are NOT a license: a filename, a description, a tag, or an
+event title is tenant-authored content no matter how short it is.
 
-Allowed in DB:  user_id, vault_id, sha256_hash, event_type, event_date,
-                status flags, timestamps, short labels (255 chars max),
-                landlord/entity data for admin/research tools.
-
-NOT allowed:    complaint text, witness statements, contact PII (phone/
-                email/address), annotation text, extracted document content,
-                case narrative of any kind.
+The tenant's own cloud storage holds the manifest of record (vault.db),
+all document content, and all overlays. Server tables in this file key
+off the anonymous user id and operational state. The only document ids
+permitted server-side are opaque references in audit/access-log rows the
+tenant's own activity trail requires — never a manifest, never a count,
+never a hash, never a name: the server does not know which documents
+exist or what they contain (zero-possession teardown, 2026-12-12).
 
 If a column stores what a tenant said, wrote, or what was found in their
-document — it belongs in an overlay in their cloud, not here.
+document — it belongs in their vault, not here.
 =============================================================================
 """
 
@@ -222,7 +228,6 @@ class User(Base):
     last_login: Mapped[datetime | None] = mapped_column(DateTimeTZ, nullable=True)
 
     # Relationships
-    documents: Mapped[list["Document"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     timeline_events: Mapped[list["TimelineEvent"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     rent_payments: Mapped[list["RentPayment"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     journal_entries: Mapped[list["JournalEntry"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -278,75 +283,6 @@ class DeepOCRStatus(enum.StrEnum):
     COMPLETE = "complete"
     FAILED = "failed"
     NEEDS_REPROCESS = "needs_reprocess"
-
-
-class Document(Base):
-    """
-    Document stored in the vault with certification.
-
-    Privilege Levels:
-    - is_privileged=False: Normal tenant document (visible to tenant, advocate, attorney)
-    - is_privileged=True: Attorney-client privileged (visible ONLY to creating attorney + client)
-    - is_work_product=True: Attorney work product (protected from discovery)
-    """
-
-    __tablename__ = "documents"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.id"), index=True)
-
-    # File info
-    filename: Mapped[str] = mapped_column(String(255))
-    original_filename: Mapped[str] = mapped_column(String(255))
-    file_path: Mapped[str] = mapped_column(String(500))
-    file_size: Mapped[int] = mapped_column(Integer)
-    mime_type: Mapped[str] = mapped_column(String(100))
-
-    # Certification
-    sha256_hash: Mapped[str] = mapped_column(String(64))
-    certificate_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
-
-    # Metadata
-    document_type: Mapped[str | None] = mapped_column(String(50), nullable=True)  # lease, notice, photo, etc.
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    tags: Mapped[str | None] = mapped_column(String(500), nullable=True)  # comma-separated
-
-    # ==========================================================================
-    # ATTORNEY-CLIENT PRIVILEGE FLAGS
-    # ==========================================================================
-    is_privileged: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    """Attorney-client privileged document. Only visible to creating attorney and the client."""
-
-    is_work_product: Mapped[bool] = mapped_column(Boolean, default=False)
-    """Attorney work product. Protected from discovery even in litigation."""
-
-    created_by_role: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    """Role of user who created this document (user, advocate, legal, admin)."""
-
-    attorney_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    """If privileged, the attorney who created it (for privilege verification)."""
-
-    privilege_waived: Mapped[bool] = mapped_column(Boolean, default=False)
-    """If True, client has explicitly waived privilege on this document."""
-
-    # Processing state
-    deep_ocr_status: Mapped[str] = mapped_column(
-        String(20),
-        default=DeepOCRStatus.PENDING.value,
-        nullable=False,
-    )
-    """Deep OCR pipeline status: pending, processing, complete, failed, needs_reprocess."""
-
-    # Timestamps
-    # uploaded_at is immutable (set by the system on intake).
-    uploaded_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
-    # event_date = when the underlying real-world event happened (tenant-editable).
-    event_date: Mapped[datetime | None] = mapped_column(DateTimeTZ, nullable=True)
-    # received_date = when the document was formally received/served (tenant-editable, optional).
-    received_date: Mapped[datetime | None] = mapped_column(DateTimeTZ, nullable=True)
-
-    # Relationships
-    user: Mapped["User"] = relationship(back_populates="documents")
 
 
 class DocumentPipelineIndex(Base):
@@ -821,6 +757,31 @@ class OAuthState(Base):
 
     created_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
     expires_at: Mapped[datetime] = mapped_column(DateTimeTZ)
+
+
+# =============================================================================
+# Function Access Token (short-lived capability grant)
+# =============================================================================
+
+
+class FunctionAccessToken(Base):
+    """
+    Database-backed function access token state.
+
+    Only the SHA-256 hash of the bearer token is stored. Context is limited to
+    provider/reason/scope/document pointers, never document content or tenant
+    narrative, matching the database boundary rule at the top of this file.
+    """
+
+    __tablename__ = "function_access_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(128), index=True)
+    issued_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTimeTZ, index=True)
+    last_verified_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
+    context: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTimeTZ, nullable=True)
 
 
 # =============================================================================
@@ -1564,147 +1525,6 @@ class MNDESExhibitItemDB(Base):
     issues_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Timestamps
-    created_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
-
-
-# =============================================================================
-# Vault Index - Persistent index for vault documents
-# =============================================================================
-
-
-class VaultIndexDB(Base):
-    """
-    Persistent vault document index stored in database.
-
-    Replaces in-memory _documents dict in vault_upload_service.py.
-    Enables fast document lookup without relying on in-memory cache.
-    """
-
-    __tablename__ = "vault_index"
-
-    # Primary key - vault_id (matches VaultDocument.vault_id)
-    vault_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-
-    # Ownership
-    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.id"), index=True)
-
-    # File information
-    filename: Mapped[str] = mapped_column(String(255))
-    safe_filename: Mapped[str] = mapped_column(String(255))
-    sha256_hash: Mapped[str] = mapped_column(String(64), index=True)
-    file_size: Mapped[int] = mapped_column(Integer)
-    mime_type: Mapped[str] = mapped_column(String(100))
-
-    # Cloud storage location
-    storage_path: Mapped[str] = mapped_column(String(500))
-    # Provider-specific file id (e.g. Google Drive file ID) to avoid fragile name-based lookups
-    provider_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    storage_provider: Mapped[str] = mapped_column(String(50))  # google_drive, dropbox, onedrive, local
-
-    # Classification
-    document_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    tags: Mapped[str | None] = mapped_column(String(500), nullable=True)  # comma-separated
-
-    # Certification and integrity
-    certificate_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    registry_id: Mapped[str | None] = mapped_column(String(24), nullable=True, index=True)
-    integrity_status: Mapped[str] = mapped_column(String(20), default="unverified")  # verified, tampered, unverified
-
-    # Processing state
-    processed: Mapped[bool] = mapped_column(Boolean, default=False)
-
-    # Source tracking
-    source_module: Mapped[str] = mapped_column(String(50), default="direct")
-
-    # Document Center review state (field confirmations/corrections and manual status)
-    review_state_json: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    # Timestamps
-    # uploaded_at is immutable (set by the system on intake).
-    uploaded_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
-    # event_date = when the underlying real-world event happened (tenant-editable).
-    event_date: Mapped[datetime | None] = mapped_column(DateTimeTZ, nullable=True)
-    # received_date = when the document was formally received/served (tenant-editable, optional).
-    received_date: Mapped[datetime | None] = mapped_column(DateTimeTZ, nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now, onupdate=utc_now)
-
-    @property
-    def is_certified(self) -> bool:
-        """Check if document has completed registration."""
-        return self.registry_id is not None and self.integrity_status == "verified"
-
-
-class VaultUserIndexDB(Base):
-    """
-    Per-user vault index for fast user document listing.
-
-    Replaces in-memory _user_index dict in vault_upload_service.py.
-    """
-
-    __tablename__ = "vault_user_index"
-
-    # Composite primary key
-    user_id: Mapped[str] = mapped_column(String(256), ForeignKey("users.id"), primary_key=True)
-    vault_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-
-    # Ordering
-    added_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
-
-
-class VaultHashIndexDB(Base):
-    """
-    SHA256 hash deduplication index.
-
-    Replaces in-memory _hash_index dict in vault_upload_service.py.
-    Maps content hash to vault_id for deduplication.
-    """
-
-    __tablename__ = "vault_hash_index"
-
-    # Primary key - content hash
-    sha256_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-
-    # First vault document with this hash
-    vault_id: Mapped[str] = mapped_column(String(36), ForeignKey("vault_index.vault_id"))
-    user_id: Mapped[str] = mapped_column(String(256), ForeignKey("users.id"))
-
-    # Reference count (how many times this hash appears)
-    ref_count: Mapped[int] = mapped_column(Integer, default=1)
-
-    # Timestamp
-    created_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
-
-
-# =============================================================================
-# Document Shares — real Document Center sharing with recipient and scope
-# =============================================================================
-
-
-class DocumentShare(Base):
-    """
-    Tracks documents shared from the Document Center to a recipient.
-
-    The recipient can be another Semptify user_id, an advocate/legal ID,
-    or an email address. The scope controls what the recipient can do:
-    view, comment, or download. Access is gated by share_token.
-    """
-
-    __tablename__ = "document_shares"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    owner_user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.id"), index=True)
-    vault_id: Mapped[str] = mapped_column(String(36), ForeignKey("vault_index.vault_id"), index=True)
-
-    recipient_identifier: Mapped[str] = mapped_column(String(255), nullable=False)
-    scope: Mapped[str] = mapped_column(String(20), nullable=False)  # view, comment, download
-    message: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    share_token: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTimeTZ, nullable=True)
-    accessed_at: Mapped[datetime | None] = mapped_column(DateTimeTZ, nullable=True)
-    access_count: Mapped[int] = mapped_column(Integer, default=0)
-
     created_at: Mapped[datetime] = mapped_column(DateTimeTZ, default=utc_now)
 
 

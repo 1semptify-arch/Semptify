@@ -1,9 +1,9 @@
-"""Intake module registration helper — FunctionGroupContracts.
+"""Legacy intake module registration helper — FunctionGroupContracts.
 
-The intake module is the ONE DOOR into the vault from the UI. All tenant
-uploads flow through here. It accepts files, processes them, extracts
-intelligence (dates, amounts, parties, issues), and routes them to the vault.
-This is the RECORD pillar's entry point.
+This module is NOT the production render_mvp upload door. Browser uploads use
+Document Center's vault-first `/api/dc/intake/upload/auto`; these legacy intake
+endpoints remain for non-MVP compatibility and still depend on the disk-backed
+DocumentIntakeEngine if mounted.
 """
 
 from app.core.module_contracts import ContractStage, FunctionGroupContract, register_function_group
@@ -14,11 +14,11 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_upload",
-        title="Intake Upload (SSOT)",
+        title="Legacy Intake Upload",
         description=(
-            "CANONICAL single-file upload endpoint. Accepts a file, stores it, "
-            "and queues it for processing. Returns the document ID and status. "
-            "This is the primary upload endpoint for the tenant UI."
+            "LEGACY non-MVP single-file upload endpoint. Accepts a file, stores it, "
+            "and queues it for processing through the disk-backed intake engine. "
+            "Production tenant UI uploads use /api/dc/intake/upload/auto instead."
         ),
         inputs=("file", "user_id"),
         outputs=("doc_id", "filename", "status"),
@@ -31,11 +31,12 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_upload_auto",
-        title="Intake Upload and Auto-Process (SSOT)",
+        title="Legacy Intake Upload and Auto-Process",
         description=(
-            "CANONICAL upload-and-process endpoint. Accepts a file, stores it, "
+            "LEGACY non-MVP upload-and-process endpoint. Accepts a file, stores it, "
             "processes it immediately (classify, extract, detect issues), and "
-            "returns the full result. This is the 'Add Record' button's backend."
+            "returns the full result. Production 'Add Record' uploads use "
+            "/api/dc/intake/upload/auto instead."
         ),
         inputs=("file", "user_id"),
         outputs=("doc_id", "document_type", "issues_found", "dates", "amounts", "parties", "status"),
@@ -82,9 +83,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_upload_batch",
-        title="Intake Batch Upload (SSOT)",
+        title="Intake Batch Upload (legacy non-MVP)",
         description=(
-            "CANONICAL batch upload endpoint. Accepts multiple files at once, "
+            "LEGACY non-MVP batch upload endpoint. Accepts multiple files at once, "
             "stores and processes each, returns per-file results. "
             "Used when the tenant drops a folder of documents."
         ),
@@ -101,11 +102,11 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_process_vault",
-        title="Intake Process from Vault (SSOT)",
+        title="Legacy Intake Process from Vault",
         description=(
-            "CANONICAL process a document already in the vault. Re-runs the "
-            "intake pipeline on an existing vault file. Used when a file was "
-            "uploaded via sidebar but not yet processed."
+            "LEGACY non-MVP process endpoint for a document already in the vault. "
+            "Re-runs the disk-backed intake pipeline on an existing vault file. "
+            "Production reprocessing uses /api/dc/intake/process/vault/{vault_id}."
         ),
         inputs=("doc_id", "user_id"),
         outputs=("doc_id", "document_type", "issues_found", "status"),
@@ -118,9 +119,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_process",
-        title="Intake Process Document (SSOT)",
+        title="Intake Process Document (legacy non-MVP)",
         description=(
-            "CANONICAL processing of an uploaded document. Runs classification, "
+            "LEGACY non-MVP processing of an uploaded document. Runs classification, "
             "extraction, and issue detection. Returns the processed document."
         ),
         inputs=("doc_id", "user_id"),
@@ -134,9 +135,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_status",
-        title="Intake Processing Status (SSOT)",
+        title="Intake Processing Status (legacy non-MVP)",
         description=(
-            "CANONICAL status check for a processing document. Returns current "
+            "LEGACY non-MVP status check for a processing document. Returns current "
             "status (queued, processing, completed, failed) and progress info."
         ),
         inputs=("doc_id",),
@@ -152,9 +153,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_list_documents",
-        title="Intake List Documents (SSOT)",
+        title="Intake List Documents (legacy non-MVP)",
         description=(
-            "CANONICAL list of intake documents for a user. Supports filtering by "
+            "LEGACY non-MVP list of intake documents for a user. Supports filtering by "
             "status. Returns document summaries with processing status."
         ),
         inputs=("user_id", "status?"),
@@ -168,9 +169,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_get_document",
-        title="Intake Get Document (SSOT)",
+        title="Intake Get Document (legacy non-MVP)",
         description=(
-            "CANONICAL retrieval of a specific intake document with all extraction "
+            "LEGACY non-MVP retrieval of a specific intake document with all extraction "
             "results. Returns the full document record."
         ),
         inputs=("doc_id",),
@@ -184,9 +185,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_get_issues",
-        title="Intake Document Issues (SSOT)",
+        title="Intake Document Issues (legacy non-MVP)",
         description=(
-            "CANONICAL list of detected issues for a document. Returns issues "
+            "LEGACY non-MVP list of detected issues for a document. Returns issues "
             "with severity, description, and suggested actions."
         ),
         inputs=("doc_id",),
@@ -200,9 +201,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_get_dates",
-        title="Intake Document Dates (SSOT)",
+        title="Intake Document Dates (legacy non-MVP)",
         description=(
-            "CANONICAL list of dates extracted from a document. Returns dates "
+            "LEGACY non-MVP list of dates extracted from a document. Returns dates "
             "with context (what the date refers to) and confidence."
         ),
         inputs=("doc_id",),
@@ -216,9 +217,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_get_amounts",
-        title="Intake Document Amounts (SSOT)",
+        title="Intake Document Amounts (legacy non-MVP)",
         description=(
-            "CANONICAL list of monetary amounts extracted from a document. "
+            "LEGACY non-MVP list of monetary amounts extracted from a document. "
             "Returns amounts with context (fees, rent, deposits, charges)."
         ),
         inputs=("doc_id",),
@@ -232,9 +233,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_get_parties",
-        title="Intake Document Parties (SSOT)",
+        title="Intake Document Parties (legacy non-MVP)",
         description=(
-            "CANONICAL list of parties extracted from a document. Returns parties "
+            "LEGACY non-MVP list of parties extracted from a document. Returns parties "
             "with role (landlord, tenant, witness, agency) and contact info."
         ),
         inputs=("doc_id",),
@@ -248,9 +249,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_get_text",
-        title="Intake Document Text (SSOT)",
+        title="Intake Document Text (legacy non-MVP)",
         description=(
-            "CANONICAL full extracted text for a document. Returns the text content extracted during processing."
+            "LEGACY non-MVP full extracted text for a document. Returns the text content extracted during processing."
         ),
         inputs=("doc_id",),
         outputs=("text",),
@@ -265,9 +266,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_critical_issues",
-        title="Intake Critical Issues (SSOT)",
+        title="Intake Critical Issues (legacy non-MVP)",
         description=(
-            "CANONICAL list of all CRITICAL issues across all of a user's documents. "
+            "LEGACY non-MVP list of all CRITICAL issues across all of a user's documents. "
             "Used by the tenant dashboard's critical alerts section."
         ),
         inputs=("user_id",),
@@ -281,9 +282,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_upcoming_deadlines",
-        title="Intake Upcoming Deadlines (SSOT)",
+        title="Intake Upcoming Deadlines (legacy non-MVP)",
         description=(
-            "CANONICAL list of upcoming deadlines extracted from documents. "
+            "LEGACY non-MVP list of upcoming deadlines extracted from documents. "
             "Returns deadlines within the next N days (default 14). "
             "Used by the tenant dashboard's deadlines section."
         ),
@@ -298,9 +299,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_summary",
-        title="Intake User Summary (SSOT)",
+        title="Intake User Summary (legacy non-MVP)",
         description=(
-            "CANONICAL summary of all intake documents for a user. Returns counts "
+            "LEGACY non-MVP summary of all intake documents for a user. Returns counts "
             "by status, total issues, critical issues, and upcoming deadlines. "
             "Used by the tenant dashboard."
         ),
@@ -317,13 +318,16 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_verify_notarization",
-        title="Intake Verify Notarization (SSOT)",
+        title="Intake Verify Notarization (legacy non-MVP)",
         description=(
-            "CANONICAL verification of a notarization ID. Returns whether the "
-            "notarization is valid, the notary's info, and the document it covers."
+            "LEGACY non-MVP verification of a notarization ID. Returns whether the "
+            "privacy-minimized notarization is valid, its content hash and size, "
+            "and the storage provider category. Original filenames, usernames, "
+            "storage paths, IP addresses, and free-text upload metadata are not "
+            "retained or returned."
         ),
         inputs=("notarization_id",),
-        outputs=("valid", "notary", "document_id", "notarized_at"),
+        outputs=("status", "verified", "document_id", "file_hash", "file_size", "notarized_at", "storage_location"),
         dependencies=("app.modules.intake.router",),
         deterministic=True,
     )
@@ -333,13 +337,17 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_chain_of_custody",
-        title="Intake Chain of Custody (SSOT)",
+        title="Intake Chain of Custody (legacy non-MVP)",
         description=(
-            "CANONICAL chain of custody retrieval for a notarized document. "
-            "Returns the full custody chain from upload to notarization."
+            "LEGACY non-MVP chain of custody retrieval for a notarized document. "
+            "Returns privacy-minimized custody events from upload to notarization, "
+            "identifying only the pseudonymous uploader and storage provider "
+            "category. Original filenames, usernames, storage paths, IP addresses, "
+            "device information, and free-text tenant metadata are not retained "
+            "or returned."
         ),
         inputs=("notarization_id",),
-        outputs=("chain", "document_id"),
+        outputs=("events", "notarization_id"),
         dependencies=("app.modules.intake.router",),
         deterministic=True,
     )
@@ -351,9 +359,9 @@ register_function_group(
     FunctionGroupContract(
         module="intake",
         group_name="intake_enums",
-        title="Intake Enums (SSOT)",
+        title="Intake Enums (legacy non-MVP)",
         description=(
-            "CANONICAL enumeration values for document types, intake statuses, "
+            "LEGACY non-MVP enumeration values for document types, intake statuses, "
             "issue severities, and supported languages. Used by the frontend to "
             "populate dropdowns and filters."
         ),

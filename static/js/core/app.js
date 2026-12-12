@@ -87,7 +87,7 @@ function uploadToVault() {
       if (addTimestamp) formData.append('tags', 'timestamped');
 
       try {
-        const resp = await fetchFn('/api/intake/upload/auto', { method: 'POST', body: formData });
+        const resp = await fetchFn('/api/dc/intake/upload/auto', { method: 'POST', body: formData });
         const result = await resp.json().catch(() => ({}));
 
         if (resp.ok && result.status !== 'error' && result.vault_id) {

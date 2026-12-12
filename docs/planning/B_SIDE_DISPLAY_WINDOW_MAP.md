@@ -347,15 +347,14 @@ system-supplied inputs are excluded from controls (never user-facing).
 
 
 #### `documents` — Documents · tier CORE · B-side: **GRID+VIEWER**
-- Layout: app/modules/documents/ — 17 registered function groups (documents_process, documents_upload_simple, documents_list, documents_get, documents_reprocess, documents_intelligence, documents_urgent, docume
+- Layout: app/modules/documents/ — 16 registered function groups (documents_process, documents_list, documents_get, documents_reprocess, documents_intelligence, documents_urgent, docume
 - Display window shows: Document grid; item opens in viewer
 - Output target (contract): app.modules.documents function outputs
-- **17 functions** · 4 distinct controls (13 required uses, 0 optional uses)
+- **16 functions** · 4 distinct controls (12 required uses, 0 optional uses)
 
 | Function | Controls (bold=required, italic=option) | B-side output |
 |---|---|---|
-| `documents_process` — Documents Process (SSOT) | **file** | document_id, document_type, extracted_text, dates, amounts, parties, issues |
-| `documents_upload_simple` — Documents Simple Upload (SSOT) | **file** | document_id, filename, document_type, status |
+| `documents_process` — Documents Process (SSOT) | **vault_id** | document_id, document_type, dates, amounts, parties, issues |
 | `documents_list` — Documents List (SSOT) | — | documents |
 | `documents_get` — Documents Get Detail (SSOT) | **doc_id** | document, intelligence, issues |
 | `documents_reprocess` — Documents Reprocess (SSOT) | **doc_id** | document_id, status, document_type |
@@ -1205,8 +1204,8 @@ system-supplied inputs are excluded from controls (never user-facing).
 
 
 #### `batch` — Batch · tier ADMIN
-- Layout: app/modules/batch/ — 11 registered function groups (batch_create_batch_operation_endpoint, batch_start_batch_operation_endpoint, batch_cancel_batch_operation_endpoint, batch_get_batch_operation_endpoi
-- **11 functions** · 0 distinct controls (0 required uses, 0 optional uses)
+- Layout: app/modules/batch/ — 10 registered function groups (batch_create_batch_operation_endpoint, batch_start_batch_operation_endpoint, batch_cancel_batch_operation_endpoint, batch_get_batch_operation_endpoi
+- **10 functions** · 0 distinct controls (0 required uses, 0 optional uses)
 
 | Function | Controls (bold=required, italic=option) | B-side output |
 |---|---|---|
@@ -1218,7 +1217,6 @@ system-supplied inputs are excluded from controls (never user-facing).
 | `batch_batch_statistics_endpoint` — Batch Get Batch Statistics Endpoint (GET) (SSOT) | — | result |
 | `batch_prepare_batch_upload` — Batch Prepare Batch Upload (POST) (SSOT) | — | result |
 | `batch_execute_batch_upload` — Batch Execute Batch Upload (POST) (SSOT) | — | result |
-| `batch_prepare_batch_delete` — Batch Prepare Batch Delete (POST) (SSOT) | — | result |
 | `batch_prepare_batch_export` — Batch Prepare Batch Export (POST) (SSOT) | — | result |
 | `batch_supported_operations` — Batch Get Supported Operations (GET) (SSOT) | — | result |
 

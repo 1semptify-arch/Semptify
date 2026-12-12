@@ -41,6 +41,8 @@ import hashlib
 import json
 import logging
 
+from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.overlay_types import OverlayType, get_overlay_category
 from app.core.utc import utc_now
 from app.core.vault_paths import (
@@ -175,10 +177,16 @@ class UnifiedOverlayManager:
             )
 
         except Exception as e:
-            logger.error(f"Failed to create overlay: {e}", exc_info=True)
+            error_reference = make_id("err")
+            logger.error(
+                "Failed to create overlay (error_reference=%s): %s",
+                error_reference,
+                safe_exception_log_details(e),
+            )
             return CreateOverlayResponse(
                 success=False,
-                message=f"Error creating overlay: {str(e)}",
+                message="Overlay could not be created.",
+                error_reference=error_reference,
             )
 
     async def get_overlays(
@@ -210,7 +218,7 @@ class UnifiedOverlayManager:
                 try:
                     overlay = UnifiedOverlay(**overlay_data)
                 except Exception as entry_err:
-                    logger.warning("Skipping malformed registry entry: %s", entry_err)
+                    logger.warning("Skipping malformed registry entry: %s", safe_exception_log_details(entry_err))
                     continue
 
                 # Apply filters
@@ -244,7 +252,7 @@ class UnifiedOverlayManager:
             )
 
         except Exception as e:
-            logger.error(f"Failed to get overlays: {e}", exc_info=True)
+            logger.error("Failed to get overlays: %s", safe_exception_log_details(e))
             return GetOverlaysResponse(
                 success=False,
                 overlays=[],
@@ -264,7 +272,7 @@ class UnifiedOverlayManager:
             return UnifiedOverlay(**data)
 
         except Exception as e:
-            logger.warning(f"Failed to load overlay {overlay_id}: {e}")
+            logger.warning("Failed to load overlay %s: %s", overlay_id, safe_exception_log_details(e))
             return None
 
     async def update_overlay(
@@ -310,7 +318,7 @@ class UnifiedOverlayManager:
             return True
 
         except Exception as e:
-            logger.error(f"Failed to update overlay {overlay_id}: {e}", exc_info=True)
+            logger.error("Failed to update overlay %s: %s", overlay_id, safe_exception_log_details(e))
             return False
 
     async def delete_overlay(self, overlay_id: str) -> bool:
@@ -337,7 +345,7 @@ class UnifiedOverlayManager:
             return True
 
         except Exception as e:
-            logger.error(f"Failed to delete overlay {overlay_id}: {e}", exc_info=True)
+            logger.error("Failed to delete overlay %s: %s", overlay_id, safe_exception_log_details(e))
             return False
 
     # ==========================================================================
@@ -385,12 +393,18 @@ class UnifiedOverlayManager:
             )
 
         except Exception as e:
-            logger.error(f"Failed to compose document view: {e}", exc_info=True)
+            error_reference = make_id("err")
+            logger.error(
+                "Failed to compose document view (error_reference=%s): %s",
+                error_reference,
+                safe_exception_log_details(e),
+            )
             return DocumentViewResponse(
                 success=False,
                 document_id=document_id,
                 applied_overlays=[],
-                message=f"Error composing view: {str(e)}",
+                message="Document view could not be composed.",
+                error_reference=error_reference,
             )
 
     # ==========================================================================
@@ -403,7 +417,7 @@ class UnifiedOverlayManager:
             await self.storage.create_folder(VAULT_OVERLAYS)
             await self.storage.create_folder(VAULT_OVERLAY_DOCUMENTS)
         except Exception as e:
-            logger.debug(f"Folder creation skipped (may already exist): {e}")
+            logger.debug("Folder creation skipped (may already exist): %s", safe_exception_log_details(e))
 
     async def _load_registry(self) -> dict:
         """Load overlay registry from cloud storage.
@@ -429,10 +443,13 @@ class UnifiedOverlayManager:
                 try:
                     await self._migrate_registry(registry, dropped)
                 except Exception as e:
-                    logger.warning("Registry migration failed (will retry on next load): %s", e)
+                    logger.warning(
+                        "Registry migration failed (will retry on next load): %s",
+                        safe_exception_log_details(e),
+                    )
             return registry
         except Exception as e:
-            logger.debug(f"Registry load failed (creating new): {e}")
+            logger.debug("Registry load failed (creating new): %s", safe_exception_log_details(e))
             return {}
 
     def _normalize_registry(self, data: dict) -> tuple[dict, dict]:
@@ -528,7 +545,7 @@ class UnifiedOverlayManager:
                     mime_type="application/json",
                 )
             except Exception as e:
-                logger.warning("Registry migration: quarantine write failed: %s", e)
+                logger.warning("Registry migration: quarantine write failed: %s", safe_exception_log_details(e))
         await self._save_registry(registry)
         logger.info(
             "Migrated overlay registry to flat schema: %d entries kept, %d quarantined",
@@ -630,7 +647,9 @@ try:
                 "Originals in vault are IMMUTABLE. Overlays stored in user's cloud storage. "
                 "No other service may write overlay JSON to cloud storage directly. "
                 "Required CreateOverlayRequest fields: overlay_type, document_id, vault_path, payload, metadata, ephemeral. "
-                "FORBIDDEN fields: vault_id, user_id, overlay_path, overlay_data (these do not exist on the model)."
+                "FORBIDDEN fields: vault_id, user_id, overlay_path, overlay_data (these do not exist on the model). "
+                "Failure responses use fixed client-safe messages; provider exception detail stays in operator logs "
+                "and is correlated by error_reference."
             ),
             inputs=(
                 "overlay_type",
@@ -642,7 +661,7 @@ try:
                 "user_id",
                 "storage_provider",
             ),
-            outputs=("overlay_id", "overlay_hash", "prev_overlay_hash"),
+            outputs=("overlay_id", "overlay_hash", "prev_overlay_hash", "error_reference?"),
             dependencies=(
                 "app.services.unified_overlay_manager.UnifiedOverlayManager",
                 "app.core.overlay_types.OverlayType",
@@ -721,10 +740,12 @@ try:
             description=(
                 "CANONICAL document view composer. Applies overlays to produce a render spec. "
                 "No file is created. Redactions applied last. Watermarks ephemeral. "
-                "Method signature: compose_document_view(document_id, overlay_ids, apply_redactions)."
+                "Method signature: compose_document_view(document_id, overlay_ids, apply_redactions). "
+                "Failure responses use fixed client-safe messages; provider exception detail stays in operator logs "
+                "and is correlated by error_reference."
             ),
             inputs=("document_id", "overlay_ids", "apply_redactions", "user_id"),
-            outputs=("view_spec", "applied_overlays", "success"),
+            outputs=("view_spec", "applied_overlays", "success", "error_reference?"),
             dependencies=("app.services.unified_overlay_manager.UnifiedOverlayManager",),
             deterministic=True,
         )

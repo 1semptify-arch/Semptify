@@ -20,6 +20,7 @@ const path = require('path');
 
 const TARGET = process.env.SEMPTIFY_TARGET || 'https://semptify.org';
 const TEMPLATE_PATH = path.join(__dirname, '..', 'app', 'templates', 'pages', 'document_center.html');
+const DOCUMENT_CENTER_JS_PATH = path.join(__dirname, '..', 'static', 'js', 'document_center.js');
 
 async function runTests() {
     console.log('═══════════════════════════════════════════');
@@ -30,6 +31,7 @@ async function runTests() {
 
     // Load template HTML for structure tests
     const templateHtml = fs.readFileSync(TEMPLATE_PATH, 'utf8');
+    const documentCenterJs = fs.readFileSync(DOCUMENT_CENTER_JS_PATH, 'utf8');
 
     const results = { passed: [], failed: [] };
 
@@ -112,7 +114,7 @@ async function runTests() {
 
     test('Template has Process now handler', () => {
         if (!templateHtml.includes('dcProcessBtn')) throw new Error('Process button ID missing');
-        if (!templateHtml.includes('/api/intake/process/vault/')) throw new Error('Process endpoint missing');
+        if (!documentCenterJs.includes('/api/dc/intake/process/vault/')) throw new Error('Process endpoint missing');
     });
 
     test('Template has Share handler with overlay creation', () => {

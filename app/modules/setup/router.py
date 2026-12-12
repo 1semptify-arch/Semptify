@@ -10,12 +10,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select
-
-from app.core.database import get_db_session
 from app.core.security import StorageUser, yellow_access
 from app.core.utc import utc_now
-from app.models.models import Document
 
 logger = logging.getLogger(__name__)
 
@@ -230,10 +226,13 @@ async def get_setup_status(
     """
     setup = get_user_setup(user.user_id)
 
-    # Count documents
-    async with get_db_session() as session:
-        result = await session.execute(select(Document).where(Document.user_id == user.user_id))
-        docs = result.scalars().all()
+    # Count documents — the tenant's vault.db is the only manifest.
+    from app.services.vault_upload_service import get_vault_service
+
+    try:
+        docs = await get_vault_service().get_user_documents(user.user_id)
+    except Exception:
+        docs = []
 
     return SetupStatus(
         is_complete=setup["progress"]["review_complete"],
@@ -441,15 +440,20 @@ async def upload_document(
     """
     Step 5: Upload a case document.
 
-    Supported document types:
-    - summons: Court summons
-    - complaint: Eviction complaint
-    - notice: Eviction notice (14-day, 30-day, etc.)
+    Supported document types (canonical vault vocabulary —
+    app/core/document_types.py):
+    - court_summons: Court summons
+    - eviction_notice: Eviction notice (14-day, 30-day, etc.)
+    - notice_to_vacate: Notice to vacate/quit
     - lease: Rental agreement/lease
-    - payment: Rent payment records
-    - communication: Emails, letters, texts
-    - photo: Property condition photos
-    - other: Other evidence
+    - rent_receipt: Rent receipt
+    - payment_record: Rent payment records
+    - repair_request: Repair request to the landlord
+    - inspection_report: Inspection or code-violation report
+    - move_in_inspection: Move-in condition checklist
+    - house_rules: Building/house rules
+    - correspondence: Emails, letters, texts
+    - other: Other evidence (incl. condition photos)
 
     Documents are automatically processed to extract:
     - Dates (for timeline)
@@ -465,9 +469,9 @@ async def upload_document(
     file_hash = hashlib.sha256(content).hexdigest()
 
     safe_filename = f"{file_hash[:8]}_{file.filename}"
-    from app.services.vault_upload_service import VaultUploadService
+    from app.services.vault_upload_service import get_vault_service
 
-    vault_doc = await VaultUploadService().upload(
+    vault_doc = await get_vault_service().upload(
         user_id=user.user_id,
         filename=safe_filename,
         content=content,
@@ -479,23 +483,9 @@ async def upload_document(
         storage_provider=user.provider.value if user.provider else None,
     )
 
-    # Save to database
-    async with get_db_session() as session:
-        doc = Document(
-            user_id=user.user_id,
-            filename=safe_filename,
-            original_filename=file.filename,
-            file_path=vault_doc.storage_path,
-            file_size=len(content),
-            mime_type=file.content_type or "application/octet-stream",
-            sha256_hash=file_hash,
-            document_type=document_type,
-            description=description,
-        )
-        session.add(doc)
-        await session.commit()
-        await session.refresh(doc)
-        doc_id = doc.id
+    # Zero-possession: the tenant's vault.db row written by upload() is the
+    # ONLY manifest entry — there is no server-side documents table mirror.
+    doc_id = vault_doc.vault_id
 
     # Update setup progress
     setup["progress"]["documents_uploaded"] = True
@@ -520,19 +510,22 @@ async def upload_document(
 async def get_uploaded_documents(
     user: StorageUser = Depends(yellow_access),
 ):
-    """Get list of uploaded documents."""
-    async with get_db_session() as session:
-        result = await session.execute(select(Document).where(Document.user_id == user.user_id))
-        docs = result.scalars().all()
+    """Get list of uploaded documents from the tenant's own vault manifest."""
+    from app.services.vault_upload_service import get_vault_service
+
+    try:
+        docs = await get_vault_service().get_user_documents(user.user_id)
+    except Exception:
+        docs = []
 
     return {
         "documents": [
             {
-                "id": doc.id,
-                "filename": doc.original_filename,
+                "id": doc.vault_id,
+                "filename": doc.filename or doc.safe_filename,
                 "type": doc.document_type,
                 "size": doc.file_size,
-                "uploaded_at": doc.uploaded_at.isoformat() if doc.uploaded_at else None,
+                "uploaded_at": doc.uploaded_at or None,
             }
             for doc in docs
         ],
@@ -554,29 +547,36 @@ async def process_all_documents(
     """
     setup = get_user_setup(user.user_id)
 
-    async with get_db_session() as session:
-        result = await session.execute(select(Document).where(Document.user_id == user.user_id))
-        docs = result.scalars().all()
+    from app.services.vault_upload_service import get_vault_service
+
+    try:
+        docs = await get_vault_service().get_user_documents(user.user_id)
+    except Exception:
+        docs = []
 
     processed = []
     for doc in docs:
-        # Read file and process
+        # Read file content from the tenant's vault and process
         try:
-            with Path(doc.file_path).open("rb") as f:
-                content = f.read()
-            extracted = await _process_document(user.user_id, doc.id, doc.document_type, content, doc.original_filename)
+            content = await get_vault_service().get_document_content(
+                user.user_id, doc.vault_id, access_token=user.access_token
+            )
+            if not content:
+                raise ValueError("document content unavailable")
+            filename = doc.filename or doc.safe_filename
+            extracted = await _process_document(user.user_id, doc.vault_id, doc.document_type, content, filename)
             processed.append(
                 {
-                    "document_id": doc.id,
-                    "filename": doc.original_filename,
+                    "document_id": doc.vault_id,
+                    "filename": filename,
                     "extracted": extracted,
                 }
             )
         except Exception as e:
             processed.append(
                 {
-                    "document_id": doc.id,
-                    "filename": doc.original_filename,
+                    "document_id": doc.vault_id,
+                    "filename": doc.filename or doc.safe_filename,
                     "error": str(e),
                 }
             )
@@ -647,10 +647,13 @@ async def get_setup_summary(
     """
     setup = get_user_setup(user.user_id)
 
-    # Get documents
-    async with get_db_session() as session:
-        result = await session.execute(select(Document).where(Document.user_id == user.user_id))
-        docs = result.scalars().all()
+    # Get documents from the tenant's own vault manifest.
+    from app.services.vault_upload_service import get_vault_service
+
+    try:
+        docs = await get_vault_service().get_user_documents(user.user_id)
+    except Exception:
+        docs = []
 
     # Get form data
     from app.services.form_data import get_form_data_service
@@ -664,8 +667,8 @@ async def get_setup_summary(
         "storage": setup["storage"],
         "documents": [
             {
-                "id": doc.id,
-                "filename": doc.original_filename,
+                "id": doc.vault_id,
+                "filename": doc.filename or doc.safe_filename,
                 "type": doc.document_type,
             }
             for doc in docs
@@ -734,13 +737,16 @@ async def _process_document(
     from app.services.timeline_store import create_event
 
     event_title = {
-        "summons": "Summons Received",
-        "complaint": "Complaint Filed",
-        "notice": "Notice Received",
+        "court_summons": "Summons Received",
+        "eviction_notice": "Notice Received",
+        "notice_to_vacate": "Notice to Vacate",
         "lease": "Lease Document",
-        "payment": "Payment Record",
-        "communication": "Communication",
-        "photo": "Photo Evidence",
+        "rent_receipt": "Rent Receipt",
+        "payment_record": "Payment Record",
+        "repair_request": "Repair Request",
+        "inspection_report": "Inspection Report",
+        "move_in_inspection": "Move-in Inspection",
+        "correspondence": "Communication",
     }.get(doc_type, f"Document: {filename}")
 
     user = await build_context_for_user_id(user_id)
@@ -750,7 +756,7 @@ async def _process_document(
         title=event_title,
         description=f"Uploaded: {filename}",
         document_id=doc_id,
-        is_evidence=doc_type in ["summons", "complaint", "notice", "lease", "payment", "photo"],
+        is_evidence=doc_type in ["court_summons", "eviction_notice", "notice_to_vacate", "lease", "payment_record", "rent_receipt", "inspection_report", "move_in_inspection"],
     )
 
     # Update Form Data Hub with extracted data

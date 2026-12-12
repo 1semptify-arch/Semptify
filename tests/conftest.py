@@ -39,11 +39,35 @@ def anyio_backend():
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def _stub_tsa_timestamping(monkeypatch):
+    """Keep certification tests off the live freetsa.org network path.
+
+    Upload certification would otherwise make a real RFC 3161 request per
+    upload (10s timeout, plus fallback latency) — crew memory 2026-12-12.
+    The stub returns the HMAC-fallback shape instantly; TSA's own behavior
+    is not under test anywhere in this suite.
+    """
+    from app.services.storage import tsa as tsa_mod
+
+    async def _fake_stamp(document_hash: str, timestamp_iso: str):
+        return tsa_mod.TSAResult(
+            timestamp_iso=timestamp_iso,
+            document_hash=document_hash,
+            token_b64="aGFsbWFuLXRlc3QtdG9rZW4=",
+            tsa_backed=False,
+            tsa_url="test-stub",
+            error=None,
+        )
+
+    monkeypatch.setattr(tsa_mod, "stamp_document_hash", _fake_stamp)
+
+
 @pytest.fixture(scope="function", autouse=True)
 async def setup_test_database(tmp_path):
     """Create database tables before each test and clean up after."""
     try:
-        from app.core.database import Base, get_engine
+        from app.core.database import Base
     except Exception:
         # Missing SQLAlchemy or database unavailable in this environment
         yield
@@ -61,9 +85,34 @@ async def setup_test_database(tmp_path):
     get_settings.cache_clear()
     await close_db()
 
-    engine = get_engine()
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    # Schema through the sync driver, not aiosqlite: create_all emits dozens of
+    # DDL statements and aiosqlite pays two thread handoffs per statement.
+    # Root cause of the minutes-per-test wall time (measured 526s for one
+    # create_all): sqlite fsync-per-transaction queueing behind a saturated
+    # disk — on this machine E:\Temp shares a spindle with long-running render
+    # jobs (E: measured 0% idle, queue depth 8, while CPU sat at 16%). The
+    # pragmas below eliminate the fsyncs entirely: test databases are
+    # throwaway per-test tmp files, so durability is worthless here.
+    # journal_mode=MEMORY also stops the create/write/delete -journal file
+    # cycle per statement, which Windows Defender scans aggressively.
+    # Identical schema, identical per-test isolation, and the async runtime
+    # path is unchanged — only the DDL mechanism differs.
+    from sqlalchemy import create_engine as create_sync_engine
+    from sqlalchemy import event as sa_event
+
+    sync_engine = create_sync_engine(f"sqlite:///{db_file.as_posix()}")
+
+    @sa_event.listens_for(sync_engine, "connect")
+    def _test_db_no_durability(dbapi_conn, _rec):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=MEMORY")
+        cur.execute("PRAGMA synchronous=OFF")
+        cur.close()
+
+    try:
+        Base.metadata.create_all(sync_engine)
+    finally:
+        sync_engine.dispose()
 
     yield
 
