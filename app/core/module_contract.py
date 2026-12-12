@@ -322,10 +322,8 @@ class ModuleContractRegistry:
             "violations": violations,
         }
 
-    def generate_index(
-        self, output_path: Path | None = None
-    ) -> list[dict[str, Any]]:
-        """Generate a registry index from loaded contracts and write it."""
+    def build_index(self) -> list[dict[str, Any]]:
+        """Build registry index entries from loaded contracts without writing them."""
         if not self.contracts:
             self.load()
 
@@ -349,6 +347,13 @@ class ModuleContractRegistry:
                     surface_extra_count=len(surface.extras) if surface else 0,
                 ).model_dump()
             )
+        return entries
+
+    def generate_index(
+        self, output_path: Path | None = None
+    ) -> list[dict[str, Any]]:
+        """Generate a registry index from loaded contracts and write it."""
+        entries = self.build_index()
 
         if output_path is None:
             output_path = (
@@ -363,6 +368,7 @@ class ModuleContractRegistry:
             json.dumps({"version": "1", "entries": entries}, indent=2, ensure_ascii=False)
             + "\n",
             encoding="utf-8",
+            newline="\n",
         )
         return entries
 
