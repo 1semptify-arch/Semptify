@@ -24,7 +24,6 @@ async def _on_document_added(event: Any) -> None:
         data = event.data or {}
         user_id: str = data.get("user_id") or getattr(event, "user_id", None)
         vault_id: str = data.get("vault_id") or data.get("doc_id") or ""
-        filename: str = data.get("filename") or data.get("original_filename") or "Uploaded document"
         data.get("document_type") or "document"
 
         if not user_id:
@@ -39,7 +38,7 @@ async def _on_document_added(event: Any) -> None:
         await create_event(
             user,
             event_type="document_uploaded",
-            title=f"Document uploaded: {filename}",
+            title="Document uploaded",
             description=f"vault_id={vault_id}" if vault_id else None,
             event_date=utc_now(),
             document_id=vault_id or None,

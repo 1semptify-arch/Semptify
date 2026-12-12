@@ -22,9 +22,14 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
+from app.core.runtime_profile import get_active_profile
 from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
+
+
+def _brain_runtime_enabled() -> bool:
+    return get_active_profile().positronic_brain
 
 
 class ModuleType(StrEnum):
@@ -286,7 +291,11 @@ class PositronicBrain:
             self.event_handlers[event_type].remove(handler)
 
     async def emit(self, event: BrainEvent):
-        """Emit an event to all subscribers."""
+        """Emit an event to all subscribers unless the runtime profile freezes the brain."""
+        if not _brain_runtime_enabled():
+            logger.debug("Positronic brain event blocked by active runtime profile")
+            return
+
         # Store in history
         self.event_history.append(event)
         if len(self.event_history) > self.max_history:
@@ -337,6 +346,10 @@ class PositronicBrain:
 
     async def update_state(self, key: str, value: Any, source: ModuleType = None):
         """Update shared state and notify all modules."""
+        if not _brain_runtime_enabled():
+            logger.debug("Positronic brain state update blocked by active runtime profile")
+            return
+
         old_value = self.shared_state.get(key)
         self.shared_state[key] = value
 
@@ -351,6 +364,10 @@ class PositronicBrain:
 
     async def merge_state(self, updates: dict[str, Any], source: ModuleType = None):
         """Merge multiple state updates at once."""
+        if not _brain_runtime_enabled():
+            logger.debug("Positronic brain state merge blocked by active runtime profile")
+            return
+
         for key, value in updates.items():
             if isinstance(value, dict) and isinstance(self.shared_state.get(key), dict):
                 self.shared_state[key].update(value)
@@ -371,8 +388,12 @@ class PositronicBrain:
     # Cross-Module Workflows
     # =========================================================================
 
-    async def trigger_workflow(self, workflow_name: str, data: dict, user_id: str = None) -> str:
-        """Trigger a cross-module workflow."""
+    async def trigger_workflow(self, workflow_name: str, data: dict, user_id: str = None) -> str | None:
+        """Trigger a cross-module workflow unless the runtime profile freezes the brain."""
+        if not _brain_runtime_enabled():
+            logger.info("Positronic brain workflow trigger blocked by active runtime profile")
+            return None
+
         from app.core.id_gen import make_id
 
         workflow_id = make_id("wf")
