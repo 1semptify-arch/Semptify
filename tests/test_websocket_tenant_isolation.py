@@ -91,6 +91,20 @@ class FakeJobNotificationManager:
         return True
 
 
+class FakeUserTargetManager:
+    def __init__(self):
+        self.connection_requests = []
+        self.notifications = []
+
+    def get_user_connections(self, user_id: str):
+        self.connection_requests.append(user_id)
+        return [{"session_id": "sess-test", "subscriptions": [f"user_jobs:{user_id}"]}]
+
+    async def send_to_user(self, user_id: str, message):
+        self.notifications.append((user_id, message))
+        return True
+
+
 def _seed_token(user_id: str) -> None:
     token_manager.store_token(
         user_id,
@@ -351,3 +365,100 @@ def test_broadcast_endpoint_rejects_tenant_and_allows_admin(monkeypatch):
     assert admin_response.json()["success"] is True
     assert len(fake_manager.messages) == 1
     token_manager.remove_token(admin_id)
+
+
+def test_connections_endpoint_is_owner_scoped(monkeypatch):
+    import importlib
+
+    websocket_router = importlib.import_module("app.modules.websocket.router")
+    fake_manager = FakeUserTargetManager()
+    monkeypatch.setattr(websocket_router, "get_websocket_manager", lambda: fake_manager)
+
+    tenant_id = "GUtenant12"
+    victim_id = "GUvictim99"
+    tenant_client = _client_for(tenant_id)
+
+    cross_response = tenant_client.get(f"/ws/connections/{victim_id}")
+    assert cross_response.status_code == 403
+    assert fake_manager.connection_requests == []
+
+    own_response = tenant_client.get(f"/ws/connections/{tenant_id}")
+    assert own_response.status_code == 200
+    assert own_response.json()["user_id"] == tenant_id
+    assert own_response.json()["connection_count"] == 1
+    assert fake_manager.connection_requests == [tenant_id]
+    token_manager.remove_token(tenant_id)
+
+    admin_id = "GAadmin123"
+    admin_client = _client_for(admin_id)
+    admin_response = admin_client.get(f"/ws/connections/{victim_id}")
+    assert admin_response.status_code == 200
+    assert admin_response.json()["user_id"] == victim_id
+    assert admin_response.json()["connection_count"] == 1
+    assert fake_manager.connection_requests == [tenant_id, victim_id]
+    token_manager.remove_token(admin_id)
+
+
+def test_notify_endpoint_is_owner_scoped(monkeypatch):
+    import importlib
+
+    websocket_router = importlib.import_module("app.modules.websocket.router")
+    fake_manager = FakeUserTargetManager()
+    monkeypatch.setattr(websocket_router, "get_websocket_manager", lambda: fake_manager)
+
+    tenant_id = "GUtenant12"
+    victim_id = "GUvictim99"
+    payload = {"type": "user_message", "data": {"text": "cross-user injection sentinel"}}
+    tenant_client = _client_for(tenant_id)
+
+    cross_response = tenant_client.post(f"/ws/notify/{victim_id}", json=payload)
+    assert cross_response.status_code == 403
+    assert fake_manager.notifications == []
+
+    own_response = tenant_client.post(f"/ws/notify/{tenant_id}", json=payload)
+    assert own_response.status_code == 200
+    assert own_response.json()["success"] is True
+    assert len(fake_manager.notifications) == 1
+    assert fake_manager.notifications[0][0] == tenant_id
+    assert fake_manager.notifications[0][1].data == payload["data"]
+    token_manager.remove_token(tenant_id)
+
+    admin_id = "GAadmin123"
+    admin_client = _client_for(admin_id)
+    admin_response = admin_client.post(f"/ws/notify/{victim_id}", json=payload)
+    assert admin_response.status_code == 200
+    assert admin_response.json()["success"] is True
+    assert len(fake_manager.notifications) == 2
+    assert fake_manager.notifications[1][0] == victim_id
+    assert fake_manager.notifications[1][1].data == payload["data"]
+    token_manager.remove_token(admin_id)
+
+
+def test_user_surface_authorization_ignores_mutable_session_role(monkeypatch):
+    import importlib
+
+    from app.core.security import ACTIVE_SESSIONS
+    from app.core.user_context import StoredSession
+
+    websocket_router = importlib.import_module("app.modules.websocket.router")
+    fake_manager = FakeUserTargetManager()
+    monkeypatch.setattr(websocket_router, "get_websocket_manager", lambda: fake_manager)
+
+    tenant_id = "GUtenant12"
+    victim_id = "GUvictim99"
+    session_id = "sess-mutable-role-test"
+    ACTIVE_SESSIONS[session_id] = StoredSession(
+        session_id=session_id,
+        user_id=tenant_id,
+        provider="google_drive",
+        storage_user_id=tenant_id,
+        access_token="mock-token",
+        role="admin",
+    )
+    try:
+        client = TestClient(app, headers={"Authorization": f"Bearer {session_id}"})
+        response = client.get(f"/ws/connections/{victim_id}")
+        assert response.status_code == 403
+        assert fake_manager.connection_requests == []
+    finally:
+        ACTIVE_SESSIONS.pop(session_id, None)
