@@ -1,3 +1,18 @@
+## Session — 2026-12-12 — Deep OCR zero-possession persistence fix (crew-backend, task task-2cf11b5a)
+
+**Context:** Deep OCR's legacy queue/status rows in `document_pipeline_index` were persisting Pass 2 analysis, filenames, extracted text, overlay ids, and failure details server-side — tenant document content sitting in PostgreSQL payloads. Task scope was the Deep OCR path only; the separate legacy `DocumentPipeline` writer teardown is sibling task-78f344e4.
+
+**Done:**
+- `app/core/job_processor.py` — `sanitize_deep_ocr_payload()` is the single runtime enforcement point; queue rows start vault-link-only (`{"vault_id": ...}` or `{}`), existing rows are scrubbed on `processing` transition, completion persists status only (no pass2_results/overlay_id/pass2_error/filenames/text).
+- `app/modules/intake/router.py` — initial Deep OCR queue creation no longer stores filename, MIME type, urgency, or timestamp in Postgres.
+- `app/modules/document_center/router.py` — reprocess sanitizes instead of piecemeal-popping; pipeline status and explain endpoint no longer read persisted `pass2_error`/`intelligence_result` (legacy DocumentPipeline fallback explicitly temporary pending sibling teardown).
+- `alembic/versions/20261212_scrub_deep_ocr_payloads.py` — prepared-but-never-run batched cleanup migration rewriting Deep OCR rows to vault-link-only shape; downgrade is a deliberate no-op (deleted tenant analysis must not be restorable). NOT yet applied to any database.
+- Pass 2 output still returns transiently in the in-memory job result and writes to the tenant-owned extraction overlay when storage is available.
+
+**Verified:** py_compile PASS; focused pytest canonical 4/4 + neighboring 51/51 + legacy intake upload 3/3; ruff PASS; git diff --check PASS; live job artifact inspection showed exactly one `document_pipeline_index` row with payload `{"vault_id": ...}` and one tenant-owned extraction overlay. Full guardrail engine NOT_RUN (ruff + diff-check only).
+
+**Pending:** commit `2cea1a94` on `crew-backend/task-2cf11b5a-stop-deep-ocr-server` awaits the merge train; cleanup migration is prepared but unrun — running it against prod is a separate authorized step; sibling `DocumentPipeline` writer teardown (task-78f344e4) still open; explain-endpoint legacy fallback remains until that lands. Report: `handoffs/deep-ocr-zero-possession-report-2026-12-12.md`.
+
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
 ### Guardrail Engine Run — 2026-12-11T10:34:58+00:00
