@@ -347,19 +347,21 @@ class JobProcessor:
 
             ws_manager = get_websocket_manager()
 
-            # Create notification data
-            notification_data = {
+            # The owner-directed message keeps the result; the cross-user
+            # monitoring broadcast is metadata-only because job results and error
+            # strings can carry tenant document text.
+            monitoring_data = {
                 "job_id": job.id,
                 "type": job.type,
                 "status": status,
                 "progress": job.progress,
-                "error_message": job.error_message,
-                "result": job.result,
                 "retry_count": job.retry_count,
                 "max_retries": job.max_retries,
                 "created_at": job.created_at.isoformat(),
                 "started_at": job.started_at.isoformat() if job.started_at else None,
                 "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+                "has_result": job.result is not None,
+                "has_error": bool(job.error_message),
             }
 
             # Send to user if user_id is available
@@ -373,7 +375,7 @@ class JobProcessor:
             # Also broadcast to job monitoring subscription
             asyncio.run(
                 ws_manager.broadcast_to_subscription(
-                    "job_monitoring", WebSocketMessage(type="job_update", data=notification_data, timestamp=utc_now())
+                    "job_monitoring", WebSocketMessage(type="job_update", data=monitoring_data, timestamp=utc_now())
                 )
             )
 
