@@ -2,12 +2,16 @@
 
 import asyncio
 import importlib
+import inspect
+import logging
+import re
 from datetime import UTC, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import event, select
 from sqlalchemy.dialects import postgresql, sqlite
 
@@ -19,6 +23,19 @@ from app.models.models import FunctionAccessToken, OAuthState, Session as Sessio
 storage_router = importlib.import_module("app.modules.storage.router")
 
 pytestmark = pytest.mark.asyncio
+
+
+def _oauth_error_query(response) -> dict:
+    match = re.search(r"window\.location\.href = [\"']([^\"']+)", response.text)
+    assert match, response.text[:500]
+    return parse_qs(urlparse(match.group(1)).query)
+
+
+def _assert_oauth_log_is_sanitized(log_text: str, sentinel: str, exception_type: str = "RuntimeError") -> None:
+    assert sentinel not in log_text
+    assert "Traceback" not in log_text
+    assert f"exception_type={exception_type}" in log_text
+    assert "error_id=err_" in log_text
 
 
 def _session_upsert_values(user_id: str = "GUcompile1") -> dict:
@@ -293,6 +310,197 @@ async def test_initiate_oauth_persists_state_in_database(client, db_session, mon
     assert row.provider == "google_drive"
     assert row.role == "tenant"
     assert row.expires_at is not None
+
+
+async def test_initiate_oauth_unexpected_error_is_sanitized(client, monkeypatch, caplog):
+    sentinel = "tenant-private-path-OAUTH-INITIATE-DO-NOT-LEAK"
+
+    async def fail_cleanup(_db):
+        raise RuntimeError(f"provider cleanup failed for {sentinel}")
+
+    monkeypatch.setattr(storage_router, "_cleanup_expired_states", fail_cleanup)
+
+    with caplog.at_level(logging.ERROR, logger="app.modules.storage.router"):
+        response = await client.get("/storage/auth/google_drive?role=tenant", follow_redirects=False)
+
+    assert response.status_code == 200
+    assert "oauth_initiation_failed" in response.text
+    assert sentinel not in response.text
+
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_initiation_failed"]
+    assert query["provider"] == ["google_drive"]
+    assert sentinel not in str(query)
+
+    _assert_oauth_log_is_sanitized(caplog.text, sentinel)
+
+
+async def test_oauth_callback_unexpected_error_is_sanitized(client, db_session, monkeypatch, caplog):
+    sentinel = "tenant-private-path-OAUTH-CALLBACK-DO-NOT-LEAK"
+    state = "callback-unexpected-state"
+    db_session.add(
+        OAuthState(
+            id=state,
+            provider="google_drive",
+            role="tenant",
+            created_at=utc_now(),
+            expires_at=utc_now() + timedelta(minutes=15),
+        )
+    )
+    await db_session.commit()
+
+    exchange = AsyncMock(side_effect=RuntimeError(f"provider token endpoint exposed {sentinel}"))
+    monkeypatch.setattr(storage_router, "_exchange_code", exchange)
+
+    with caplog.at_level(logging.ERROR, logger="app.modules.storage.router"):
+        response = await client.get(f"/storage/callback/google_drive?code=oauth-code&state={state}")
+
+    assert response.status_code == 200
+    assert "oauth_callback_failed" in response.text
+    assert sentinel not in response.text
+
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["provider"] == ["google_drive"]
+    assert sentinel not in str(query)
+
+    _assert_oauth_log_is_sanitized(caplog.text, sentinel)
+
+
+async def test_oauth_callback_untrusted_http_detail_is_not_logged_or_reflected(client, db_session, monkeypatch, caplog):
+    sentinel = "provider-controlled-body-OAUTH-HTTP-DETAIL-DO-NOT-LEAK"
+    state = "callback-http-detail-state"
+    db_session.add(
+        OAuthState(
+            id=state,
+            provider="google_drive",
+            role="tenant",
+            created_at=utc_now(),
+            expires_at=utc_now() + timedelta(minutes=15),
+        )
+    )
+    await db_session.commit()
+
+    exchange = AsyncMock(
+        side_effect=HTTPException(
+            status_code=400,
+            detail={
+                "error": "token_exchange_failed",
+                "message": f"Token exchange failed for google_drive: {sentinel}",
+            },
+        )
+    )
+    monkeypatch.setattr(storage_router, "_exchange_code", exchange)
+
+    with caplog.at_level(logging.WARNING, logger="app.modules.storage.router"):
+        response = await client.get(f"/storage/callback/google_drive?code=oauth-code&state={state}")
+
+    assert response.status_code == 200
+    assert "oauth_callback_failed" in response.text
+    assert sentinel not in response.text
+
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["message"] == ["The storage provider could not complete the connection. Please try again."]
+    assert sentinel not in str(query)
+
+    assert sentinel not in caplog.text
+    assert "Traceback" not in caplog.text
+    assert "status_code=400" in caplog.text
+
+
+async def test_oauth_callback_invalid_state_keeps_safe_user_message(client):
+    response = await client.get("/storage/callback/google_drive?code=oauth-code&state=missing-state")
+
+    assert response.status_code == 200
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["provider"] == ["google_drive"]
+    assert query["message"] == ["Invalid or expired state. Please try connecting your storage again."]
+
+
+async def test_oauth_callback_error_redirect_normalizes_unknown_provider(client):
+    response = await client.get("/storage/callback/not-a-real-provider?code=oauth-code&state=missing-state")
+
+    assert response.status_code == 200
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["provider"] == ["unknown"]
+    assert "not-a-real-provider" not in response.text
+
+
+async def test_exchange_code_non_200_does_not_read_or_propagate_provider_error(monkeypatch):
+    sentinel = "provider-response-body-TOKEN-EXCHANGE-DO-NOT-LEAK"
+    created_clients = []
+
+    class ProviderErrorResponse:
+        status_code = 502
+
+        def __init__(self):
+            self.json_reads = 0
+            self.text_reads = 0
+
+        def json(self):
+            self.json_reads += 1
+            return {"error_description": f"provider rejected tenant path {sentinel}"}
+
+        @property
+        def text(self):
+            self.text_reads += 1
+            return f"provider raw body {sentinel}"
+
+    class ProviderErrorClient:
+        def __init__(self, *args, **kwargs):
+            self.args = args
+            self.kwargs = kwargs
+            self.posts = []
+            self.response = None
+            created_clients.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback_obj):
+            self.exit_exception_type = exc_type
+            return False
+
+        async def post(self, url, **kwargs):
+            self.posts.append((url, kwargs))
+            self.response = ProviderErrorResponse()
+            return self.response
+
+    monkeypatch.setattr(storage_router.httpx, "AsyncClient", ProviderErrorClient)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await storage_router._exchange_code("google_drive", "oauth-code", "http://test/storage/callback/google_drive")
+
+    assert exc_info.value.status_code == 400
+    detail_text = str(exc_info.value.detail)
+    assert sentinel not in detail_text
+    assert "The storage provider could not complete the connection. Please try again." in detail_text
+
+    client = created_clients[-1]
+    assert client.posts
+    assert client.response is not None
+    assert client.response.json_reads == 0
+    assert client.response.text_reads == 0
+
+
+async def test_oauth_error_handlers_have_no_raw_exception_or_traceback_logging():
+    source = "".join(
+        inspect.getsource(func)
+        for func in (
+            storage_router.initiate_oauth,
+            storage_router.oauth_callback,
+            storage_router._exchange_code,
+        )
+    )
+
+    assert "traceback.print_exc" not in source
+    assert "logger.exception" not in source
+    assert "exc_info=True" not in source
+    assert "error_msg" not in source
+    assert "response.text" not in source
 
 
 async def test_oauth_callback_rejects_state_not_in_db_even_if_legacy_memory_present(client, monkeypatch):
