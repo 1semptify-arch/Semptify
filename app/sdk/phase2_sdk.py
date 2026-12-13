@@ -16,6 +16,9 @@ from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
 
+_ADVANCED_SEARCH_FILTER_KEYS = frozenset({"file_types", "tags", "offset"})
+_LIST_FILTER_KEYS = frozenset({"file_types", "tags"})
+
 
 @dataclass
 class SDKConfig:
@@ -247,23 +250,54 @@ class Phase2SDK:
     async def search_documents(
         self, query: str, filters: dict[str, Any] = None, sort_by: str = "relevance", limit: int = 20
     ) -> dict[str, Any]:
-        """Advanced search with BM25 scoring."""
+        """Advanced metadata-only document search.
+
+        ``filters`` accepts the narrow SDK-supported keys ``file_types``,
+        ``tags``, and ``offset``. ``sort_by`` is limited to ``"relevance"``
+        because that is the only ordering the server currently applies;
+        unsupported values raise instead of being ignored.
+        """
         import httpx
+
+        if filters is not None and not isinstance(filters, dict):
+            raise ValueError("filters must be a dictionary of advanced search parameters")
+
+        active_filters = dict(filters or {})
+        unsupported_filters = sorted(set(active_filters) - _ADVANCED_SEARCH_FILTER_KEYS)
+        if unsupported_filters:
+            supported = ", ".join(sorted(_ADVANCED_SEARCH_FILTER_KEYS))
+            raise ValueError(
+                f"Unsupported advanced search filter(s): {', '.join(unsupported_filters)}. Supported filters: {supported}."
+            )
+
+        effective_sort_by = sort_by or "relevance"
+        if effective_sort_by != "relevance":
+            raise ValueError(
+                f"Unsupported sort_by value for search_documents: {sort_by!r}. "
+                "The advanced search API currently applies only relevance ordering."
+            )
+
+        params: dict[str, Any] = {"q": query, "limit": limit}
+        for key, value in active_filters.items():
+            if value is None:
+                continue
+            if key in _LIST_FILTER_KEYS and isinstance(value, (list, tuple)):
+                value = ",".join(str(item) for item in value)
+                if not value:
+                    continue
+            params[key] = value
 
         async with httpx.AsyncClient(timeout=self.config.timeout) as client:
             response = await client.get(
                 f"{self.config.api_base_url}/api/search/advanced",
-                params={
-                    "q": query,
-                    "filters": json.dumps(filters) if filters else None,
-                    "sort_by": sort_by,
-                    "limit": limit,
-                },
+                params=params,
                 headers={"Authorization": f"Bearer {self.session}"},
             )
 
             if response.status_code == 200:
                 data = response.json()
+                if data.get("error"):
+                    return {"success": False, "error": data["error"], "status_code": response.status_code}
                 return {
                     "success": True,
                     "results": data.get("results", []),

@@ -590,7 +590,7 @@ _register(
     prefix="/api/search",
     tags=("Global Search",),
     tier=ProductTier.CORE,
-    dev_notes="Canonical global search API. Distinct from app.services.vault_search (vault deep-search service with its own FunctionGroupContract) and app.core.postgres_fts (PostgreSQL FTS utility). Not duplicates — three different layers.",
+    dev_notes="Canonical metadata-only global search API. Document results read tenant-owned vault manifest metadata on demand; no server-side document-content index. Distinct from app.services.vault_search and the legacy/unused app.core.postgres_fts utility.",
 )
 _register("app.modules.pdf_tools.router", tags=("PDF Tools",), tier=ProductTier.CORE)
 _register(
