@@ -388,3 +388,32 @@ class TestMinimumSurface:
         data["minimum_surface"] = surface
         with pytest.raises(Exception, match="duplicate declared minimum"):
             ModuleContract.model_validate(data)
+
+
+# ---------------------------------------------------------------------------
+# Canonical vault-root contract copy
+# ---------------------------------------------------------------------------
+class TestVaultInitContractDescription:
+    def test_vault_init_names_no_leading_dot_root_and_derived_record_matches(self):
+        import importlib.util
+        import json
+        import sys
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[1]
+        register_path = repo_root / "app" / "modules" / "vault" / "register.py"
+        spec = importlib.util.spec_from_file_location("vault_register_under_test", register_path)
+        assert spec is not None and spec.loader is not None
+        register_module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = register_module
+        spec.loader.exec_module(register_module)
+
+        contract = contract_registry.get("vault", "vault_init")
+        assert contract is not None
+        assert ".Semptify5.0" not in contract.description
+        assert "Semptify5.0/ root" in contract.description
+
+        contract_path = repo_root / "app" / "modules" / "vault" / "module_contract.json"
+        data = json.loads(contract_path.read_text(encoding="utf-8"))
+        assert contract.description in data["process_description"]
+        assert ".Semptify5.0/ root" not in data["process_description"]

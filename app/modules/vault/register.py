@@ -140,7 +140,7 @@ register_function_group(
         description=(
             "CANONICAL creation of the Semptify vault folder structure in the "
             "user's cloud storage. Called during onboarding after storage OAuth. "
-            "Creates .Semptify5.0/ root and all canonical subfolders."
+            "Creates Semptify5.0/ root and all canonical subfolders."
         ),
         inputs=("user_id", "provider"),
         outputs=("ok", "message"),

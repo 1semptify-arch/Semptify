@@ -1,3 +1,19 @@
+## Session — 2026-12-13 — vault_init contract names canonical vault root (crew-backend, task task-dd6a1491)
+
+**Context:** `vault_init` contract copy still claimed onboarding creates `.Semptify5.0/` as the vault root, contradicting the live SSOT in `app/core/vault_paths.py` (`SEMPTIFY_ROOT = "Semptify5.0"`, no leading dot) and Known Failure #3. The mandated worktree base did not contain resolved derive-refresh commit `3080c2e9`, so this run did not pretend the local derive tool already had write-refresh support; the derived record was reconciled mechanically against the live contract registry and then exactly verified.
+
+**Changed:**
+- `app/modules/vault/register.py`: `vault_init` now says `Creates Semptify5.0/ root and all canonical subfolders.` with no leading dot.
+- `app/modules/vault/module_contract.json`: `process_description` now exactly matches the concatenation of all 17 currently registered vault `FunctionGroupContract` descriptions. Besides propagating the corrected root sentence, this restores the previously missing `vault_preview_document` description inside that derived field. No other contract fields were changed.
+- `tests/test_module_contracts.py`: regression coverage loads `app/modules/vault/register.py` directly (avoiding unrelated app-package config import requirements), proves the registered `vault_init` description has no leading-dot root, and proves the derived module record carries that exact contract description.
+
+**Lock impact:** contract metadata/documentation only — no route, schema, runtime API, storage path, migration, onboarding file, environment variable, or provider behavior change. `app/core/vault_paths.py` itself was not touched.
+
+**Verified:** Python 3.11.9 `py_compile` clean on `app/main.py`, `app/modules/vault/register.py`, and `tests/test_module_contracts.py`; `pytest tests/test_module_contracts.py -q --noconftest -o addopts=''` 27/27 passed in 0.43s; live-registry derivation probe after loading 148 contract modules reported `vault_groups=17 exact_process_description_match=True wrong_root_present=False`; targeted Ruff on `app/modules/vault/register.py` and `tests/test_module_contracts.py` passed with `--ignore B017`; `git diff --check` clean; full `CI=true python tools/guardrail_engine.py` all 10 checks passed in 24.48s, including `module_contract_check` validating 132 module contracts with the registry index up to date.
+
+**Caveat:** the first canonical-conftest pytest attempt produced no output for over two minutes and was terminated; the focused unit test was rerun with `--noconftest`, matching prior practice for this pure registry test file. Unignored targeted Ruff still fails on three pre-existing B017 blind-exception assertions in `tests/test_module_contracts.py` (logged `intake-9cc6b77b`). The vault contract `layout` count/list remains stale even after the correct description refresh because that field is outside the derive-refresh surface (logged `intake-4a570d17`). The dependency-graph mismatch that left commit `3080c2e9` out of this mandated base is logged as `intake-4e3782cb`. No full-suite pass claimed.
+
+
 ## Session — 2026-12-12 — Derive sync-flow honors onboarding NO-TOUCH exclusion (crew-backend, task task-bef46767)
 
 **Context:** `derive_module_contracts.py` normal derivation excluded onboarding, but `--sync-flow` independently iterated existing `module_contract.json` files without that guard. If onboarding ever had a contract file, explicitly named or all-module sync could rewrite it inside the NO-TOUCH tree (intake-1e3e0335). Dependency task-afc584ee was carried forward as commit c5e93a50 because its guardrail fix was resolved but unmerged in this worktree base.
