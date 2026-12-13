@@ -357,11 +357,11 @@ async def _get_document_bytes(user_id: str, doc: Any) -> bytes | None:
     return None
 
 
-# Default DOCUMENT_KEY palette — mirrors the canonical table in
-# app/modules/unified_overlays/router.py so a packet decodes offline even
-# when no DOCUMENT_KEY overlay was ever stored.
+# Default DOCUMENT_KEY palette for generated packets — decodes offline even
+# when no DOCUMENT_KEY overlay was ever stored. Yellow uses pre-court plain
+# language per ADR-0005.
 _DEFAULT_LEGEND: dict[str, str] = {
-    "yellow": "Key evidence",
+    "yellow": "Key detail",
     "red": "Contradiction",
     "blue": "Date or deadline",
     "green": "Money",
