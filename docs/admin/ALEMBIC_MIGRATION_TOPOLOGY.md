@@ -2,7 +2,7 @@
 
 Date: 2026-12-13
 Audience: deployment and database operators
-Status: canonical for the migration chain ending at `20261212_merge_migration_heads`
+Status: canonical for the migration chain ending at `20261213_drop_users_display_avatar_drift`
 
 This document records the create-or-omit decisions that make a fresh PostgreSQL
 database reproducibly reach Alembic head, and the safe production upgrade path.
@@ -66,12 +66,30 @@ That combination is direct evidence that production is downstream of the
 historical positions without owning the objects those positions once described.
 Do not treat the version stamp alone as proof of object presence.
 
-Known drift outside this repair: production's `users` table still had the
-legacy `display_name` and `avatar_url` columns even though its stamp is
-downstream of the historical drop migration. Reaching head will not remove
-those columns because already-passed migrations do not re-run. Any cleanup of
-that drift requires a separate forward migration and caller audit; it is not
-part of this topology repair.
+Follow-up read-only inspection for the user-profile drift found:
+
+- `users.display_name` (`VARCHAR(100)`) and `users.avatar_url` (`VARCHAR(500)`)
+  still existed even though the stamp was downstream of the historical drop;
+- both columns were `NULL` in all 49 production user rows at inspection time;
+- no index, constraint, or view definition referenced either column;
+- the `users` table owner was `neondb_owner`.
+
+The caller audit found no live server-side read or write of either column. The
+canonical user upsert stores only provider/storage identity; `/api/auth/me`
+returns only authentication status, masked user id, provider, and role; the
+`User` ORM model does not declare either column. SDK `UserInfo` still carries
+legacy optional fields, but the live response model never emits them, so they
+are client dead surface rather than a schema dependency. The remaining server-side
+`display_name` references are not `users`-column dependencies: onboarding
+OAuth may receive a provider display name transiently but uses only the
+provider subject for user creation, and legacy `user_service.link_provider`
+has no callers while targeting `LinkedProvider` rather than `users` (its
+adjacent email/display-name drift is logged separately). Reaching the former
+head would not remove the columns because already-passed migrations do not
+re-run. Revision `20261213_drop_users_display_avatar_drift` is therefore the
+forward-only cleanup path: it drops the columns only when present, no-ops on a
+clean fresh chain, and refuses to run if either column contains a non-null
+value.
 
 Separate branch-ordering drift also remains outside this repair: the scratch
 head database measured `packages`, `package_attestations`,
@@ -103,8 +121,11 @@ only the pending forward path:
 - `20261212_drop_vault_manifest` — drops the retired `unified_timeline` view if
   present, then drops the server-side document manifest tables in FK-safe
   order without `CASCADE`.
-- `20261212_merge_migration_heads` — merge-only revision establishing the
-  single current head.
+- `20261212_merge_migration_heads` — merge-only revision joining the December
+  branches.
+- `20261213_drop_users_display_avatar_drift` — guarded forward-only cleanup
+  that drops legacy `users.display_name`/`avatar_url` columns when present and
+  no-ops when they are already absent.
 
 Operational rules:
 
@@ -118,7 +139,13 @@ Operational rules:
 4. **Check object ownership before deploying.** Known Failure #20 applies:
    Neon Auth/Data API roles can own objects that `neondb_owner` cannot alter.
    The production database is `semptifty_db` (the typo is real), not `neondb`.
-5. **Expect deletion of the manifest-table contents.** That is the approved
+5. **Re-check profile-column emptiness immediately before production apply.**
+   The drift cleanup is a destructive column drop by design, but the measured
+   columns were `NULL` in every row. If `COUNT(display_name)` or
+   `COUNT(avatar_url)` on `public.users` is non-zero, stop; the migration will
+   fail loudly rather than delete unexpected values. Do not manually clear
+   those values without a separate privacy decision.
+6. **Expect deletion of the manifest-table contents.** That is the approved
    zero-possession outcome. There is no server-side data migration for those
    rows by design.
 
@@ -148,12 +175,18 @@ the public schema starts empty. It runs `alembic upgrade head`, then asserts:
 - `unified_timeline` does not exist;
 - the document-manifest table family does not exist at head;
 - `vault_items`, `incidents`, `vault_audit_logs`, and
-  `document_pipeline_index` do exist at head; and
+  `document_pipeline_index` do exist at head;
 - vault user-id and metadata column names/widths match the final widened
-  database contract.
+  database contract; and
+- `users.display_name` and `users.avatar_url` are absent at head.
 
 A second `alembic upgrade head` against the same migrated scratch database
-should complete as a no-op.
+should complete as a no-op. The test then deliberately re-adds the two legacy
+profile columns, rewinds only the scratch Alembic stamp to the cleanup
+migration's parent, proves the migration refuses to drop a non-empty column,
+clears the synthetic probe value, and proves the production-style forward path
+drops the drift and returns the scratch database to head. This stamp rewind is
+a scratch-database rehearsal technique only; it is forbidden in production.
 
 ## Boundary with `create_all`
 

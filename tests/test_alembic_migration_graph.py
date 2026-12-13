@@ -24,6 +24,9 @@ _REQUIRED_ZERO_POSSESSION_LINEAGE = {
     "20261212_scrub_deep_ocr_payload",
     "20261212_merge_migration_heads",
 }
+_USER_PROFILE_DRIFT_REVISION = "20261213_drop_users_display_avatar_drift"
+_USER_PROFILE_DRIFT_PARENT = "20261212_merge_migration_heads"
+_USER_PROFILE_DRIFT_COLUMNS = ("display_name", "avatar_url")
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MIGRATIONS_DIR = _REPO_ROOT / "alembic" / "versions"
@@ -120,6 +123,32 @@ def test_zero_possession_migrations_are_in_production_lineage() -> None:
     lineage = _lineage(script, heads[0])
 
     assert _REQUIRED_ZERO_POSSESSION_LINEAGE.issubset(lineage)
+
+
+def test_user_profile_drift_cleanup_is_forward_only_and_guarded() -> None:
+    """Already-passed historical drift needs a new guarded forward revision."""
+    script = _script_directory()
+    revision = script.get_revision(_USER_PROFILE_DRIFT_REVISION)
+
+    assert revision.down_revision == _USER_PROFILE_DRIFT_PARENT
+
+    path = _migration_path(_USER_PROFILE_DRIFT_REVISION)
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+
+    assert 'inspector.has_table("users")' in source
+    assert 'inspector.get_columns("users")' in source
+    assert "_COUNT_SQL" in source
+    assert "Refusing to drop legacy users profile columns" in source
+    assert 'op.drop_column("users", column)' in source
+    assert "batch_op.drop_column(column)" in source
+
+    downgrade_body = _function_without_docstring(tree, "downgrade")
+    assert len(downgrade_body) == 1
+    assert isinstance(downgrade_body[0], ast.Return)
+    assert downgrade_body[0].value is None or (
+        isinstance(downgrade_body[0].value, ast.Constant) and downgrade_body[0].value.value is None
+    )
 
 
 def test_baseline_snapshot_contains_pre_alembic_schema_boundary() -> None:
@@ -277,22 +306,28 @@ def test_fresh_postgresql_chain_reaches_head_when_scratch_database_provided() ->
         env["DATABASE_URL"] = database_url
         env["SECRET_KEY"] = "alembic-migration-test-only-not-a-secret"
         env["PYTHONIOENCODING"] = "utf-8"
-        completed = subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=_REPO_ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=180,
-            check=False,
-        )
-        assert completed.returncode == 0, (
-            "alembic upgrade head failed\n"
-            f"stdout:\n{completed.stdout[-5000:]}\n"
-            f"stderr:\n{completed.stderr[-5000:]}"
-        )
+
+        def upgrade_head() -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [sys.executable, "-m", "alembic", "upgrade", "head"],
+                cwd=_REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+                check=False,
+            )
+
+        def assert_upgrade_ok(completed: subprocess.CompletedProcess, label: str) -> None:
+            assert completed.returncode == 0, (
+                f"{label} failed\n"
+                f"stdout:\n{completed.stdout[-5000:]}\n"
+                f"stderr:\n{completed.stderr[-5000:]}"
+            )
+
+        assert_upgrade_ok(upgrade_head(), "fresh alembic upgrade head")
 
         script = _script_directory()
         heads = script.get_heads()
@@ -332,5 +367,62 @@ def test_fresh_postgresql_chain_reaches_head_when_scratch_database_provided() ->
         assert "incident_metadata" in incident_columns
         assert incident_columns["user_id"]["type"].length == 256
         assert audit_columns["user_id"]["type"].length == 256
+
+        user_columns = {column["name"] for column in inspector.get_columns("users")}
+        for column in _USER_PROFILE_DRIFT_COLUMNS:
+            assert column not in user_columns, f"users.{column} must be absent at the canonical head"
+
+        # A second upgrade on the clean chain is a no-op: the drift cleanup must
+        # not try to drop columns that are already absent.
+        assert_upgrade_ok(upgrade_head(), "second clean-chain alembic upgrade head")
+
+        # Production-style rehearsal: a database can be downstream of the
+        # historical drop while still carrying the columns. Simulate that drift
+        # in the empty scratch database, rewind only the scratch Alembic stamp to
+        # this cleanup migration's parent, and prove the forward path fails loud
+        # on unexpected data before succeeding once the columns are empty.
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN display_name VARCHAR(100)"))
+            conn.execute(text("ALTER TABLE users ADD COLUMN avatar_url VARCHAR(500)"))
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO users (
+                        id, primary_provider, storage_user_id, default_role,
+                        intensity_level, created_at, updated_at, display_name
+                    )
+                    VALUES (
+                        :id, 'google_drive', 'drift-probe-subject', 'tenant',
+                        'low', NOW(), NOW(), 'drift-probe'
+                    )
+                    """
+                ),
+                {"id": "drift-probe-user"},
+            )
+            conn.execute(
+                text("UPDATE alembic_version SET version_num = :parent"),
+                {"parent": _USER_PROFILE_DRIFT_PARENT},
+            )
+
+        blocked = upgrade_head()
+        blocked_output = blocked.stdout + blocked.stderr
+        assert blocked.returncode != 0, "drift cleanup must refuse to drop non-empty profile columns"
+        assert "operator review required" in blocked_output
+
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE users SET display_name = NULL WHERE id = :id"),
+                {"id": "drift-probe-user"},
+            )
+
+        assert_upgrade_ok(upgrade_head(), "drifted-database alembic upgrade head")
+
+        inspector = inspect(engine)
+        user_columns = {column["name"] for column in inspector.get_columns("users")}
+        for column in _USER_PROFILE_DRIFT_COLUMNS:
+            assert column not in user_columns, f"users.{column} drift must be dropped by the forward cleanup"
+        with engine.connect() as conn:
+            version_after_drift_cleanup = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        assert version_after_drift_cleanup == heads[0]
     finally:
         engine.dispose()
