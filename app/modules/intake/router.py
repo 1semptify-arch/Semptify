@@ -363,7 +363,7 @@ async def upload_document(
                 upload_method="web",
             )
             notarization_id = notarization.notarization_id
-            logger.info(f"✓ Document notarized: {notarization_id}")
+            logger.info(f"[OK] Document notarized: {notarization_id}")
         except Exception as e:
             logger.warning(f"Notarization failed (non-blocking): {e}")
 
@@ -382,7 +382,7 @@ async def upload_document(
                 storage_provider=storage_provider,
             )
             vault_id = vault_doc.vault_id
-            logger.info(f"📁 Document stored in vault: {vault_id}")
+            logger.info(f"[VAULT] Document stored in vault: {vault_id}")
         except Exception as e:
             logger.warning("Vault upload failed: %s", e)
 
@@ -420,7 +420,7 @@ async def upload_document(
             vault_id=vault_id,  # Pass vault reference
             urgency=urgency,
         )
-        logger.info(f"📋 Document registered: {doc.id}")
+        logger.info(f"[INTAKE] Document registered: {doc.id}")
     except Exception as e:
         logger.error(f"Intake failed: {e}")
         doc = None
@@ -564,7 +564,7 @@ async def upload_and_process(
                 upload_method="web_auto",
             )
             notarization_id = notarization.notarization_id
-            logger.info(f"✓ Document notarized: {notarization_id}")
+            logger.info(f"[OK] Document notarized: {notarization_id}")
         except Exception as e:
             logger.warning(f"Notarization failed (non-blocking): {e}")
 
@@ -583,7 +583,7 @@ async def upload_and_process(
                 storage_provider=resolved_provider,
             )
             vault_id = vault_doc.vault_id
-            logger.info(f"📁 Document stored in vault: {vault_id}")
+            logger.info(f"[VAULT] Document stored in vault: {vault_id}")
         except Exception as e:
             logger.warning("Vault upload failed: %s", e)
 
@@ -596,13 +596,13 @@ async def upload_and_process(
         vault_id=vault_id,
         urgency=urgency,
     )
-    logger.info(f"📋 Document intake complete: {doc.id}")
+    logger.info(f"[INTAKE] Document intake complete: {doc.id}")
 
     # Step 2: Process (extract text, classify, analyze, segment bundles) — Light Intake / Pass 1
     try:
         docs = await engine.process_bundle(doc.id)
         doc = docs[0] if docs else doc
-        logger.info(f"✓ Light Intake (Pass 1) complete: {doc.id} ({len(docs)} segment(s))")
+        logger.info(f"[OK] Light Intake (Pass 1) complete: {doc.id} ({len(docs)} segment(s))")
     except Exception as e:
         logger.error("Processing failed: %s", e)
         return AutoProcessResponse(
@@ -651,7 +651,7 @@ async def upload_and_process(
                 user_id=user_id,
                 notarization_id=notarization_id,  # Pass notarization for chain of custody
             )
-            logger.info(f"✓ Flow orchestration complete: {len(flow_result.get('stages', {}))} stages")
+            logger.info(f"[OK] Flow orchestration complete: {len(flow_result.get('stages', {}))} stages")
         except Exception as flow_err:
             logger.warning("Flow orchestration partial: %s", flow_err)
 
