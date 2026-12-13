@@ -14,7 +14,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from app.core.utc import utc_now
+from app.core.utc import to_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +96,11 @@ class SearchQuery:
     date_range: tuple[datetime, datetime] | None = None
     limit: int = 50
     offset: int = 0
+
+    def __post_init__(self):
+        if self.date_range:
+            start_date, end_date = self.date_range
+            self.date_range = (to_utc(start_date), to_utc(end_date))
 
     def to_dict(self) -> dict[str, Any]:
         return {

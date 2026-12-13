@@ -1,4 +1,26 @@
+## Session — 2026-12-13 — Advanced search date filters (crew-backend / task-9d5e6454)
+**Changed:** `/api/search/advanced` now parses `date_from`/`date_to` as inclusive UTC day bounds, and `SearchQuery` normalizes caller-supplied date-range datetimes to UTC before the in-memory index compares them with aware indexed timestamps.
+**Lock impact:** `/api/search/advanced` date-filter behavior is the lock: valid `YYYY-MM-DD` ranges are inclusive UTC calendar-day ranges. `task-f15dec29` is concurrently editing `app/core/search_engine.py` for search type/operator semantics and must merge with `SearchQuery.__post_init__` rather than overwrite it; unmerged zero-possession teardown commit `f88ca0fa` still supersedes this whole process-memory search surface if the merge train selects that lane.
+**Verified:** focused date-boundary pytest coverage, module-health search smoke test, Ruff/py_compile, full guardrail engine, and an IronBee HTTP probe against a live uvicorn harness on registered port 8025 proving both start/end boundary documents match and outside documents do not.
+**Pending:** `task-f15dec29` still owns honest `search_type`/`operator` semantics. The phase2 SDK branch intentionally rejects `date_from`/`date_to` until the server fix is merged, and the advanced-search FunctionGroupContract input list predates the full advertised query-parameter surface.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
+
+### Guardrail Engine Run — 2026-12-13T14:00:59+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **phase0_freeze_check**: PASS — Production control-plane freeze and event receipt hygiene ratchets hold.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
 
