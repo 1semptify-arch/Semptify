@@ -181,11 +181,18 @@ async def test_process_document_populates_intelligence_outputs(monkeypatch):
         doc_type=router_module.DocumentType.COURT_FILING,
         confidence=0.91,
         title="Court Summons",
-        summary="Summons requiring an answer",
+        summary="⚠️ CRITICAL: Only 2 days to respond! Summons requiring an answer",
         full_text=COURT_SUMMONS_TEXT,
-        key_dates=[],
-        key_parties=[],
-        key_amounts=[],
+        key_dates=[
+            {
+                "date": "2026-01-05",
+                "description": "Answer deadline",
+                "is_deadline": True,
+                "days_until": 20,
+            }
+        ],
+        key_parties=[{"name": "Jane Smith", "role": "Defendant", "phone": "612-555-0100"}],
+        key_amounts=[{"amount": "$950.00", "description": "Rent claimed", "confidence": 0.99}],
         key_terms=["summons"],
         law_references=[],
         intelligence_result=None,
@@ -263,6 +270,35 @@ async def test_process_document_populates_intelligence_outputs(monkeypatch):
 
     assert len(distributor.calls) == 1
     assert len(vault_service.processed_payloads) == 1
+
+    from app.modules.document_center.public import DESCRIPTIVE_ALLOWLIST
+
+    write = vault_service.processed_payloads[0]
+    assert write["owner_user_id"] == user_id
+    extraction_payload = write["extracted_data"]
+    assert set(extraction_payload) <= set(DESCRIPTIVE_ALLOWLIST)
+    assert extraction_payload["extraction_method"] == "documents_process_ephemeral"
+    assert extraction_payload["summary"] == "Summons requiring an answer"
+    assert extraction_payload["text"] == COURT_SUMMONS_TEXT
+    assert extraction_payload["word_count"] == len(COURT_SUMMONS_TEXT.split())
+    assert extraction_payload["dates"] == [{"date": "2026-01-05", "label": "Answer deadline"}]
+    assert extraction_payload["parties"] == [{"name": "Jane Smith", "role": "Defendant"}]
+    assert extraction_payload["amounts"] == [{"amount": "$950.00", "label": "Rent claimed"}]
+    for banned_key in (
+        "urgency_level",
+        "law_references",
+        "key_terms",
+        "issues",
+        "action_items",
+        "insights",
+        "intelligence_result",
+    ):
+        assert banned_key not in extraction_payload
+
+    distribution = distributor.calls[0]
+    assert distribution["urgency_level"] == "critical"
+    assert distribution["law_references"] == [{"statute": "Minn. Stat. § 504B.321"}]
+    assert distribution["key_terms"] == ["summons"]
 
 
 @pytest.mark.asyncio
