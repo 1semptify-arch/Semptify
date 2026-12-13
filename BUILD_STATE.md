@@ -1,3 +1,9 @@
+## Session — 2026-12-13 — /api/auth/me signed-cookie false-negative fixed (crew-backend / task-72c639de)
+**Changed:** `/api/auth/me` now verifies the HMAC cookie to its raw user ID, tuple-unpacks `parse_user_id`, and returns `authenticated=true` with decoded provider/role for valid signed storage identities; missing, unsigned, tampered, or structurally invalid cookies still fail closed. Added focused router regression coverage.
+**Lock impact:** none — endpoint path and response schema unchanged; no existing in-flight work invalidated.
+**Verified:** `py_compile` PASS on `app/modules/auth/router.py` and `tests/test_auth_status_router.py`; Ruff PASS on both files; focused pytest through normal conftest `tests/test_auth_status_router.py -q --no-cov` -> 3 passed; `CI=true tools/guardrail_engine.py` -> all 11 checks passed in 35.06s; full uvicorn runtime probe on `127.0.0.1:8043` (isolated SQLite/storage, SECURITY_MODE=open, local_dev) returned 200 + `authenticated=true`, `provider=google_drive`, `role=tenant` for a valid signed cookie, and `authenticated=false` for tampered/missing cookies; server log had zero auth failures, errors, or tracebacks.
+**Pending:** In enforced mode the existing storage-token middleware still gates `/api/auth/me` before this router; that behavior is unchanged. The ineffective "partial" user-id mask was logged out of scope as intake-db64a9ae.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.

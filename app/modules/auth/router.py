@@ -4,15 +4,12 @@ Authentication Status Router
 Provides authentication status endpoints for checking current user state.
 """
 
-import logging
-
 from fastapi import APIRouter, Cookie
 from pydantic import BaseModel
 
+from app.core.cookie_auth import verify_user_id
 from app.core.storage_middleware import is_valid_storage_user
 from app.core.user_id import parse_user_id
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -39,24 +36,22 @@ async def get_auth_status(
     if not semptify_uid:
         return AuthStatusResponse(authenticated=False)
 
-    try:
-        # Parse the user ID to extract provider and role
-        user_id_data = parse_user_id(semptify_uid)
-
-        # Verify the user is valid
-        if is_valid_storage_user(semptify_uid):
-            return AuthStatusResponse(
-                authenticated=True,
-                user_id=semptify_uid[:12] + "***",  # Partial ID for security
-                provider=user_id_data.get("provider"),
-                role=user_id_data.get("role"),
-            )
-        else:
-            return AuthStatusResponse(authenticated=False)
-
-    except (ValueError, KeyError, AttributeError) as e:
-        logger.warning(f"Auth status check failed: {e}")
+    # Verify the user is valid
+    raw_user_id = verify_user_id(semptify_uid)
+    if raw_user_id is None or not is_valid_storage_user(semptify_uid):
         return AuthStatusResponse(authenticated=False)
+
+    # Parse the user ID to extract provider and role
+    provider, role, _unique_part = parse_user_id(raw_user_id)
+    if not provider or not role:
+        return AuthStatusResponse(authenticated=False)
+
+    return AuthStatusResponse(
+        authenticated=True,
+        user_id=raw_user_id[:12] + "***",  # Partial ID for security
+        provider=provider,
+        role=role,
+    )
 
 
 @router.get("/register")
