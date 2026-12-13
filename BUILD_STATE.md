@@ -1,3 +1,31 @@
+## Session — 2026-12-13 — Eviction ModuleHub case-builder initialization (crew-backend / task-eade0e48)
+
+### Guardrail Engine Run — 2026-12-13T09:18:23+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **phase0_freeze_check**: PASS — Production control-plane freeze and event receipt hygiene ratchets hold.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Changed:** `on_eviction_pack_received` now awaits the async eviction case-builder factory and no longer calls the non-existent legacy `get_or_create_case()` flat-case API or mutates a parallel process-memory case object. Eviction-related timeline update callbacks are explicit no-ops because case projections read the canonical timeline store. The user notification now honestly reports document detection instead of claiming a durable case was built, and its action uses the canonical `act_eviction_defense_calculate_deadlines` navigation stage rather than the dead hardcoded `/eviction/case` path. Added focused regression coverage for both eviction handler paths.
+
+**Lock impact:** none — internal
+
+**Verified:** `py_compile` PASS on `app/services/module_registration.py` and `tests/services/test_module_registration_eviction.py`; targeted Ruff PASS; focused pytest `tests/services/test_module_registration_eviction.py tests/services/eviction/test_case_builder.py::test_get_case_builder tests/test_eviction_case_builder.py::test_get_case_builder -q --no-cov` -> 4/4 passed in 4.83s; direct runtime probe with the real async factory returned `{"handler_completed": true, "notification_actions": [{"label": "Calculate deadlines", "url": "/gui/act/eviction-defense/calculate-deadlines"}], "notification_events": 1, "notification_sources": ["eviction_defense"], "notification_titles": ["Eviction Document Detected"], "unawaited_runtime_warnings": []}`; final guardrail engine run passed all 11 checks in 78.43s. `docs/registry/module_contracts_index.json` was byte-restored from the exact HEAD blob after each guardrail side-effect rewrite and is not part of the commit.
+
+**Pending:** Durable initialization of pack-extracted case fields remains a separate vault-overlay/product design question (logged intake-7479cd27). The deadline-stage notification action is the best existing SSOT destination; a dedicated eviction-case review surface does not currently exist.
+
+---
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
