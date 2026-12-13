@@ -80,7 +80,22 @@ class IsolatedVaultStorage:
         return True
 
     async def list_files(self, path: str) -> list[StorageFile]:
-        return []
+        prefix = path.strip("/")
+        matches = []
+        for file_path, content in self.files.items():
+            if prefix and file_path != prefix and not file_path.startswith(f"{prefix}/"):
+                continue
+            matches.append(
+                StorageFile(
+                    id=file_path,
+                    name=file_path.rsplit("/", 1)[-1],
+                    path=file_path,
+                    size=len(content),
+                    mime_type="application/octet-stream",
+                    modified_at=utc_now(),
+                )
+            )
+        return matches
 
 
 class IsolatedVaultHarness:
