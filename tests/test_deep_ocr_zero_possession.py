@@ -3,9 +3,9 @@
 The live handler test uses the real registered ``deep_ocr`` job handler and a
 real SQLite database, but substitutes a minimal in-memory intake document so
 this test does not exercise the legacy intake disk cache (a separate teardown
-path). The privacy boundary under test is PostgreSQL/SQLite persistence:
-pass-2 analysis may be returned transiently or written to the tenant overlay,
-never stored in ``document_pipeline_index``.
+path). The privacy boundary under test is server-side persistence and memory:
+pass-2 analysis may be written to the tenant overlay, never stored in
+``document_pipeline_index`` or retained in completed-job status.
 """
 
 import asyncio
@@ -43,20 +43,7 @@ async def setup_test_database():
     yield
 
 
-@pytest.mark.anyio
-async def test_live_deep_ocr_job_persists_no_analysis_payload(tmp_path, monkeypatch):
-    """Run the real deep_ocr handler against a real DB and inspect the row.
-
-    The row begins poisoned with legacy server-side content. A correct handler
-    must both avoid adding new pass2 analysis and scrub the operational payload
-    down to the vault link while still returning pass2 results transiently to
-    the job caller.
-    """
-    db_path = tmp_path / "deep_ocr_zero_possession.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
-    async with engine.begin() as conn:
-        await conn.run_sync(DocumentPipelineIndex.__table__.create)
-
+def _make_test_db_session(engine):
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     @asynccontextmanager
@@ -71,6 +58,23 @@ async def test_live_deep_ocr_job_persists_no_analysis_payload(tmp_path, monkeypa
             finally:
                 await session.close()
 
+    return test_db_session
+
+
+@pytest.mark.anyio
+async def test_live_deep_ocr_job_persists_no_analysis_payload(tmp_path, monkeypatch):
+    """Run the real deep_ocr handler against a real DB and inspect the row.
+
+    The row begins poisoned with legacy server-side content. A correct handler
+    must both avoid adding new pass2 analysis and scrub the operational payload
+    down to the vault link while returning only non-content job metadata.
+    """
+    db_path = tmp_path / "deep_ocr_zero_possession.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    async with engine.begin() as conn:
+        await conn.run_sync(DocumentPipelineIndex.__table__.create)
+
+    test_db_session = _make_test_db_session(engine)
     monkeypatch.setattr(job_processor, "get_db_session", test_db_session)
 
     doc_id = "docdeepocr0001"
@@ -148,8 +152,27 @@ async def test_live_deep_ocr_job_persists_no_analysis_payload(tmp_path, monkeypa
 
     assert job.status is job_processor.JobStatus.COMPLETED
     result = job.result or {}
+    assert result["doc_id"] == doc_id
+    assert result["vault_id"] == vault_id
     assert result["status"] == DeepOCRStatus.COMPLETE.value
-    assert result["pass2_results"], "pass-2 output should remain available transiently to the job caller"
+    assert result["pass2_result_count"] == 1
+    assert result["overlay_id"]
+    assert result["error"] is None
+    assert set(result) == {"doc_id", "vault_id", "status", "pass2_result_count", "overlay_id", "error"}
+
+    completed_job = processor.completed_jobs[job.id]
+    job_status = processor.get_job_status(job.id)
+    user_jobs = processor.get_user_jobs(user_id)
+    assert job_status is not None
+    assert len(user_jobs) == 1
+    for serialized_view in (completed_job.to_dict(), job_status, user_jobs[0]):
+        result_view = serialized_view["result"] or {}
+        assert "pass2_results" not in result_view
+        assert result_view["pass2_result_count"] == 1
+        serialized = json.dumps(serialized_view, sort_keys=True)
+        assert MARKER not in serialized
+        assert "January 20, 2026" not in serialized
+        assert "tenant-sensitive failure detail" not in serialized
 
     async with test_db_session() as db:
         rows = (await db.execute(select(DocumentPipelineIndex))).scalars().all()
@@ -186,8 +209,86 @@ async def test_live_deep_ocr_job_persists_no_analysis_payload(tmp_path, monkeypa
     assert len(overlay_records) == 1
     overlay = next(iter(overlay_records.values()))
     assert overlay["overlay_id"] == result["overlay_id"]
-    assert overlay["payload"]["semantic_dates"] == result["pass2_results"]
+    semantic_dates = overlay["payload"]["semantic_dates"]
+    assert len(semantic_dates) == result["pass2_result_count"]
+    assert semantic_dates[0]["raw_text"] == "January 20, 2026"
+    assert semantic_dates[0]["date"] == "2026-01-20"
+    assert semantic_dates[0]["semantic_label"] == "deadline"
     assert MARKER in overlay["payload"]["text"]
+
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_deep_ocr_failure_details_do_not_enter_completed_job_memory(tmp_path, monkeypatch):
+    """Failure state remains available without retaining sensitive exception detail."""
+    db_path = tmp_path / "deep_ocr_failure_memory.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    async with engine.begin() as conn:
+        await conn.run_sync(DocumentPipelineIndex.__table__.create)
+
+    test_db_session = _make_test_db_session(engine)
+    monkeypatch.setattr(job_processor, "get_db_session", test_db_session)
+
+    doc_id = "docdeepocr0003"
+    user_id = "GUdeepocr1"
+    vault_id = "vaultdeepocr03"
+    sensitive_detail = "SENSITIVE_PROVIDER_EXCEPTION_DETAIL_2CF11B5A"
+    extraction = SimpleNamespace(
+        full_text=f"Hearing date: January 20, 2026. {MARKER}",
+        doc_type=SimpleNamespace(value="court_summons"),
+    )
+    intake_doc = SimpleNamespace(
+        id=doc_id,
+        filename="tenant-secret-notice.pdf",
+        extraction=extraction,
+        storage_provider="google_drive",
+        storage_path="tenant-controlled-storage/notice.txt",
+    )
+
+    class FakeIntakeEngine:
+        def get_document(self, requested_doc_id):
+            return intake_doc if requested_doc_id == doc_id else None
+
+    import app.core.auto_refresh as auto_refresh_module
+    import app.services.document_intake as intake_module
+
+    monkeypatch.setattr(intake_module, "get_intake_engine", lambda: FakeIntakeEngine())
+
+    async def fail_token_refresh(_user_id, _db):
+        raise RuntimeError(f"provider credential or path detail: {sensitive_detail}")
+
+    monkeypatch.setattr(auto_refresh_module, "ensure_valid_token", fail_token_refresh)
+
+    processor = job_processor.JobProcessor(max_workers=1)
+    job_processor.register_default_handlers(processor)
+    monkeypatch.setattr(job_processor.JobProcessor, "_send_job_notification", lambda *_args: None)
+    job = job_processor.Job(
+        id="jobdeepocr0003",
+        type="deep_ocr",
+        payload={"doc_id": doc_id, "user_id": user_id, "vault_id": vault_id},
+        user_id=user_id,
+    )
+
+    await asyncio.to_thread(processor._process_job, job)
+
+    assert job.status is job_processor.JobStatus.COMPLETED
+    result = job.result or {}
+    assert result["status"] == DeepOCRStatus.FAILED.value
+    assert result["error"] == "overlay_write_failed"
+    assert result["pass2_result_count"] == 1
+    assert result["overlay_id"] is None
+    assert "pass2_results" not in result
+
+    job_status = processor.get_job_status(job.id)
+    user_jobs = processor.get_user_jobs(user_id)
+    assert job_status is not None
+    assert len(user_jobs) == 1
+    for serialized_view in (processor.completed_jobs[job.id].to_dict(), job_status, user_jobs[0]):
+        serialized = json.dumps(serialized_view, sort_keys=True)
+        assert sensitive_detail not in serialized
+        assert MARKER not in serialized
+        assert "January 20, 2026" not in serialized
 
     await engine.dispose()
 
@@ -240,8 +341,8 @@ async def test_reprocess_sanitizes_legacy_payload_before_requeue(monkeypatch):
     monkeypatch.setattr(dc_router, "_get_pipeline_row", fake_get_pipeline_row)
 
     class FakeVaultService:
-        async def get_document(self, requested_vault_id):
-            assert requested_vault_id == vault_id
+        async def get_document(self, requested_user_id, requested_vault_id):
+            assert (requested_user_id, requested_vault_id) == (user_id, vault_id)
             return SimpleNamespace(user_id=user_id)
 
     import app.services.vault_upload_service as vault_upload_module
