@@ -83,6 +83,32 @@ def _run_derive(derive, monkeypatch, modules_root: Path, argv: list[str], groups
     return derive.main()
 
 
+def test_write_contract_json_uses_platform_stable_utf8_lf_bytes(monkeypatch, tmp_path):
+    derive = _load_derive_module()
+    target = tmp_path / "module_contract.json"
+    payload = {"module_name": "Café — alpha", "nested": ["one", "two"]}
+    expected = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    written_blobs = []
+    real_write_bytes = Path.write_bytes
+
+    def recording_write_bytes(self, data):
+        written_blobs.append(data)
+        return real_write_bytes(self, data)
+
+    def forbidden_write_text(*args, **kwargs):
+        raise AssertionError("contract JSON must not use platform-translated text writes")
+
+    monkeypatch.setattr(Path, "write_bytes", recording_write_bytes)
+    monkeypatch.setattr(Path, "write_text", forbidden_write_text)
+
+    derive.write_contract_json(target, payload)
+
+    assert written_blobs == [expected]
+    assert target.read_bytes() == expected
+    assert target.read_bytes().endswith(b"\n")
+    assert b"\r\n" not in target.read_bytes()
+
+
 @pytest.mark.parametrize("contract_exists", [True, False])
 def test_sync_flow_never_writes_onboarding_even_when_explicitly_named(
     monkeypatch, tmp_path, capsys, contract_exists
@@ -135,7 +161,11 @@ def test_sync_flow_updates_legitimate_module_while_skipping_onboarding(monkeypat
     )
 
     assert result == 0
-    synced_data = json.loads(demo_contract.read_text(encoding="utf-8"))
+    synced_raw = demo_contract.read_bytes()
+    assert b"\r\n" not in synced_raw
+    assert synced_raw.endswith(b"\n")
+    assert not synced_raw.endswith(b"\r\n")
+    synced_data = json.loads(synced_raw.decode("utf-8"))
     assert synced_data["process_description"] == "Existing demo contract."
     assert synced_data["flow"] == [
         {
@@ -154,6 +184,37 @@ def test_sync_flow_updates_legitimate_module_while_skipping_onboarding(monkeypat
     assert "flow synced: 1  unchanged: 0  skipped: 1  errors: 0" in output
     assert "SYNCED demo" in output
     assert "SKIP   onboarding: NO-TOUCH module — excluded" in output
+
+
+def test_write_creates_missing_contract_as_lf_bytes(monkeypatch, tmp_path, capsys):
+    derive = _load_derive_module()
+    modules_root = tmp_path / "modules"
+    alpha_dir = modules_root / "alpha"
+    alpha_dir.mkdir(parents=True)
+    target = alpha_dir / "module_contract.json"
+
+    result = _run_derive(
+        derive,
+        monkeypatch,
+        modules_root,
+        ["--write", "--only", "alpha"],
+        [_group("alpha")],
+    )
+
+    assert result == 0
+    raw = target.read_bytes()
+    assert b"\r\n" not in raw
+    assert raw.endswith(b"\n")
+    assert not raw.endswith(b"\r\n")
+    data = json.loads(raw.decode("utf-8"))
+    assert data["module_name"] == "Alpha"
+    assert data["process_description"] == (
+        "Registered alpha contract used by the sync-flow regression tests."
+    )
+    assert data["flow"][0]["group_name"] == "alpha_sync"
+    output = capsys.readouterr().out
+    assert "written: 1" in output
+    assert "WROTE  alpha" in output
 
 
 # ---------------------------------------------------------------------------
@@ -279,6 +340,8 @@ def test_write_refreshes_stale_generated_contract_preserving_human_annotations(
     assert result == 0
     raw = target.read_bytes()
     assert b"\r\n" not in raw
+    assert raw.endswith(b"\n")
+    assert not raw.endswith(b"\r\n")
     data = json.loads(raw.decode("utf-8"))
 
     # Layout group count/list refreshed from the live registry.

@@ -89,12 +89,9 @@ def derive_process_description(groups: list) -> str:
 
 
 def write_contract_json(target: Path, data: dict) -> None:
-    """Write one contract with stable LF line endings across platforms."""
-    target.write_text(
-        json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
+    """Write one contract as UTF-8 bytes with stable LF line endings."""
+    blob = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    target.write_bytes(blob.encode("utf-8"))
 
 
 def derive_input_required(groups: list) -> dict[str, bool]:
