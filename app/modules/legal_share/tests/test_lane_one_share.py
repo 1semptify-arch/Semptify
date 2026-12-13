@@ -14,7 +14,6 @@ browser pass — see the lane-one verification notes in the PR.
 
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
