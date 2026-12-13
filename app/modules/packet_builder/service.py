@@ -294,6 +294,17 @@ async def _store_packet_spec(spec: dict[str, Any], overlay_manager: Any | None =
         _PACKET_STORE[packet_id] = spec
 
 
+def _spec_owned_by_user(spec: dict[str, Any] | None, packet_id: str, user_id: str) -> dict[str, Any] | None:
+    """Return a packet spec only when its declared owner is the requester."""
+    if not isinstance(spec, dict):
+        return None
+    owner_user_id = spec.get("user_id")
+    if not isinstance(owner_user_id, str) or not owner_user_id or owner_user_id != user_id:
+        logger.warning("Refusing packet %s because ownership is missing or mismatched", packet_id)
+        return None
+    return spec
+
+
 async def _load_packet_spec(packet_id: str, user_id: str) -> dict[str, Any] | None:
     """Load a packet spec from overlay storage or in-memory fallback."""
     overlay_manager = await _get_overlay_manager(user_id)
@@ -307,11 +318,11 @@ async def _load_packet_spec(packet_id: str, user_id: str) -> dict[str, Any] | No
                 ):
                     payload = overlay.payload
                     if isinstance(payload, dict) and payload.get("packet_id") == packet_id:
-                        return payload
+                        return _spec_owned_by_user(payload, packet_id, user_id)
         except Exception as exc:
             logger.warning("Failed to load packet %s from overlay: %s", packet_id, exc)
 
-    return _PACKET_STORE.get(packet_id)
+    return _spec_owned_by_user(_PACKET_STORE.get(packet_id), packet_id, user_id)
 
 
 async def _get_document_bytes(user_id: str, doc: Any) -> bytes | None:
