@@ -1,3 +1,12 @@
+## Session — 2026-12-13 — Documents process intelligence import repaired (crew-backend / task-7cbb71a9)
+**Changed:** `/api/documents/process` now imports the real `app.services.document_intelligence.get_document_intelligence` factory instead of the non-existent module-local `.service` symbol. The stale optional-import fallback is gone, so classified documents with extracted text once again produce response urgency/action-item intelligence instead of silently returning `urgency_level=null` and `action_items_count=0`. Added focused direct-route and ASGI regression coverage.
+
+**Lock impact:** none — internal repair to match the already-documented response contract; no route path, response schema, service signature, contract, database schema, or storage format moved. Queued overlay-constraint and memory-retirement tasks remain valid; the resolved but unmerged distributor zero-possession branch still owns downstream payload-shape changes.
+
+**Verified:** Python 3.11.9 `py_compile` PASS on touched files; targeted Ruff PASS; `git diff --check` PASS; `tests/test_documents_process_intelligence.py` 3/3 PASS in 8.17s, including direct route coverage and real ASGI upload 201/process 200 evidence that a court summons returns `status=classified`, `doc_type=court_filing`, `urgency_level=critical`, and `action_items_count>0`; combined focused suite `tests/test_documents_process_intelligence.py tests/test_document_intelligence.py tests/module_health/test_documents.py` 33/33 PASS in 29.20s; `CI=true venv311/Scripts/python.exe tools/guardrail_engine.py` all 11 checks PASS in 30.42s, with the generated module-contract index byte-restored because the rewrite was outside scope.
+
+**Pending:** The pre-existing extraction-overlay readback regression remains on this dispatcher base because resolved task-e47783dd (`9585944d`) is not merged here: neighboring `tests/test_documents_process_zero_possession.py` still runs 3/4 with the known empty-overlay-id failure. Distributor/process-memory migration remains in the task-4576fc6f/task-e62c96ca integration lane. Adjacent ADR-0005 receipt language was logged as intake-6ced83cd, not fixed in this scope.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.

@@ -25,6 +25,7 @@ from app.core.database import get_db
 from app.core.event_bus import EventType, event_bus
 from app.core.security import StorageUser, green_access, yellow_access
 from app.core.utc import utc_now
+from app.services.document_intelligence import get_document_intelligence
 from app.services.document_pipeline import DocumentType, ProcessingStatus, get_document_pipeline
 from app.services.law_engine import get_law_engine
 
@@ -37,17 +38,6 @@ try:
 
 except ImportError:
     HAS_VAULT_SERVICE = False
-
-
-# Import document intelligence for unified analysis
-
-try:
-    from .service import get_document_intelligence
-
-    HAS_INTELLIGENCE = True
-
-except ImportError:
-    HAS_INTELLIGENCE = False
 
 
 # Import document distributor for module integration
@@ -558,7 +548,7 @@ async def process_document(
 
     # =========================================================================
 
-    if HAS_INTELLIGENCE and doc.full_text:
+    if doc.full_text:
         try:
             intelligence = get_document_intelligence()
 
