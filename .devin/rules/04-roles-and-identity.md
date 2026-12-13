@@ -35,3 +35,19 @@ All legal sub-roles require a `bar_license_number`. This is a public professiona
 
 - **Manager is a TENANT-RIGHTS ADVOCATE, not a property manager.**
 - A worker with a multi-client caseload on the tenant side.
+
+## Public-facing model — Brad 2026-12-12 (clarification, not a reversal)
+
+For the PUBLIC product, there are exactly two user tiers right now:
+**guests** (no account — public site, guides, calculators) and **connected
+users** (account + own-cloud-storage vault). Onboarding is identical for
+everyone: connect storage, lazy-load the canonical folders + config, done.
+No role picker, no terminology distinctions yet — they are all "users."
+
+Professional roles (legal/advocate/admin above) are NOT a third signup
+tier — they arrive via the storage-connect path or admin minting, and a
+professional only ever sees a tenant's data through that tenant's own
+share grant (ADVOCACY/CASE_SHARE). The intended helper flow: the tenant
+generates a share link → the helper verifies → gets a scoped read view →
+revocable. That link flow is the design; the simple "send my helper a
+link" UX is still being built.
