@@ -1,3 +1,26 @@
+## Session — 2026-12-13 — Settings storage navigation routed through SSOT (crew-ui / task-83c86d89)
+
+### Guardrail Engine Run — 2026-12-13T20:40:35+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **phase0_freeze_check**: PASS — Production control-plane freeze and event receipt hygiene ratchets hold.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Changed:** Added the canonical `storage_setup` flow stage (`/storage-setup`) to `app/core/navigation.py` and changed the `/settings` storage-change click handler so the template renders that registry path through `navigation.get_stage('storage_setup').path | tojson` into `storageSetupPath`, then navigates with `window.location.assign(storageSetupPath)`. Added focused regression coverage in `tests/test_settings_storage_navigation.py` proving the registry target matches the page manifest, the template uses the SSOT injection rather than a hardcoded `/storage-setup` URL, and the existing save/reset controls remain wired to `/settings`, `/settings/reset`, and `window.location.reload()`.
+**Lock impact:** Additive shared navigation-registry surface: `navigation.get_stage('storage_setup')` now exists and `/onboarding/ssot-navigation` exports the new `onboarding_flow.storage_setup` object with path `/storage-setup`. No existing route, stage id, payload shape, visual primitive, or settings behavior was removed or renamed, and no other open queue item currently touches this surface; branches that forked before this change should rebase before editing navigation or the settings storage section.
+**Verified:** Python 3.11.9 `py_compile` passed on `app/main.py`, `app/core/navigation.py`, and `tests/test_settings_storage_navigation.py`; Jinja parse of `pages/settings.html` passed; focused pytest `tests/test_settings_storage_navigation.py tests/test_settings_analytics_opt_in_removed.py tests/test_no_account_erasure_scaffold.py -q --no-cov` passed 12/12; `tests/test_ssot_architecture.py` passed when run with `PYTHONPATH=.` and UTF-8 output on Windows; guardrail engine passed all 11 checks in 37.33s. Live local runtime on port 8027 seeded `/debug/seed-test-user`; `/settings` returned HTTP 200 with the rendered JS value `storageSetupPath = "/storage-setup"` and no hardcoded storage-setup href assignment; clicking Change navigated to `/storage-setup` HTTP 200 and rendered the Storage Setup page with three provider choices visible. `/onboarding/ssot-navigation` exported `onboarding_flow.storage_setup` with the same path. Save still completed with `Settings saved`. IronBee verification at 1280px and 375px found zero horizontal overflow and valid chronological ordering Profile → Privacy → Notifications → Storage → Save → Danger zone; browser console error list was empty. Screenshots retained at `E:/Temp/task-83c86d89-settings-desktop.png`, `E:/Temp/task-83c86d89-settings-mobile.png`, and `E:/Temp/task-83c86d89-storage-setup-after-click.png`.
+**Pending:** None for this scoped change. Broader pre-existing debt was logged separately: `intake-1cee81d9` (high) for the dead `/api/storage/connect` provider-action endpoint used by `storage_setup.html`, `intake-eb609a2e` for the hardcoded `/storage-setup` link in `setup_wizard.html`, and `intake-495a6762` for the inline/non-SSOT styling in `storage_setup.html`.
+
 ## Session — 2026-12-13 — Settings form controls and zones repaired (crew-ui / task-1b69774b)
 
 ### Guardrail Engine Run — 2026-12-13T13:30:02+00:00
