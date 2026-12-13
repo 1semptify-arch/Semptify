@@ -411,6 +411,104 @@ def _annotation_text(annotation: dict[str, Any]) -> str:
     return ""
 
 
+def _humanize_overlay_label(value: Any, default: str = "") -> str:
+    text = str(value or "").strip().replace("_", " ")
+    return text or default
+
+
+def _format_extraction_date(entry: Any) -> str:
+    if entry is None:
+        return ""
+    if not isinstance(entry, dict):
+        return str(entry).strip()
+    date = str(entry.get("date") or "").strip()
+    label = _humanize_overlay_label(entry.get("label") or entry.get("description"), "date")
+    if date and label:
+        return f"{date} - {label}"
+    return date
+
+
+def _format_extraction_amount(entry: Any) -> str:
+    if entry is None:
+        return ""
+    if not isinstance(entry, dict):
+        return str(entry).strip()
+    label = _humanize_overlay_label(entry.get("label") or entry.get("description"), "amount")
+    amount = entry.get("amount")
+    currency = str(entry.get("currency") or "").strip().upper()
+    if isinstance(amount, int | float) and not isinstance(amount, bool):
+        if currency == "USD":
+            amount_text = f"${amount:,.2f}"
+        elif currency:
+            amount_text = f"{amount:,.2f} {currency}"
+        else:
+            amount_text = f"{amount:,.2f}"
+    else:
+        amount_text = "" if amount is None else str(amount).strip()
+    period = _humanize_overlay_label(entry.get("period"))
+    if not amount_text:
+        return ""
+    text = f"{label}: {amount_text}"
+    if period:
+        text = f"{text} ({period})"
+    return text
+
+
+def _format_extraction_party(entry: Any) -> str:
+    if entry is None:
+        return ""
+    if not isinstance(entry, dict):
+        return str(entry).strip()
+    name = str(entry.get("name") or "").strip()
+    role = _humanize_overlay_label(entry.get("role"))
+    if name and role:
+        return f"{name} ({role})"
+    return name
+
+
+def _join_extraction_entries(entries: Any, formatter: Any) -> str:
+    if not isinstance(entries, list):
+        return ""
+    rendered = [text for text in (formatter(entry) for entry in entries) if text]
+    if not rendered:
+        return ""
+    visible = rendered[:12]
+    text = "; ".join(visible)
+    remaining = len(rendered) - len(visible)
+    if remaining:
+        text = f"{text}; and {remaining} more"
+    return text
+
+
+def _descriptive_extraction_lines(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """Render only the canonical descriptive extraction fields for packet metadata."""
+    if not isinstance(payload, dict):
+        return []
+
+    lines: list[tuple[str, str]] = []
+    document_type = _humanize_overlay_label(payload.get("document_type"))
+    if document_type:
+        lines.append(("Document type", document_type))
+
+    summary = str(payload.get("summary") or "").strip()
+    if summary:
+        lines.append(("In plain words", summary))
+
+    dates = _join_extraction_entries(payload.get("dates"), _format_extraction_date)
+    if dates:
+        lines.append(("Dates it mentions", dates))
+
+    amounts = _join_extraction_entries(payload.get("amounts"), _format_extraction_amount)
+    if amounts:
+        lines.append(("Amounts it mentions", amounts))
+
+    parties = _join_extraction_entries(payload.get("parties"), _format_extraction_party)
+    if parties:
+        lines.append(("People and organizations named", parties))
+
+    return lines
+
+
 def _render_summary_pdf_fallback(spec: dict[str, Any]) -> bytes:
     """Minimal fallback PDF when reportlab is unavailable."""
     text = json.dumps(spec, indent=2, ensure_ascii=True, default=str)
@@ -562,13 +660,13 @@ def _render_summary_pdf(spec: dict[str, Any]) -> bytes:
                     )
                 )
             elif meta_type == "document_extraction":
-                terms = payload.get("key_terms", []) or []
-                story.append(
-                    Paragraph(
-                        f"Extracted terms: {_safe_text(', '.join(str(t) for t in terms))}",
-                        styles["Normal"],
+                for line_label, line_text in _descriptive_extraction_lines(payload):
+                    story.append(
+                        Paragraph(
+                            f"{_safe_text(line_label)}: {_safe_text(line_text)}",
+                            styles["Normal"],
+                        )
                     )
-                )
 
         if annotations:
             ann_rows = [["Type", "Content"]]
