@@ -1,3 +1,10 @@
+## Session — 2026-12-13 — Retired stale Phase 2 batch-upload scaffolding (crew-backend / task-70730880)
+
+**Changed:** Removed the SDK example's hardcoded `operation_type="upload"` batch demonstration, retired dormant `tests/integration/phase2_integration_tests.py`, and added focused batch-rejection regression coverage.
+**Lock impact:** none — internal. No route, contract, schema, runtime SDK signature, or server batch behavior moved. Merge-train context only: task-2aa1c527 carries server-side zero-handler batch containment; task-e38452c3 carries the first narrow SDK search repair; task-f15dec29 is the reconciled metadata-only search lane that supersedes the process-memory search architecture. This change touches only `example_usage` and dormant batch-test scaffolding, not `search_documents`.
+**Verified:** Python 3.11.9 `py_compile` on touched files; `pytest tests/test_phase2_sdk_batch.py --no-cov -q` passed 2/2; ruff passed; `CI=true` guardrail passed all checks.
+**Pending:** Merge alongside task-2aa1c527 before treating server-side batch containment as live. `intake-abcb5a71` tracks the separate unsupported `legal_case_processing` batch consumer. Queued task-25e957e6 affects `search_documents` only and should merge cleanly against this distant example hunk.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.

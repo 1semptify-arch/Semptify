@@ -473,17 +473,6 @@ async def example_usage():
         if preview_result["success"]:
             logger.info(f"Preview URL: {preview_result['preview_url']}")
 
-        # Create batch operation
-        batch_result = await sdk.create_batch_operation(
-            operation_type="upload",
-            items=[
-                {"type": "document", "data": {"filename": "lease.pdf"}},
-                {"type": "document", "data": {"filename": "notice.pdf"}},
-            ],
-        )
-        if batch_result["success"]:
-            logger.info(f"Batch operation ID: {batch_result['operation_id']}")
-
         # Connect to WebSocket
         if await sdk.connect_websocket(["job_updates", "batch_operations"]):
             logger.info("WebSocket connected")
