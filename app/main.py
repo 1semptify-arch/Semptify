@@ -2157,10 +2157,13 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
     # the existing app routes handle serving. FastAPI uses first-registered
     # route wins, so we skip to avoid silent overrides.
     # ------------------------------------------------------------------
-    from app.modules.portal.pages import portal_pages as _portal_pages
-    from app.modules.portal.service import get_portal_catalog as _get_catalog
-    from app.modules.portal.toolbox import toolbox as _toolbox
     from app.modules.portal import pillars as _pillars
+    from app.modules.portal.pages import portal_pages as _portal_pages
+    from app.modules.portal.service import (
+        get_portal_catalog as _get_catalog,
+        resolve_portal_access as _resolve_portal_access,
+    )
+    from app.modules.portal.toolbox import toolbox as _toolbox
 
     # Paths that already have routes registered elsewhere in the app
     _existing_public_paths = {"/help", "/tools", "/library"}
@@ -2197,19 +2200,14 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
                     "footer_pages": _portal_pages.get_footer_pages(),
                 }
                 if _p.id in ("services", "portal"):
-                    catalog = _get_catalog()
+                    access = await _resolve_portal_access(request) if _p.id == "portal" else None
+                    catalog = _get_catalog(access)
                     context["services"] = catalog["services"]
                     context["categories"] = catalog["categories"]
                     context["total_services"] = catalog["total_services"]
                 if _p.id == "portal":
-                    from app.modules.portal import step_map as _step_map
-                    from app.modules.portal.registry import PortalRegistry as _PortalRegistry
-                    _steps = {s.id: s for s in _step_map.TENANT_JOURNEY}
-                    context["pillars"] = _PortalRegistry.get_pillars_with_services()
-                    context["journey"] = {
-                        s.id: _step_map.context(s.id) for s in _step_map.TENANT_JOURNEY
-                    }
-                    context["journey_by_pillar"] = {s.pillar: s.id for s in _steps.values()}
+                    context["service_groups"] = catalog["service_groups"]
+                    context["portal_access"] = catalog["portal_access"]
                 if _p.id == "toolbox":
                     context.update(_toolbox.page_context())
                 if _p.id in _pillars.PAGE_IDS:

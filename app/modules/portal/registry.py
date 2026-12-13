@@ -10,7 +10,12 @@ Design principles:
 - Toggleable — each entry has a `visible` field (future: tied to module flags)
 - Mobile-first — each entry renders as a card that stacks on mobile
 
-Categories group services for the visitor:
+Portal presentation groups services by storage access:
+- public      — usable without connecting OAuth storage
+- members     — uses the visitor's own connected OAuth storage
+
+Categories still describe who each service is for (and remain the `/services`
+catalog grouping):
 - tenant      — services for renters/tenants
 - advocate    — services for advocates and advocacy groups
 - legal       — services for legal firms and attorneys
@@ -44,10 +49,17 @@ class PortalService:
     category: str = "tenant"  # grouping category
     order: int = 100  # sort priority within category (lower = first)
     visible: bool = True  # toggle visibility (future: tied to module flags)
-    requires_auth: bool = False  # does this service require login?
+    requires_auth: bool = False  # legacy API mirror: True when the service needs connected storage
     description_long: str = ""  # longer description for the service detail page
     pillar: str = "partner"  # one of PortalRegistry.PILLARS keys (the six functions) or "partner"
     audiences: tuple[str, ...] = ()  # CATEGORIES keys this service is for
+    access_group: str = "public"  # Public (no storage needed) or Members (storage-connected)
+    role_gate: tuple[str, ...] = ()  # storage-identity roles allowed to open the service directly
+    active_roles: tuple[str, ...] = ()  # roles the active_stage route itself permits; empty = any member role
+    active_stage: str = ""  # navigation stage for users who can open the service
+    active_cta_label: str = ""  # CTA label when active_stage is used
+    connect_role: str = ""  # role a first-time visitor can mint through /storage/connect
+    connect_cta_label: str = ""  # CTA label when connect_role is used
 
 
 @dataclass
@@ -67,18 +79,24 @@ class PortalRegistry:
             id="tenant_organizer",
             name="Tenant Document Organizer",
             short_description="Document everything between you and your landlord. Build a timeline of your tenancy.",
-            cta_label="Get Started",
-            cta_path="/preamble",
+            cta_label="See Where It Stands",
+            cta_path="/toolbox/document_vault",
             icon="",
             category="tenant",
             pillar="documentation",
             audiences=("tenant",),
             order=10,
-            requires_auth=False,
+            requires_auth=True,
+            access_group="members",
+            active_roles=("tenant", "user", "advocate", "multi_client_advocate", "legal", "admin"),
+            active_stage="document_center",
+            active_cta_label="Open Document Center",
+            connect_role="tenant",
+            connect_cta_label="Connect storage",
             description_long=(
                 "Semptify is a document organizer for renters. Keep records of every "
                 "interaction with your landlord, build a timeline of your tenancy, and "
-                "store documents in your own cloud storage. Private, simple, and at no cost."
+                "store documents in your own cloud storage."
             ),
         ),
         PortalService(
@@ -91,7 +109,7 @@ class PortalRegistry:
             category="tenant",
             pillar="information",
             audiences=("tenant", "legal", "researcher"),
-            order=20,
+            order=10,
             requires_auth=False,
             description_long=(
                 "A library of verified facts about tenant rights. Search by state, "
@@ -103,13 +121,13 @@ class PortalRegistry:
             id="tenant_complaint_wizard",
             name="Filing a Complaint",
             short_description="Walk through filing a housing complaint step by step.",
-            cta_label="Start a Complaint",
-            cta_path="/preamble",
+            cta_label="How complaints work",
+            cta_path="/complaints",
             icon="",
             category="tenant",
             pillar="be_heard",
             audiences=("tenant",),
-            order=30,
+            order=20,
             requires_auth=False,
             description_long=(
                 "A guided wizard that helps you draft and file a housing complaint. "
@@ -129,7 +147,7 @@ class PortalRegistry:
             category="advocate",
             pillar="collaborate",
             audiences=("advocate",),
-            order=10,
+            order=70,
             requires_auth=False,
             description_long=(
                 "Housing advocacy groups can partner with Semptify to refer tenants, "
@@ -146,7 +164,7 @@ class PortalRegistry:
             category="advocate",
             pillar="collaborate",
             audiences=("advocate", "tenant"),
-            order=20,
+            order=80,
             requires_auth=False,
             description_long=(
                 "A guide to forming a tenant advocacy group: legal structure, outreach, "
@@ -163,9 +181,15 @@ class PortalRegistry:
             category="advocate",
             pillar="collaborate",
             audiences=("advocate",),
-            order=30,
-            visible=False,
-            requires_auth=False,
+            order=20,
+            visible=True,
+            requires_auth=True,
+            access_group="members",
+            role_gate=("advocate", "multi_client_advocate"),
+            active_stage="advocate_home",
+            active_cta_label="Open Advocate Home",
+            connect_role="advocate",
+            connect_cta_label="Connect storage as an advocate",
             description_long=(
                 "Tools for advocates: client management, document review, annotations, "
                 "invite codes, and case coordination."
@@ -178,13 +202,13 @@ class PortalRegistry:
             id="legal_research",
             name="Legal Research on Landlords",
             short_description="Research landlord records, court filings, and property history.",
-            cta_label="Research Tools",
-            cta_path="/legal-research",
+            cta_label="See research status",
+            cta_path="/toolbox/landlord_research",
             icon="",
             category="legal",
             pillar="research",
             audiences=("legal", "researcher"),
-            order=10,
+            order=30,
             requires_auth=False,
             description_long=(
                 "Tools for researching landlords: court filings, property records, "
@@ -201,9 +225,15 @@ class PortalRegistry:
             category="legal",
             pillar="organize",
             audiences=("legal",),
-            order=20,
-            visible=False,
-            requires_auth=False,
+            order=30,
+            visible=True,
+            requires_auth=True,
+            access_group="members",
+            role_gate=("legal", "judge"),
+            active_stage="legal_home",
+            active_cta_label="Open Legal Home",
+            connect_role="legal",
+            connect_cta_label="Connect storage as legal counsel",
             description_long=(
                 "Tools for attorneys, paralegals, clerks, and judges: matter management, "
                 "court filing, discovery prep, exhibits, and legal overlays on tenant documents."
@@ -222,7 +252,7 @@ class PortalRegistry:
             category="agency",
             pillar="partner",
             audiences=("agency",),
-            order=10,
+            order=90,
             requires_auth=False,
             description_long=(
                 "Housing agencies, fair housing organizations, and government partners "
@@ -242,7 +272,7 @@ class PortalRegistry:
             category="donor",
             pillar="partner",
             audiences=("donor",),
-            order=10,
+            order=100,
             requires_auth=False,
             description_long=(
                 "Semptify costs tenants nothing, ever. Donations keep it that way. "
@@ -256,15 +286,19 @@ class PortalRegistry:
             id="researcher_tools",
             name="Researcher Tools",
             short_description="Advanced research tools, housing court pattern research, and data analysis.",
-            cta_label="Researcher Access",
+            cta_label="See Where It Stands",
             cta_path="/toolbox/researcher_data",
             icon="",
             category="researcher",
             pillar="research",
             audiences=("researcher",),
-            order=10,
-            visible=False,
-            requires_auth=False,
+            order=40,
+            visible=True,
+            requires_auth=True,
+            access_group="members",
+            role_gate=("researcher", "research"),
+            active_stage="researcher_home",
+            active_cta_label="Open Researcher Home",
             description_long=(
                 "Tools for legal researchers and data analysts: housing court pattern research, "
                 "landlord pattern detection, housing accountability research, and combined, anonymous datasets."
@@ -283,7 +317,7 @@ class PortalRegistry:
             category="developer",
             pillar="partner",
             audiences=("developer",),
-            order=10,
+            order=110,
             requires_auth=False,
             description_long=(
                 "Resources for developers: the public codebase on GitHub, the "
@@ -299,13 +333,13 @@ class PortalRegistry:
             id="standalone_pdf_tools",
             name="PDF Tools",
             short_description="Merge, split, and convert PDFs. No setup needed.",
-            cta_label="Open PDF Tools",
+            cta_label="See PDF tools status",
             cta_path="/toolbox/pdf_tools",
             icon="",
             category="standalone",
             pillar="organize",
             audiences=("tenant", "advocate", "legal"),
-            order=10,
+            order=50,
             requires_auth=False,
             description_long=(
                 "Standalone PDF tools: merge, split, convert, and sign PDF documents. "
@@ -316,13 +350,13 @@ class PortalRegistry:
             id="standalone_document_converter",
             name="Document Converter",
             short_description="Convert documents between formats (PDF, DOCX, HTML, TXT).",
-            cta_label="Open Converter",
+            cta_label="See converter status",
             cta_path="/toolbox/document_converter",
             icon="",
             category="standalone",
             pillar="organize",
             audiences=("tenant", "advocate", "legal"),
-            order=20,
+            order=60,
             requires_auth=False,
             description_long=(
                 "Convert documents between formats: PDF to DOCX, DOCX to HTML, "
@@ -333,13 +367,13 @@ class PortalRegistry:
             id="standalone_public_forms",
             name="Public Forms",
             short_description="Housing-related forms and templates. No setup needed.",
-            cta_label="Browse Forms",
+            cta_label="See forms status",
             cta_path="/toolbox/public_forms",
             icon="",
             category="standalone",
             pillar="documentation",
             audiences=("tenant",),
-            order=30,
+            order=40,
             requires_auth=False,
             description_long=(
                 "Public housing forms and templates: lease agreements, notice letters, "
@@ -359,7 +393,7 @@ class PortalRegistry:
             category="tenant",
             pillar="research",
             audiences=("tenant", "researcher"),
-            order=40,
+            order=120,
             requires_auth=False,
             description_long=(
                 "Advanced tools for power users: housing court pattern research, housing "
@@ -367,6 +401,22 @@ class PortalRegistry:
             ),
         ),
     ]
+
+    # --- Brad-approved 2026-12-12 portal split ---
+    # Public = usable without OAuth storage. Members = uses the visitor's own
+    # connected storage. These are the only two portal service groups.
+    ACCESS_GROUPS: ClassVar[tuple[dict[str, str], ...]] = (
+        {
+            "id": "public",
+            "label": "Public",
+            "description": "Open to everyone — no storage connection needed.",
+        },
+        {
+            "id": "members",
+            "label": "Members",
+            "description": "Tools that use your own connected storage.",
+        },
+    )
 
     # --- The six core functions (docs/admin/MOTIVATIONS.md §3), in the order a
     # person needs them. "partner" is not a function: it groups the
@@ -478,6 +528,14 @@ class PortalRegistry:
         )
 
     @classmethod
+    def get_services_by_access_group(cls, access_group: str) -> list[PortalService]:
+        """Return visible services in one Brad-approved access group."""
+        return sorted(
+            [s for s in cls.SERVICES if s.visible and s.access_group == access_group],
+            key=lambda s: s.order,
+        )
+
+    @classmethod
     def get_pillars_with_services(cls) -> list[dict]:
         """Pillars in journey order, each with its visible services (by order).
 
@@ -548,10 +606,18 @@ class PortalRegistry:
                     "order": s.order,
                     "requires_auth": s.requires_auth,
                     "description_long": s.description_long,
+                    "access_group": s.access_group,
+                    "role_gate": list(s.role_gate),
+                    "active_roles": list(s.active_roles),
+                    "active_stage": s.active_stage,
+                    "active_cta_label": s.active_cta_label,
+                    "connect_role": s.connect_role,
+                    "connect_cta_label": s.connect_cta_label,
                 }
                 for s in visible
             ],
             "categories": cls.get_categories_with_services(),
+            "access_groups": [dict(group) for group in cls.ACCESS_GROUPS],
             "total_services": len(visible),
         }
 
