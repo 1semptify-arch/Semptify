@@ -310,6 +310,34 @@ class TestModuleResolverRedisIntegration:
         await module_resolver.invalidate_all_caches()
         assert fake.values == {}
 
+    async def test_cache_write_failure_returns_resolution_without_recomputing(self, monkeypatch):
+        fake = FakeAsyncRedis()
+        _patch_redis(monkeypatch, fake)
+        calls = 0
+        expected = {"app.modules.alpha.router"}
+
+        async def failing_set(*args, **kwargs):
+            raise RuntimeError("synthetic redis write failure")
+
+        async def fake_resolve(role, jurisdiction, gates, device=None):
+            nonlocal calls
+            calls += 1
+            return set(expected)
+
+        monkeypatch.setattr(fake, "set", failing_set)
+        monkeypatch.setattr(module_resolver, "resolve_modules", fake_resolve)
+
+        result = await module_resolver.resolve_modules_for_user(
+            "GUresolve02",
+            "tenant",
+            "MN",
+            {"storage_connected"},
+        )
+
+        assert result == expected
+        assert calls == 1
+        assert fake.values == {}
+
 
 class TestFiledoredRedisIntegration:
     async def test_folder_ready_flag_avoids_repeated_provider_work(self, monkeypatch):

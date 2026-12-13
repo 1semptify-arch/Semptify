@@ -215,28 +215,43 @@ async def resolve_modules_for_user(
         from app.core.redis_client import get_redis
 
         redis = await get_redis()
-        if redis is not None:
-            cache_key = _cache_key(user_id, role, jurisdiction, gates_set, device)
-            cached = await redis.get(cache_key)
-            if cached:
-                return set(cached.split(","))
-            # Cache miss — resolve and store
-            resolved = await resolve_modules(role, jurisdiction, gates_set, device)
-            if resolved:
-                await redis.set(
-                    cache_key,
-                    ",".join(sorted(resolved)),
-                    ex=_CACHE_TTL_SECONDS,
-                )
-            return resolved
-    except Exception as e:
+    except Exception as exc:
         logger.warning(
-            "ModuleResolver: Redis unavailable, falling back to uncached resolution: %s",
-            e,
+            "ModuleResolver: Redis client unavailable, using uncached resolution: %s",
+            type(exc).__name__,
         )
+        redis = None
 
-    # Fallback — no cache
-    return await resolve_modules(role, jurisdiction, gates_set, device)
+    if redis is None:
+        return await resolve_modules(role, jurisdiction, gates_set, device)
+
+    cache_key = _cache_key(user_id, role, jurisdiction, gates_set, device)
+    try:
+        cached = await redis.get(cache_key)
+    except Exception as exc:
+        logger.warning(
+            "ModuleResolver: Redis read failed, using uncached resolution: %s",
+            type(exc).__name__,
+        )
+        return await resolve_modules(role, jurisdiction, gates_set, device)
+
+    if cached:
+        return set(cached.split(","))
+
+    resolved = await resolve_modules(role, jurisdiction, gates_set, device)
+    if resolved:
+        try:
+            await redis.set(
+                cache_key,
+                ",".join(sorted(resolved)),
+                ex=_CACHE_TTL_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning(
+                "ModuleResolver: Redis write failed; resolved set was not cached: %s",
+                type(exc).__name__,
+            )
+    return resolved
 
 
 async def invalidate_user_cache(user_id: str) -> None:
