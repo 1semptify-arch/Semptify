@@ -288,7 +288,14 @@ async def _store_packet_spec(spec: dict[str, Any], overlay_manager: Any | None =
             payload=spec,
             metadata={"mode": spec["mode"], "user_id": spec["user_id"]},
         )
-        await overlay_manager.create_overlay(request)
+        response = await overlay_manager.create_overlay(request)
+        if not getattr(response, "success", False):
+            logger.warning(
+                "Packet %s overlay persistence failed; using in-memory fallback (error_reference=%s)",
+                packet_id,
+                getattr(response, "error_reference", None),
+            )
+            _PACKET_STORE[packet_id] = spec
     except Exception as exc:
         logger.warning("Failed to persist packet %s as overlay: %s", packet_id, exc)
         _PACKET_STORE[packet_id] = spec
