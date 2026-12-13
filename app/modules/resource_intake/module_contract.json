@@ -44,7 +44,7 @@
   "output_how": "Pydantic validation followed by JSON dump to data/composer_resources.json.",
   "output_where": "data/composer_resources.json on disk; read by the Information Composer at runtime.",
   "output_why": "Provides the Information Composer with a human-verified resource pool whose AI-assisted and human-authored provenance is explicit and visibly labeled, satisfying the Part 3 sourcing contract.",
-  "process_description": "Ingests a candidate resource, validates it against the sourcing contract, tracks fact-check and human-approval states, and writes approved resources to a compiled JSON pool.",
+  "process_description": "CANONICAL: Loads data/composer_resources.json and confirms every released item is human-approved, fact-checked, and carries truthful ai_assisted provenance with a visible matching label. This is the build-time gate for the Part 3 resource sourcing contract.",
   "process_context": "Runs when an operator/admin submits a candidate resource for the Information Composer or when the build guardrail validates the compiled pool.",
   "narrative_events": [
     {
@@ -62,5 +62,12 @@
       "object": "the candidate resource",
       "context_clause": "because its provenance was missing or inconsistent, or it failed fact-check"
     }
-  ]
+  ],
+  "derivation_freeze": {
+    "inputs": "Operator-facing inputs (candidate, approved_by) are the module's documented purpose — the Part 3 human-approval hard gate — while the FGC declares only validate_pool's pool_path parameter. Reconciling conceptual vs parametric input documentation is a design decision outside derivation scope — recorded exception per the derivation policy.",
+    "input_audit": "Covers the frozen operator-facing inputs above; provenance detail is hand-authored and would be destroyed by derivation.",
+    "layout": "Hand-authored subsystem documentation (build guardrail and admin tooling, compiled pool output). Derivation would destroy authored detail.",
+    "output_how": "Hand-authored output documentation (Pydantic validation plus JSON pool compile). Derivation would destroy authored mechanism detail.",
+    "output_where": "Hand-authored destination documentation (data/composer_resources.json read by the Information Composer). Derivation would replace it with a bare route list."
+  }
 }

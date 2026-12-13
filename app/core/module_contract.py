@@ -53,6 +53,15 @@ INPUT_SOURCES = frozenset(
 
 SURFACE_KINDS = frozenset({"page", "endpoint", "nav", "other"})
 
+# Fields derivable from the live FunctionGroupContract registry. Where one of
+# these is hand-authored instead of derived, the divergence must be recorded
+# in `derivation_freeze` with a human-readable reason — see
+# docs/admin/SEMPTIFY_BUILD_CONTRACT.md (derivation policy amendment) and
+# tools/derive_module_contracts.py.
+FREEZABLE_DERIVED_FIELDS = frozenset(
+    {"layout", "inputs", "input_audit", "output_how", "output_where"}
+)
+
 
 class ModuleContractInput(BaseModel):
     """One input the module accepts."""
@@ -204,6 +213,31 @@ class ModuleContract(BaseModel):
 
     minimum_surface: MinimumSurface | None = None
 
+    # Recorded exceptions to registry derivation: field name -> reason. A
+    # freeze says "this field is intentionally hand-authored; the derivation
+    # tool and the drift guardrail must not overwrite or flag it." Absence of
+    # a freeze entry means the field is machine-owned and must match the live
+    # FunctionGroupContract registry.
+    derivation_freeze: dict[str, str] | None = None
+
+    @field_validator("derivation_freeze")
+    @classmethod
+    def _freeze_entries_valid(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        if v is None:
+            return v
+        unknown = sorted(set(v) - FREEZABLE_DERIVED_FIELDS)
+        if unknown:
+            raise ValueError(
+                f"derivation_freeze keys must be derivable fields "
+                f"{sorted(FREEZABLE_DERIVED_FIELDS)}; got {unknown}"
+            )
+        empty = sorted(k for k, reason in v.items() if not (reason or "").strip())
+        if empty:
+            raise ValueError(
+                f"derivation_freeze entries must carry a non-empty reason: {empty}"
+            )
+        return v
+
     @field_validator("output_type")
     @classmethod
     def _output_type_known(cls, v: str) -> str:
@@ -322,10 +356,8 @@ class ModuleContractRegistry:
             "violations": violations,
         }
 
-    def generate_index(
-        self, output_path: Path | None = None
-    ) -> list[dict[str, Any]]:
-        """Generate a registry index from loaded contracts and write it."""
+    def build_index(self) -> list[dict[str, Any]]:
+        """Build registry index entries from loaded contracts without writing them."""
         if not self.contracts:
             self.load()
 
@@ -349,6 +381,13 @@ class ModuleContractRegistry:
                     surface_extra_count=len(surface.extras) if surface else 0,
                 ).model_dump()
             )
+        return entries
+
+    def generate_index(
+        self, output_path: Path | None = None
+    ) -> list[dict[str, Any]]:
+        """Generate a registry index from loaded contracts and write it."""
+        entries = self.build_index()
 
         if output_path is None:
             output_path = (
@@ -363,6 +402,7 @@ class ModuleContractRegistry:
             json.dumps({"version": "1", "entries": entries}, indent=2, ensure_ascii=False)
             + "\n",
             encoding="utf-8",
+            newline="\n",
         )
         return entries
 
