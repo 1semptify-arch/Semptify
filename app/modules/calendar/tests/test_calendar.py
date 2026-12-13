@@ -1,8 +1,52 @@
 """Calendar module smoke tests."""
 
+import importlib
 from datetime import UTC
+from types import SimpleNamespace
 
 import pytest
+
+
+def _first_full_match(path: str, method: str = "GET"):
+    from starlette.routing import Match
+
+    router_module = importlib.import_module("app.modules.calendar.router")
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "root_path": "",
+        "headers": [],
+        "query_string": b"",
+    }
+    for route in router_module.router.routes:
+        match, child_scope = route.matches(scope)
+        if match == Match.FULL:
+            endpoint = child_scope.get("endpoint") or getattr(route, "endpoint", None)
+            return route, endpoint
+    raise AssertionError(f"No calendar route matched {method} {path}")
+
+
+def _calendar_client(router_module, user):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(router_module.router, prefix="/api/calendar")
+    app.dependency_overrides[router_module.yellow_access] = lambda: user
+    return TestClient(app)
+
+
+def _user(user_id: str = "GUalice001"):
+    from app.core.user_context import StorageProvider, UserContext, UserRole
+
+    return UserContext(
+        user_id=user_id,
+        provider=StorageProvider.GOOGLE_DRIVE,
+        storage_user_id=f"drv_{user_id}",
+        access_token="test-token",
+        role=UserRole.USER,
+    )
 
 
 def test_calendar_router_is_fastapi_router():
@@ -27,6 +71,83 @@ def test_calendar_router_has_core_routes():
     assert "/" in methods_by_path and "POST" in methods_by_path["/"]
     assert "/sync-documents" in methods_by_path and "POST" in methods_by_path["/sync-documents"]
     assert "/from-documents" in methods_by_path and "GET" in methods_by_path["/from-documents"]
+
+
+def test_static_document_routes_match_before_event_id():
+    """Static document routes win first-match dispatch over /{event_id}."""
+    router_module = importlib.import_module("app.modules.calendar.router")
+
+    for path, expected_endpoint in (
+        ("/from-documents", router_module.get_events_from_documents),
+        ("/deadline-summary", router_module.get_deadline_summary),
+    ):
+        route, endpoint = _first_full_match(path)
+        assert route.path == path
+        assert endpoint is expected_endpoint
+
+    route, endpoint = _first_full_match("/cal_abc123")
+    assert route.path == "/{event_id}"
+    assert endpoint is router_module.get_event
+
+
+def test_from_documents_endpoint_returns_document_extraction_payload(monkeypatch):
+    """/from-documents returns its document-extraction response, not event 404."""
+    router_module = importlib.import_module("app.modules.calendar.router")
+    hub = SimpleNamespace(
+        get_calendar_events=lambda user_id: [
+            {
+                "id": "hearing_user1",
+                "title": "Court Hearing",
+                "date": "2026-08-01",
+                "type": "hearing",
+                "critical": True,
+            }
+        ],
+        get_case_data=lambda user_id: SimpleNamespace(document_count=1),
+    )
+    monkeypatch.setattr(router_module, "get_document_hub", lambda: hub)
+
+    response = _calendar_client(router_module, _user()).get("/api/calendar/from-documents")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "document_extraction"
+    assert body["documents_analyzed"] == 1
+    assert body["events"][0]["title"] == "Court Hearing"
+
+
+def test_deadline_summary_endpoint_returns_summary_payload(monkeypatch):
+    """/deadline-summary returns its summary response, not event 404."""
+    router_module = importlib.import_module("app.modules.calendar.router")
+    hub = SimpleNamespace(
+        get_deadline_info=lambda user_id: {
+            "answer_deadline": "2026-08-01",
+            "days_until": 5,
+            "is_past": False,
+            "is_urgent": True,
+        },
+        get_hearing_info=lambda user_id: {
+            "date": "2026-08-10",
+            "time": "09:00",
+            "has_hearing": True,
+        },
+        get_action_items=lambda user_id, urgent_only=True: [],
+    )
+    monkeypatch.setattr(router_module, "get_document_hub", lambda: hub)
+
+    async def fake_list_events(user, **kwargs):
+        return [], 0
+
+    monkeypatch.setattr(router_module.service, "list_events", fake_list_events)
+
+    response = _calendar_client(router_module, _user()).get("/api/calendar/deadline-summary")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["answer_deadline"]["days_until"] == 5
+    assert body["hearing"]["has_hearing"] is True
+    assert body["calendar_deadlines"] == []
+    assert body["total_upcoming"] == 0
 
 
 def test_calendar_contracts_registered():
