@@ -1,3 +1,18 @@
+## Session — 2026-12-13 — Vault export sanitized-error contract reconciled post-merge (crew-backend, task task-823a50f1)
+
+**Context:** The vault.db teardown moved `GET /api/vault/export` to `get_vault_service().get_user_documents()` / `.get_document_content()`, but the post-merge base still logged raw document-download exception objects and left manifest listing exceptions outside the sanitized error boundary. The export sanitization tests still patched the removed certificate-storage `get_provider` seam and failed 3 endpoint tests before reaching redaction assertions. A prior repair (`c4187b89`, task-165dd9ec) existed only on an unmerged branch, so this run reconciled that repair onto the post-merge base rather than treating the old branch as shipped.
+
+**Done:**
+- Restored the export manifest-listing error boundary: vault document listing failures now log only `safe_exception_log_details()` class/correlation metadata and raise the existing generic 500 response.
+- Restored class-only logging for per-document export download failures; raw exception text, tenant storage paths, provider hosts, synthetic secrets, and tracebacks are not written by the export path.
+- Rewrote `tests/test_vault_export_log_sanitization.py` around the canonical post-teardown vault-service seam. The tests explicitly forbid the legacy certificate-storage seam, cover the all-failed manifest shape directly, and exercise a mixed export through real HTTP `GET /api/vault/export` via FastAPI `TestClient`.
+
+**Lock impact:** No route path, method signature, schema, migration, navigation, or tenant-data surface changed. Listing failure behavior is intentionally fail-closed behind the generic `Could not list vault documents.` 500; per-document download failures still continue the export and are marked `failed_to_download` in the ZIP manifest.
+
+**Verified:** Baseline before the fix reproduced 3 failed / 1 passed in `tests/test_vault_export_log_sanitization.py`. After the fix: `py_compile` PASS on `app/modules/vault/router.py` and the export test file; targeted Ruff PASS; `pytest tests/test_vault_export_log_sanitization.py -q --no-cov` 4/4; `pytest tests/test_log_redaction.py --noconftest --no-cov -q` 10/10 with explicit test env; adjacent `test_vault_upload_http_response_never_contains_raw_provider_text` 1/1. Runtime verification on registered ad-hoc port 8025 used a live uvicorn FastAPI harness: `GET /api/vault/export` returned HTTP 200, `content-type: application/zip`, `X-Export-Count: 2`; the ZIP contained `ordinary.txt` plus a manifest with total=2, included=1, failed=1, statuses `included`/`failed_to_download`. IronBee backend log-follow captured exactly one JSON warning from `app.modules.vault.router` for `doc_bad1234` containing `exception_type=OSError` and `error_id=err_...`, with zero occurrences of the synthetic tenant filename, provider host, storage path, raw secret marker, or traceback; port 8025 had no listener after shutdown. `CI=true python tools/guardrail_engine.py` passed all 11 checks in 71.67s; its generated contract-index rewrite was byte-restored after the read-only check.
+
+**Caveat:** Focused verification only — no full-suite or live cloud-provider claim.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
