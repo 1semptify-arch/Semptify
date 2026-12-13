@@ -115,9 +115,10 @@ async def test_sync_calendar_for_user_creates_auto_events():
     from app.services.calendar_sync import sync_calendar_for_user
 
     # Mock DocumentHub to return one hearing and one deadline.
+    case_data = object()
     hub = MagicMock()
-    hub.get_case_data = MagicMock()
-    hub.get_calendar_events = MagicMock(
+    hub.get_case_data = AsyncMock(return_value=case_data)
+    hub.get_calendar_events = AsyncMock(
         return_value=[
             {
                 "id": "hearing_user1",
@@ -184,6 +185,7 @@ async def test_sync_calendar_for_user_creates_auto_events():
     ):
         result = await sync_calendar_for_user("user_1")
 
+    hub.get_calendar_events.assert_awaited_once_with("user_1", case_data=case_data)
     assert result["document_events"] == 2
     assert result["rent_events"] == 1
     assert result["total"] == 3

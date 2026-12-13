@@ -437,7 +437,8 @@ async def process_document(
     2. ✅ LAW CROSS-REFERENCE - Match with applicable tenant laws
     3. ✅ INTELLIGENCE ANALYSIS - Urgency, action items
     4. ✅ VAULT OVERLAY WRITE - persist extraction only in user-owned storage
-    5. ✅ DISTRIBUTE - Send to in-memory module integration surfaces
+    5. ✅ DISTRIBUTE - Emit receipt-only module notifications; module data reads
+       rehydrate transiently from the tenant-owned vault overlays
     6. ✅ EMIT EVENTS - Brain, event bus
     7. ✅ INDEX FOR SEARCH - Add to process-local inverted index
 
@@ -604,6 +605,7 @@ async def process_document(
     if doc.status == ProcessingStatus.CLASSIFIED:
         try:
             pre_write_overlay_ids = set(await _get_extraction_overlay_ids(vault_doc, user_id, session_token))
+            extraction_text = doc.full_text or ""
             extraction_payload = {
                 "extraction_status": "complete",
                 "document_type": doc.doc_type.value if doc.doc_type else "unknown",
@@ -612,14 +614,14 @@ async def process_document(
                 "dates": doc.key_dates or [],
                 "amounts": doc.key_amounts or [],
                 "parties": doc.key_parties or [],
-                "text": doc.full_text or "",
-                "key_terms": doc.key_terms or [],
-                "law_references": doc.law_references or [],
-                "urgency_level": urgency_level,
+                "page_count": None,
+                "word_count": len(extraction_text.split()) if extraction_text else 0,
+                "text": extraction_text,
                 "extracted_at": utc_now().isoformat(),
                 "extraction_method": "documents_process_ephemeral",
             }
             await vault_service.mark_processed(
+                owner_user_id=user_id,
                 vault_id=vault_id,
                 extracted_data=extraction_payload,
                 access_token=session_token,
@@ -649,34 +651,8 @@ async def process_document(
                 document_id=doc.id,
                 user_id=user_id,
                 registry_id=registry_id,
-                filename=doc.filename,
-                mime_type=mime_type,
-                file_size=len(content),
-                storage_path=doc.storage_path if hasattr(doc, "storage_path") else None,
-                content_hash=content_hash,
                 doc_type=doc.doc_type.value if doc.doc_type else None,
                 confidence=doc.confidence or 0.0,
-                title=doc.title,
-                summary=doc.summary,
-                full_text=doc.full_text,
-                key_dates=doc.key_dates,
-                key_parties=doc.key_parties,
-                key_amounts=doc.key_amounts,
-                key_terms=doc.key_terms,
-                case_numbers=[case_number] if case_number else [],
-                law_references=doc.law_references,
-                matched_statutes=matched_statutes,
-                urgency_level=urgency_level,
-                action_items=doc.intelligence_result.get("insights", {}).get("action_items", [])
-                if doc.intelligence_result
-                else [],
-                timeline_events=doc.intelligence_result.get("insights", {}).get("timeline_events", [])
-                if doc.intelligence_result
-                else [],
-                is_duplicate=is_duplicate,
-                integrity_verified=integrity_verified,
-                forgery_score=forgery_score,
-                requires_review=requires_review,
             )
 
             logger.info(f"Document {doc.id} distributed to Briefcase, Form Data, Court Packet")

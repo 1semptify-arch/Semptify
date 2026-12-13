@@ -35,13 +35,13 @@ except ImportError:
     HAS_AUTH = False
 
 
-def _get_processed_documents(user_id: str) -> list[dict[str, Any]]:
+async def _get_processed_documents(user_id: str) -> list[dict[str, Any]]:
     """Get processed documents from the unified upload pipeline."""
     try:
         from app.services.document_distributor import get_document_distributor
 
         distributor = get_document_distributor()
-        return distributor.get_court_packet_documents(user_id)
+        return await distributor.get_court_packet_documents(user_id)
     except Exception:
         return []
 
@@ -63,7 +63,7 @@ async def get_packet_status(request: Request) -> dict[str, Any]:
     highlight_count = len(briefcase_data.get("highlights", {}))
 
     # Get processed documents from unified upload
-    processed_docs = _get_processed_documents(user_id)
+    processed_docs = await _get_processed_documents(user_id)
 
     # Categorize documents
     categories = {"evidence_photos": 0, "legal_documents": 0, "communications": 0, "financial": 0, "other": 0}
@@ -137,7 +137,7 @@ async def get_packet_documents(request: Request) -> dict[str, Any]:
     briefcase_docs = list(briefcase_data.get("documents", {}).values())
 
     # Get processed documents
-    processed_docs = _get_processed_documents(user_id)
+    processed_docs = await _get_processed_documents(user_id)
 
     return {
         "success": True,
@@ -158,7 +158,7 @@ async def get_packet_evidence(request: Request) -> dict[str, Any]:
     """
     user_id = get_request_user_id(request)
 
-    processed_docs = _get_processed_documents(user_id)
+    processed_docs = await _get_processed_documents(user_id)
     evidence_docs = [d for d in processed_docs if d.get("is_evidence") or d.get("category") == "evidence_photos"]
 
     return {
@@ -175,7 +175,7 @@ async def get_packet_legal_docs(request: Request) -> dict[str, Any]:
     """
     user_id = get_request_user_id(request)
 
-    processed_docs = _get_processed_documents(user_id)
+    processed_docs = await _get_processed_documents(user_id)
     legal_docs = [d for d in processed_docs if d.get("category") == "legal_documents"]
 
     return {
@@ -194,7 +194,7 @@ async def get_packet_timeline(request: Request) -> dict[str, Any]:
     """
     user_id = get_request_user_id(request)
 
-    processed_docs = _get_processed_documents(user_id)
+    processed_docs = await _get_processed_documents(user_id)
 
     all_events = []
     for doc in processed_docs:
@@ -312,7 +312,7 @@ async def get_packet_checklist(request: Request) -> dict[str, Any]:
     ]
 
     # Get processed documents
-    processed_docs = _get_processed_documents(user_id)
+    processed_docs = await _get_processed_documents(user_id)
     processed_doc_types = {d.get("doc_type") for d in processed_docs if d.get("doc_type")}
 
     # Check what user has from briefcase
