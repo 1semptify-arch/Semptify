@@ -332,13 +332,6 @@
       </div>
       <div class="toggle-switch" data-active="{{ 'true' if privacy.case_data_visible else 'false' }}" data-field="case_data_visible" role="switch" tabindex="0" aria-label="Case data visibility"></div>
     </div>
-    <div class="settings-toggle">
-      <div>
-        <div class="settings-toggle__label">Analytics opt-in</div>
-        <div class="settings-toggle__hint">Help improve Semptify with anonymous usage data</div>
-      </div>
-      <div class="toggle-switch" data-active="{{ 'true' if privacy.analytics_opt_in else 'false' }}" data-field="analytics_opt_in" role="switch" tabindex="0" aria-label="Analytics opt-in"></div>
-    </div>
   </section>
 
   <!-- INPUT/ACTION: Notifications -->
@@ -439,7 +432,7 @@
       document.querySelectorAll('.toggle-switch').forEach(function (toggle) {
         var field = toggle.getAttribute('data-field');
         var active = toggle.getAttribute('data-active') === 'true';
-        if (['profile_visible', 'case_data_visible', 'analytics_opt_in'].indexOf(field) !== -1) {
+        if (['profile_visible', 'case_data_visible'].indexOf(field) !== -1) {
           data.privacy[field] = active;
         } else {
           data.notifications[field] = active;
