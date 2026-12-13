@@ -13,13 +13,14 @@ from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import DateTime, Index, Integer, String, Text, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, get_db_session
 from app.core.database_types import AsymmetricVector
 from app.core.id_gen import make_id
 from app.core.utc import utc_now
-from app.modules.context_engine.embedding_model import EMBEDDING_DIMENSIONS, embed_text
+from app.modules.context_engine.embedding_model import EMBEDDING_DIMENSIONS, embed_text, embed_texts
 from app.modules.context_engine.taxonomy import ALL_SUBJECTS
 
 logger = logging.getLogger(__name__)
@@ -108,6 +109,28 @@ REVIEW_STATUSES = {"BETA", "VETTED"}
 PILLAR_NAMES = {"RECORD", "KNOW", "ACT", "GOVERN"}
 
 
+def _is_missing_explanation_entries_table(exc: SQLAlchemyError) -> bool:
+    """True only when the database says the entries table itself is absent.
+
+    Local scratch databases can be initialized before lazily imported modules
+    have registered this migration-managed model. In that state curated
+    explanations are optional rows and reads must degrade to empty rather than
+    breaking tenant-facing guide pages. Column errors, permission errors, and
+    other database failures must still surface.
+    """
+    orig = getattr(exc, "orig", None)
+    orig_type = type(orig).__name__.lower() if orig is not None else ""
+    orig_text = str(orig or "").lower()
+    full_text = str(exc).lower()
+    if "context_explanation_entries" not in full_text:
+        return False
+    return (
+        "no such table: context_explanation_entries" in orig_text
+        or 'relation "context_explanation_entries" does not exist' in orig_text
+        or ("undefinedtable" in orig_type and "does not exist" in orig_text)
+    )
+
+
 def _validate_subject(subject: str) -> None:
     if subject not in ALL_SUBJECTS:
         raise ValueError(f"subject must be one of: {', '.join(ALL_SUBJECTS)}")
@@ -156,6 +179,36 @@ async def _compute_explanation_embedding(
     return await embed_text(text)
 
 
+def _new_explanation_entry(
+    subject: str,
+    jurisdiction: str,
+    upl_risk_tier: str,
+    pillar: str,
+    review_status: str,
+    variant_trust: str,
+    variant_mechanics: str,
+    variant_reinforcement: str,
+    variant_minimal: str,
+    embedding: list[float] | None,
+) -> ContextExplanationEntry:
+    now = utc_now().replace(tzinfo=None)
+    return ContextExplanationEntry(
+        entry_id=make_id("exp"),
+        subject=subject,
+        jurisdiction=jurisdiction,
+        upl_risk_tier=upl_risk_tier,
+        pillar=pillar,
+        review_status=review_status,
+        variant_trust=variant_trust,
+        variant_mechanics=variant_mechanics,
+        variant_reinforcement=variant_reinforcement,
+        variant_minimal=variant_minimal,
+        embedding=embedding,
+        created_at=now,
+        updated_at=now,
+    )
+
+
 async def create_explanation_entry(
     subject: str,
     jurisdiction: str,
@@ -177,8 +230,7 @@ async def create_explanation_entry(
         subject, variant_trust, variant_mechanics, variant_reinforcement, variant_minimal
     )
 
-    entry = ContextExplanationEntry(
-        entry_id=make_id("exp"),
+    entry = _new_explanation_entry(
         subject=subject,
         jurisdiction=jurisdiction,
         upl_risk_tier=upl_risk_tier,
@@ -189,8 +241,6 @@ async def create_explanation_entry(
         variant_reinforcement=variant_reinforcement,
         variant_minimal=variant_minimal,
         embedding=embedding,
-        created_at=utc_now().replace(tzinfo=None),
-        updated_at=utc_now().replace(tzinfo=None),
     )
     async with get_db_session() as db:
         db.add(entry)
@@ -231,25 +281,68 @@ async def ensure_explanation_entries_seeded() -> None:
 
         import csv
 
+        seed_rows: list[dict[str, str]] = []
         for workbook in SEED_WORKBOOKS:
             if not workbook.exists():
                 continue
             with open(workbook, newline="", encoding="utf-8") as f:
                 for row in csv.DictReader(f):
                     try:
-                        await create_explanation_entry(
-                            subject=row["subject"].strip(),
-                            jurisdiction=(row.get("jurisdiction") or "MN").strip(),
-                            upl_risk_tier=row["upl_risk_tier"].strip(),
-                            pillar=row["pillar"].strip(),
-                            review_status=row["review_status"].strip(),
-                            variant_trust=row.get("variant_trust", ""),
-                            variant_mechanics=row.get("variant_mechanics", ""),
-                            variant_reinforcement=row.get("variant_reinforcement", ""),
-                            variant_minimal=row.get("variant_minimal", ""),
-                        )
+                        values = {
+                            "subject": row["subject"].strip(),
+                            "jurisdiction": (row.get("jurisdiction") or "MN").strip(),
+                            "upl_risk_tier": row["upl_risk_tier"].strip(),
+                            "pillar": row["pillar"].strip(),
+                            "review_status": row["review_status"].strip(),
+                            "variant_trust": row.get("variant_trust") or "",
+                            "variant_mechanics": row.get("variant_mechanics") or "",
+                            "variant_reinforcement": row.get("variant_reinforcement") or "",
+                            "variant_minimal": row.get("variant_minimal") or "",
+                        }
+                        _validate_subject(values["subject"])
+                        _validate_upl_risk_tier(values["upl_risk_tier"])
+                        _validate_pillar(values["pillar"])
+                        _validate_review_status(values["review_status"])
+                        seed_rows.append(values)
                     except Exception as exc:  # bad row — skip, keep seeding
                         logger.warning("Seed row skipped (%s:%s): %s", workbook.name, row.get("subject"), exc)
+
+        if not seed_rows:
+            return
+
+        embeddings = await embed_texts(
+            [
+                _explanation_embedding_text(
+                    row["subject"],
+                    row["variant_trust"],
+                    row["variant_mechanics"],
+                    row["variant_reinforcement"],
+                    row["variant_minimal"],
+                )
+                for row in seed_rows
+            ]
+        )
+        if len(embeddings) != len(seed_rows):
+            raise RuntimeError("Embedding batch length did not match seed row count")
+
+        entries = [
+            _new_explanation_entry(
+                subject=row["subject"],
+                jurisdiction=row["jurisdiction"],
+                upl_risk_tier=row["upl_risk_tier"],
+                pillar=row["pillar"],
+                review_status=row["review_status"],
+                variant_trust=row["variant_trust"],
+                variant_mechanics=row["variant_mechanics"],
+                variant_reinforcement=row["variant_reinforcement"],
+                variant_minimal=row["variant_minimal"],
+                embedding=embedding,
+            )
+            for row, embedding in zip(seed_rows, embeddings, strict=True)
+        ]
+        async with get_db_session() as db:
+            db.add_all(entries)
+            await db.commit()
     except Exception as exc:
         logger.warning("Explanation-entry seeding failed (reads still work): %s", exc)
 
@@ -283,8 +376,14 @@ async def get_explanation_entries(
             stmt = stmt.where(ContextExplanationEntry.review_status == review_status)
 
         stmt = stmt.order_by(ContextExplanationEntry.review_status.desc(), ContextExplanationEntry.created_at.desc()).limit(limit)
-        result = await db.execute(stmt)
-        return list(result.scalars().all())
+        try:
+            result = await db.execute(stmt)
+            return list(result.scalars().all())
+        except SQLAlchemyError as exc:
+            if _is_missing_explanation_entries_table(exc):
+                logger.info("context_explanation_entries missing; returning no optional explanation rows")
+                return []
+            raise
 
 
 async def get_explanation_entry_by_id(entry_id: str) -> ContextExplanationEntry | None:

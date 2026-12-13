@@ -30,10 +30,10 @@ import os
 import threading
 from typing import Any
 
+import numpy as np
+
 from app.core.runtime_profile import get_active_profile
 from app.modules.context_engine.constants import EMBEDDING_DIMENSIONS
-
-import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -130,21 +130,28 @@ def load_embedding_model() -> Any:
     return get_embedding_model()
 
 
-def _encode_sync(text: str) -> list[float] | None:
-    """Encode a single string into a 384-dim embedding vector."""
+def _encode_batch_sync(texts: list[str]) -> list[list[float] | None]:
+    """Encode strings in one backend batch, preserving input order."""
+    if not texts:
+        return []
     loaded = get_embedding_model()
     if loaded is None:
-        return None
+        return [None] * len(texts)
     backend, model = loaded
     try:
         if backend == "fastembed":
-            embedding = next(iter(model.embed([text])))
+            embeddings = list(model.embed(texts))
         else:
-            embedding = model.encode(text, convert_to_numpy=True, show_progress_bar=False)
-        return np.asarray(embedding, dtype=float).tolist()
+            embeddings = model.encode(texts, convert_to_numpy=True, show_progress_bar=False)
+        return [np.asarray(embedding, dtype=float).tolist() for embedding in embeddings]
     except Exception as e:
-        logger.warning("Embedding encoding failed for text: %s", e)
-        return None
+        logger.warning("Batch embedding encoding failed: %s", e)
+        return [None] * len(texts)
+
+
+def _encode_sync(text: str) -> list[float] | None:
+    """Encode a single string into a 384-dim embedding vector."""
+    return _encode_batch_sync([text])[0]
 
 
 async def embed_text(text: str) -> list[float] | None:
@@ -157,6 +164,12 @@ async def embed_text(text: str) -> list[float] | None:
     return await loop.run_in_executor(None, _encode_sync, text)
 
 
+async def embed_texts(texts: list[str]) -> list[list[float] | None]:
+    """Async batch wrapper around ``_encode_batch_sync``."""
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, _encode_batch_sync, texts)
+
+
 __all__ = [
     "MODEL_NAME",
     "EMBEDDING_DIMENSIONS",
@@ -164,4 +177,5 @@ __all__ = [
     "get_embedding_model",
     "load_embedding_model",
     "embed_text",
+    "embed_texts",
 ]
