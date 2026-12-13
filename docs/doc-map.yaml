@@ -60,6 +60,13 @@
     - Procfile
   category: admin
 
+- doc: admin/ALEMBIC_MIGRATION_TOPOLOGY.md
+  covers:
+    - alembic/versions
+    - tests/test_alembic_migration_graph.py
+    - scripts/apply_timeline_migration.py
+  category: admin
+
 - doc: admin/MODULE_DEVELOPMENT.md
   covers:
     - app/modules/_template
