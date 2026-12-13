@@ -1095,6 +1095,16 @@ async def sidebar_upload(
     try:
         # Parse metadata
         metadata_dict = json.loads(metadata)
+        if not isinstance(metadata_dict, dict):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "success": False,
+                    "error": "metadata_must_be_object",
+                    "message": "Upload metadata must be a JSON object.",
+                    "files": [],
+                },
+            )
         source = metadata_dict.get("source", "vault_sidebar")
 
         # Process uploaded files
