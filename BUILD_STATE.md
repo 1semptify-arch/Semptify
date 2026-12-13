@@ -1,3 +1,13 @@
+## Session — 2026-12-13 — vault.db mutation warning logs sanitized (crew-backend, task task-443a0128)
+
+**Changed:** `app/sdk/vault/db.py` create/migration/mutation warning paths now format storage-provider failures through `safe_exception_log_details()` instead of interpolating raw exception objects. The SDK keeps the same optimistic-concurrency behavior and operation context, but persisted diagnostics are limited to a correlation id, exception class, cause class, and integer HTTP status. `tests/test_vault_db.py` now exercises all six create/mutation warning branches plus the migration-labelled post-write branch with synthetic tenant-path, endpoint, host, credential, and raw-marker sentinels.
+
+**Lock impact:** none — internal logging metadata only. No routes, schemas, contracts, provider interfaces, function signatures, vault.db bytes, or sync/concurrency semantics changed. The SDK dependency docstring now honestly names the existing lightweight `app.core` log-redaction utility dependency; package-import isolation remains intact.
+
+**Verified:** `py_compile` PASS on `app/sdk/vault/db.py` and `tests/test_vault_db.py`; targeted Ruff PASS; `pytest tests/test_vault_db.py -q --no-cov -k sanitized` 7/7 passed; `pytest tests/test_sdk_package_imports.py::test_vault_package_import_stays_isolated_and_usable_without_secret_key -q --no-cov` 1/1 passed; `CI=true tools/guardrail_engine.py` passed all 11 checks in 55.79s with `docs/registry/module_contracts_index.json` byte-restored after the known self-invalidating index rewrite. Full-file `pytest tests/test_vault_db.py -q --no-cov` finished 23 passed / 6 failed; all six failures are the pre-existing stale schema-version/0004 migration baseline described below, not redaction regressions.
+
+**Pending:** `tests/test_vault_db.py` still carries legacy expectations for schema version 3 even though live `app/sdk/vault/migrations/0004_document_index.sql` makes new vaults schema version 4; six legacy tests therefore fail on the untouched base. That test-maintenance gap was intake-logged as `intake-57dd1e3b` rather than scope-expanded here. Real Google/Dropbox/OneDrive exception payloads were not exercised; regression coverage uses synthetic provider-controlled sentinels.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
