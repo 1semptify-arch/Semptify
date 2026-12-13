@@ -14,6 +14,11 @@
       "note": "optional since lane-one (D1): a share is a documents list always; a case only adds optional sections"
     },
     {
+      "name": "deadline_ids",
+      "type": "field",
+      "required": false
+    },
+    {
       "name": "doc_id",
       "type": "field",
       "required": true
@@ -39,9 +44,24 @@
       "required": true
     },
     {
+      "name": "include_notes",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "include_summary",
+      "type": "field",
+      "required": false
+    },
+    {
       "name": "release_id",
       "type": "field",
       "required": true
+    },
+    {
+      "name": "reviewer_contact",
+      "type": "field",
+      "required": false
     },
     {
       "name": "reviewer_label",
@@ -91,6 +111,11 @@
       "note": "Incident id — resolved against the tenant's own INCIDENT overlays via case_review.service.resolve_case; 404 if not theirs."
     },
     {
+      "input_name": "deadline_ids",
+      "source": "dropdown",
+      "note": "Checkbox-selected calendar event ids for a case-backed share; create_share resolves each in the owner's calendar and stores title/start_datetime snapshots on the CASE_SHARE payload."
+    },
+    {
       "input_name": "doc_id",
       "source": "dropdown",
       "note": "Document the tenant picked for integrity/release/custody. Resolves either identity space: vault_index.vault_id or documents.id (correlated on file_path == storage_path)."
@@ -116,9 +141,24 @@
       "note": "Enum: 7 | 30 | 90. Share expiry in days from creation."
     },
     {
+      "input_name": "include_notes",
+      "source": "toggle",
+      "note": "Toggle controlling whether the reviewer's bundle includes the tenant's case notes (CASE_NOTES entries); forced false for document-first shares without a case anchor."
+    },
+    {
+      "input_name": "include_summary",
+      "source": "toggle",
+      "note": "Toggle controlling whether the reviewer's bundle includes the case summary — the incident title/status framing; forced false for document-first shares without a case anchor."
+    },
+    {
       "input_name": "release_id",
       "source": "auto_detect",
       "note": "RELEASE_RECORD payload release_id — identifies one released bundle for download."
+    },
+    {
+      "input_name": "reviewer_contact",
+      "source": "typed",
+      "note": "Optional reviewer contact detail the tenant types for their own reference; stored verbatim on the CASE_SHARE payload and used to prefill the share email draft."
     },
     {
       "input_name": "reviewer_label",
