@@ -1,3 +1,18 @@
+## Session — 2026-12-13 — RED provider-validation setup exception logging sanitized (crew-backend, task task-338ef00b)
+
+**Context:** Promoted from intake-66f41bfd. The RED access provider-validation setup catch interpolated raw exception objects into warning logs, so storage/provider failure text could carry tenant file paths, endpoint details, or session-shaped material into persistent logs.
+
+**Done:**
+- `red_access` now formats provider-validation setup failures through `safe_exception_log_details()`; the warning keeps the existing truncated user-id prefix and adds only an `err_` correlation id, exception/cause class names, and numeric provider status metadata.
+- The fail-closed 503 `storage_validation_unavailable` response is unchanged.
+- `tests/test_red_access.py` now uses non-credential-shaped synthetic sentinel strings inside a storage-factory failure and asserts the sentinels/raw exception text stay out of the log while class-only metadata remains.
+
+**Verified:** `py_compile` PASS on `app/core/security.py` and `tests/test_red_access.py`; focused pytest `tests/test_red_access.py --no-cov -q` -> 4 passed; guardrail engine ALL CHECKS PASSED (11/11). A runtime probe exercised the real `red_access` path with a synthetic storage factory failure: it returned 503 `storage_validation_unavailable`, did not call provider validation, and wrote one captured warning (`error_id=err_XrYKO6i7wcg6QtIU exception_type=RuntimeError cause_type=None http_status=None`) with zero runtime sentinel strings or traceback lines. Focused pytest used `--no-cov` because the repo-wide coverage threshold makes focused runs exit 1 even when tests pass.
+
+**Pending:** Adjacent raw-logging surfaces remain owned elsewhere: token-refresh fallback logging is sibling branch task-07ae8e5b, storage router response-body logging is task-48ecde70, and `initiate_oauth` debug exception logging is intake-4c598e70.
+
+---
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
