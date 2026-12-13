@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .base import BaseClient
+from .exceptions import UnsupportedOperationError
 
 VAULT_UPLOAD_PATH = "/api/vault/upload"
 DC_INTAKE_UPLOAD_AUTO_PATH = "/api/dc/intake/upload/auto"
@@ -266,68 +267,61 @@ class DocumentClient(BaseClient):
 
     def delete_document(self, doc_id: str) -> bool:
         """
-        Delete a document.
+        Delete a durable vault document.
+
+        ``/api/documents`` has no delete route. Deletion is owned by the vault
+        API and restricted server-side to the tenant who owns the document.
 
         Args:
-            doc_id: The document ID
+            doc_id: Durable vault document ID (not a process-local pipeline id)
 
         Returns:
             True if deleted successfully
         """
-        self.delete(f"/api/documents/{doc_id}")
+        BaseClient.delete(self, f"/api/vault/{doc_id}")
         return True
 
     def download(self, doc_id: str, output_path: str | Path | None = None) -> bytes:
         """
-        Download a document.
+        Download original bytes for a durable vault document.
 
         Args:
-            doc_id: The document ID
+            doc_id: Durable vault document ID (not a process-local pipeline id)
             output_path: Optional path to save the file
 
         Returns:
             Document content as bytes
         """
         response = self.client.get(f"/api/documents/{doc_id}/download")
-        content = response.content
+        content = self._handle_binary_response(response)
 
         if output_path:
-            with open(output_path, "wb") as f:
-                f.write(content)
+            Path(output_path).write_bytes(content)
 
         return content
 
     def get_intake_status(self, doc_id: str) -> dict[str, Any]:
-        """
-        Get intake processing status for a document.
-
-        Args:
-            doc_id: The document ID
-
-        Returns:
-            Processing status information
-        """
-        return self.get(f"/api/intake/status/{doc_id}")
+        """Legacy process-memory intake status is not a vault-first API."""
+        raise UnsupportedOperationError(
+            "get_intake_status is unsupported: /api/intake/status/{id} belongs "
+            "to the legacy process-memory intake surface, not the vault-first "
+            "document contract. Use intake_upload() or process_vault_document() "
+            "and keep the returned ids/status from those real responses."
+        )
 
     def get_critical_issues(self) -> list[dict[str, Any]]:
-        """
-        Get all critical issues from processed documents.
-
-        Returns:
-            List of critical issues requiring attention
-        """
-        response = self.get("/api/intake/issues/critical")
-        return response if isinstance(response, list) else response.get("issues", [])
+        """Legacy aggregate critical issues have no vault-first equivalent."""
+        raise UnsupportedOperationError(
+            "get_critical_issues is unsupported: there is no vault-first "
+            "aggregate critical-issues endpoint. Process documents through "
+            "process_vault_document() and use their per-document intelligence "
+            "responses instead of the legacy process-memory aggregate."
+        )
 
     def get_upcoming_deadlines(self, days: int = 14) -> list[dict[str, Any]]:
-        """
-        Get upcoming deadlines from processed documents.
-
-        Args:
-            days: Number of days to look ahead
-
-        Returns:
-            List of upcoming deadlines
-        """
-        response = self.get("/api/intake/deadlines/upcoming", params={"days": days})
-        return response if isinstance(response, list) else response.get("deadlines", [])
+        """Legacy aggregate intake deadlines have no vault-first equivalent."""
+        raise UnsupportedOperationError(
+            "get_upcoming_deadlines is unsupported: there is no vault-first "
+            "aggregate intake-deadlines endpoint. Deadline data must come from "
+            "the canonical timeline/calendar surfaces, not /api/intake/deadlines."
+        )
