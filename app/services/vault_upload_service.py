@@ -1305,9 +1305,12 @@ class VaultUploadService:
 
         # Prefer provider file id if available — avoids fragile name-based lookups.
         attempts = []
-        if getattr(doc, "provider_file_id", None):
-            fid = doc.provider_file_id
-            attempts.append((f"id:{fid}", "by_id"))
+        fid = getattr(doc, "provider_file_id", None)
+        if fid:
+            if getattr(storage, "provider_name", None) == "local":
+                attempts.append((fid, "by_local_file_id"))
+            else:
+                attempts.append((f"id:{fid}", "by_id"))
         attempts.append((doc.storage_path, "by_path"))
 
         for path, why in attempts:

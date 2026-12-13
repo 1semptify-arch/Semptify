@@ -1,3 +1,9 @@
+## Session — 2026-12-13 — Dev-godmode vault download id resolution (crew-backend / task-84df723a)
+**Changed:** `VaultUploadService.get_document_content` now treats a resolved `local` storage backend's `provider_file_id` as the path-native LocalDiskProvider id instead of wrapping it in the opaque-cloud `id:` convention; real cloud providers still use `id:<provider_file_id>` first and then `storage_path`. Added regression coverage for both behaviors.
+**Lock impact:** none — internal. No route, schema, contract, signature, storage layout, or provider interface changed. Same-file queued lanes known at closeout: task-93014b79 (cp1252 logging across vault_upload_service/event_bus/plugin_manager) and task-86b0c6e7 (sidebar upload seam near line 769); neither overlaps the download candidate block near lines 1306-1314.
+**Verified:** `py_compile` PASS on touched Python files; pytest `tests/test_vault_zero_possession.py` 5/5 and `tests/test_vault_upload_overlay.py` 4/4; CI-mode guardrail 11/11 PASS. Isolated uvicorn runtime probe seeded a god-mode `google_drive` manifest row whose `provider_file_id` was the local vault path, downloaded `GET /api/vault/doc_yxswqzhKnxwT2yET/download` as the authenticated seeded dev user with 200 and exact bytes (IronBee trace `2ee4137641d703ad519fdbf69fdaba4c`); server log showed request start/completion and zero `Download attempt failed` lines for that vault id.
+**Pending:** none for this lane. Dropbox/OneDrive provider-id-prefix semantics outside the dev-godmode scope were not redesigned.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
