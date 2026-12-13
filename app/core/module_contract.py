@@ -156,7 +156,7 @@ class MinimumSurface(BaseModel):
     extras: list[SurfaceExtra] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _surface_reaches_goal(self) -> "MinimumSurface":
+    def _surface_reaches_goal(self) -> MinimumSurface:
         if not (self.pages or self.endpoints or self.nav):
             raise ValueError(
                 "minimum_surface declares no pages, endpoints, or nav — an "
@@ -214,7 +214,7 @@ class ModuleContract(BaseModel):
         return v
 
     @model_validator(mode="after")
-    def _input_audit_covers_inputs(self) -> "ModuleContract":
+    def _input_audit_covers_inputs(self) -> ModuleContract:
         if not self.inputs:
             return self
         input_names = {i.name for i in self.inputs}
@@ -227,7 +227,7 @@ class ModuleContract(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _user_facing_states(self) -> "ModuleContract":
+    def _user_facing_states(self) -> ModuleContract:
         user_facing = self.output_type in {"ui_state_change", "notification"}
         if user_facing and (not self.preview_state or not self.review_state):
             raise ValueError(
@@ -275,7 +275,7 @@ class ModuleContractRegistry:
                 found.append((f"app.modules.{module_dir.name}", contract_path))
         return found
 
-    def load(self) -> "ModuleContractRegistry":
+    def load(self) -> ModuleContractRegistry:
         """Load all module_contract.json files."""
         self.contracts.clear()
         for module_package, contract_path in self._discover():
