@@ -27,6 +27,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.cookie_auth import sign_user_id, verify_user_id
+from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.utc import utc_now
 from app.core.vault_paths import AUTH_FOLDER, SEMPTIFY_ROOT
 
@@ -137,7 +139,7 @@ class StatelessOAuthManager:
             return True
 
         except Exception as e:
-            logger.exception(f"Failed to store OAuth tokens in cloud storage: {e}")
+            logger.error("Failed to store OAuth tokens in cloud storage: %s", safe_exception_log_details(e))
             return False
 
     async def get_oauth_tokens(
@@ -174,7 +176,7 @@ class StatelessOAuthManager:
             return token_data
 
         except Exception as e:
-            logger.exception(f"Failed to retrieve OAuth tokens from cloud storage: {e}")
+            logger.error("Failed to retrieve OAuth tokens from cloud storage: %s", safe_exception_log_details(e))
             return None
 
     async def validate_token_with_provider(
@@ -206,7 +208,11 @@ class StatelessOAuthManager:
                 return False
 
         except Exception as e:
-            logger.exception(f"Token validation failed for provider={provider}: {e}")
+            logger.error(
+                "Token validation failed for provider=%s: %s",
+                provider,
+                safe_exception_log_details(e),
+            )
             return False
 
     async def _validate_google_token(self, access_token: str) -> bool:
@@ -380,9 +386,13 @@ class StatelessOAuthManager:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 response = await client.post(token_url, data=data)
                 if response.status_code != 200:
-                    body = response.text[:200]
-                    logger.error(f"Token refresh failed for provider={provider}: HTTP {response.status_code} - {body}")
-                    return RefreshResult(error=f"http_{response.status_code}:{body}")
+                    logger.error(
+                        "Token refresh failed for provider=%s: error_id=%s http_status=%s",
+                        provider,
+                        make_id("err"),
+                        response.status_code,
+                    )
+                    return RefreshResult(error=f"http_{response.status_code}")
                 token_data = response.json()
                 return RefreshResult(
                     access_token=token_data.get("access_token"),
@@ -390,8 +400,12 @@ class StatelessOAuthManager:
                 )
 
         except Exception as e:
-            logger.exception(f"Token refresh error for provider={provider}: {e}")
-            return RefreshResult(error=f"exception:{type(e).__name__}:{e}")
+            logger.error(
+                "Token refresh error for provider=%s: %s",
+                provider,
+                safe_exception_log_details(e),
+            )
+            return RefreshResult(error=f"exception:{type(e).__name__}")
 
     async def store_session(
         self,
@@ -431,7 +445,7 @@ class StatelessOAuthManager:
             return True
 
         except Exception as e:
-            logger.exception(f"Failed to store session in cloud storage: {e}")
+            logger.error("Failed to store session in cloud storage: %s", safe_exception_log_details(e))
             return False
 
     async def get_session(
@@ -464,7 +478,7 @@ class StatelessOAuthManager:
             return session_data
 
         except Exception as e:
-            logger.exception(f"Failed to retrieve session from cloud storage: {e}")
+            logger.error("Failed to retrieve session from cloud storage: %s", safe_exception_log_details(e))
             return None
 
     async def delete_session(
@@ -493,7 +507,7 @@ class StatelessOAuthManager:
             return True
 
         except Exception as e:
-            logger.exception(f"Failed to delete session from cloud storage: {e}")
+            logger.error("Failed to delete session from cloud storage: %s", safe_exception_log_details(e))
             return False
 
 
