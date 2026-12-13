@@ -661,6 +661,7 @@ class InsecureNoBirthLockBackend:
     def acquire(self, user_id):
         return "insecure-control-token"
 
+    # stub-detector: ignore -- control backend intentionally omits mutex release
     def release(self, user_id, token):
         return
 
