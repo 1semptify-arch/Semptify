@@ -66,6 +66,15 @@ Set `SECURITY_MODE=enforced`, a strong `SECRET_KEY`, and a real
 `DATABASE_URL` (PostgreSQL is what production uses; SQLite works for a small
 deployment).
 
+**SQLite write-contention policy.** SQLite allows exactly one writer per
+database file, so concurrent writes serialize at the file lock. Semptify
+configures every SQLite connection with a 30-second busy timeout: short lock
+waits queue instead of failing with `database is locked`. If a write cannot
+land within those 30 seconds it fails honestly — Semptify deliberately does
+not retry in a loop, because that would hide real overload. SQLite's ceiling
+is one writer; if you expect concurrent multi-worker or multi-instance write
+load, that is the signal to run PostgreSQL, which is what production uses.
+
 ### 3. Docker
 
 ```bash
