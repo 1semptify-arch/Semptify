@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,26 +17,31 @@ SYNTHETIC_CONTENT = "synthetic tenant document contents that must never persist"
 FORBIDDEN_STRINGS = (SYNTHETIC_FILENAME, SYNTHETIC_IP, SYNTHETIC_USER_AGENT, SYNTHETIC_CONTENT)
 
 
+def _close_instance_handlers(*instances):
+    closed_handler_ids = set()
+    for audit in instances:
+        audit_log_path = os.path.abspath(audit.log_file)
+        for handler in list(audit.logger.handlers):
+            if not isinstance(handler, logging.FileHandler):
+                continue
+            if os.path.abspath(handler.baseFilename) != audit_log_path:
+                continue
+            if id(handler) in closed_handler_ids:
+                continue
+            closed_handler_ids.add(id(handler))
+            audit.logger.removeHandler(handler)
+            handler.close()
+
+
 @pytest.fixture
 def isolated_audit_logger(tmp_path):
     """Give each test a file-backed AuditLogger without writing to the global audit file."""
-    audit_log_logger = logging.getLogger("semptify.audit")
-    previous_handlers = list(audit_log_logger.handlers)
-    for handler in previous_handlers:
-        audit_log_logger.removeHandler(handler)
-
     log_path = tmp_path / "audit.log"
     audit = AuditLogger(str(log_path))
     try:
         yield audit, log_path
     finally:
-        for handler in list(audit_log_logger.handlers):
-            if handler not in previous_handlers:
-                audit_log_logger.removeHandler(handler)
-                handler.close()
-        for handler in previous_handlers:
-            if handler not in audit_log_logger.handlers:
-                audit_log_logger.addHandler(handler)
+        _close_instance_handlers(audit)
 
 
 def _audit_entries(log_path: Path) -> list[dict]:
@@ -71,6 +77,15 @@ def _assert_no_sensitive_keys(value):
     elif isinstance(value, list):
         for child in value:
             _assert_no_sensitive_keys(child)
+
+
+class _CaptureHandler(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
 
 
 def test_document_upload_download_view_delete_log_scan_is_clean(isolated_audit_logger):
@@ -184,3 +199,67 @@ def test_security_and_validation_events_keep_operational_signal_without_sensitiv
     assert entries[1]["details"]["security_risk"] == "mime_mismatch"
     assert entries[1]["success"] is False
     _assert_no_sensitive_keys(entries)
+
+
+def test_isolated_instance_does_not_emit_through_shared_audit_logger(tmp_path):
+    shared_logger = logging.getLogger("semptify.audit")
+    capture = _CaptureHandler()
+    shared_logger.addHandler(capture)
+
+    log_path = tmp_path / "isolated.log"
+    audit = AuditLogger(str(log_path))
+    try:
+        audit.document_viewed("user-1", "doc-1", SYNTHETIC_FILENAME, SYNTHETIC_IP, SYNTHETIC_USER_AGENT)
+
+        assert capture.records == []
+        assert len(_audit_entries(log_path)) == 1
+    finally:
+        if capture in shared_logger.handlers:
+            shared_logger.removeHandler(capture)
+        capture.close()
+        _close_instance_handlers(audit)
+
+
+def test_repeated_instances_sharing_a_file_do_not_duplicate_lines(tmp_path):
+    log_path = tmp_path / "shared-file.log"
+    first = AuditLogger(str(log_path))
+    second = AuditLogger(str(log_path))
+    try:
+        first.document_viewed("user-1", "doc-1", SYNTHETIC_FILENAME, SYNTHETIC_IP, SYNTHETIC_USER_AGENT)
+        assert len(_audit_entries(log_path)) == 1
+
+        second.document_downloaded("user-1", "doc-1", SYNTHETIC_FILENAME, SYNTHETIC_IP, SYNTHETIC_USER_AGENT)
+        assert len(_audit_entries(log_path)) == 2
+    finally:
+        _close_instance_handlers(first, second)
+
+
+def test_default_instances_share_canonical_logger_without_stacking_file_handlers():
+    first = AuditLogger()
+    second = AuditLogger()
+
+    assert first.logger is second.logger
+    assert first.logger is logging.getLogger("semptify.audit")
+
+    audit_log_path = os.path.abspath(first.log_file)
+    matching_handlers = [
+        handler
+        for handler in first.logger.handlers
+        if isinstance(handler, logging.FileHandler) and os.path.abspath(handler.baseFilename) == audit_log_path
+    ]
+    assert len(matching_handlers) == 1
+
+
+def test_application_audit_logger_uses_canonical_logger_with_one_file_handler():
+    import app.core.audit_logger as audit_module
+
+    audit = audit_module.audit_logger
+    assert audit.logger is logging.getLogger("semptify.audit")
+
+    audit_log_path = os.path.abspath(audit.log_file)
+    matching_handlers = [
+        handler
+        for handler in audit.logger.handlers
+        if isinstance(handler, logging.FileHandler) and os.path.abspath(handler.baseFilename) == audit_log_path
+    ]
+    assert len(matching_handlers) == 1
