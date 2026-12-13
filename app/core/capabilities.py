@@ -4,9 +4,9 @@ Capability System — Per-user Feature Module Access Control
 
 Public API:
     seed_capability_defaults(user_id, role, session)  — call on first login
-    get_user_capabilities(user_id, session)            — returns set of active module_names
+    get_user_capabilities(user_id, session)            — returns set of active, unexpired module_names
     can_load_module(user_id, module_name, session)     — True if user has access
-    grant_capability(user_id, module_name, granted_by, session)
+    grant_capability(user_id, module_name, session, granted_by=None, source="admin_grant", *, expires_at=None)
     revoke_capability(user_id, module_name, session)
 
 Architecture:
@@ -19,12 +19,13 @@ Architecture:
 
 import logging
 from collections.abc import Callable
+from datetime import datetime
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.utc import utc_now
+from app.core.utc import to_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ _CACHE_TTL = 3600  # 1 hour — capability sets are stable within a session
 
 
 def _cache_key(user_id: str) -> str:
-    return f"capabilities:{user_id}"
+    return f"capabilities:v2:{user_id}"
 
 
 async def _cache_get(user_id: str) -> set[str] | None:
@@ -146,8 +147,13 @@ async def get_user_capabilities(
     session: AsyncSession,
 ) -> set[str]:
     """
-    Return the set of active module_names for a user.
+    Return the set of active, unexpired module_names for a user.
     Reads from Redis cache first; falls back to DB.
+
+    Time-limited grants are not cached: a fixed-TTL cache entry would otherwise
+    keep granting access after expires_at passes. Once every active row is
+    permanent (or every time-limited row has expired), the stable set may be
+    cached normally.
     """
     cached = await _cache_get(user_id)
     if cached is not None:
@@ -155,15 +161,22 @@ async def get_user_capabilities(
 
     from app.models.models import UserCapability
 
+    now = utc_now()
     result = await session.execute(
-        select(UserCapability.module_name).where(
+        select(UserCapability.module_name, UserCapability.expires_at).where(
             UserCapability.user_id == user_id,
-            UserCapability.is_active == True,
+            UserCapability.is_active,
+            or_(
+                UserCapability.expires_at.is_(None),
+                UserCapability.expires_at > now,
+            ),
         )
     )
-    modules = {row[0] for row in result.fetchall()}
+    rows = result.fetchall()
+    modules = {row[0] for row in rows}
 
-    await _cache_set(user_id, modules)
+    if not any(row[1] is not None for row in rows):
+        await _cache_set(user_id, modules)
     return modules
 
 
@@ -186,12 +199,26 @@ async def grant_capability(
     session: AsyncSession,
     granted_by: str | None = None,
     source: str = "admin_grant",
+    *,
+    expires_at: datetime | None = None,
 ) -> None:
     """
     Grant a capability to a user. Upserts the row (inserts or re-activates).
     Invalidates the Redis cache.
+
+    Expiry semantics are explicit on every grant:
+    - ``expires_at=None`` (the default) means a permanent grant. Regranting
+      without an expiry clears any prior time limit, even if that limit had
+      already passed.
+    - ``expires_at=<datetime>`` means a time-limited grant. Regranting with an
+      expiry replaces the prior expiry, and the row stops granting access once
+      that replacement expiry passes. Naive datetimes are treated as UTC,
+      matching ``DateTimeTZ`` storage semantics.
     """
     from app.models.models import UserCapability
+
+    normalized_expires_at = to_utc(expires_at) if expires_at is not None else None
+    now = utc_now()
 
     result = await session.execute(
         select(UserCapability).where(
@@ -205,7 +232,8 @@ async def grant_capability(
         existing.is_active = True
         existing.source = source
         existing.granted_by = granted_by
-        existing.updated_at = utc_now()
+        existing.updated_at = now
+        existing.expires_at = normalized_expires_at
     else:
         session.add(
             UserCapability(
@@ -214,8 +242,9 @@ async def grant_capability(
                 is_active=True,
                 source=source,
                 granted_by=granted_by,
-                granted_at=utc_now(),
-                updated_at=utc_now(),
+                granted_at=now,
+                updated_at=now,
+                expires_at=normalized_expires_at,
             )
         )
 
