@@ -2,7 +2,7 @@
 
 Date: 2026-12-13
 Audience: deployment and database operators
-Status: canonical for the migration chain ending at `20261212_merge_migration_heads`
+Status: canonical for the migration chain ending at `20261213_widen_package_user_ids`
 
 This document records the create-or-omit decisions that make a fresh PostgreSQL
 database reproducibly reach Alembic head, and the safe production upgrade path.
@@ -73,21 +73,31 @@ those columns because already-passed migrations do not re-run. Any cleanup of
 that drift requires a separate forward migration and caller audit; it is not
 part of this topology repair.
 
-Separate branch-ordering drift also remains outside this repair: the scratch
-head database measured `packages`, `package_attestations`,
-`package_attachments`, `mndes_exhibit_packages`, and `mndes_exhibit_items`
-with `user_id` still at `VARCHAR(24)`. Those tables are created on branches
-that the fresh topological order can reach after the parallel widening branch
-has already run, so the widening migration cannot affect them. They are not
-part of the unified-timeline/vault-manifest object set and were not changed
-here; the finding is logged as `intake-ed600c82` and `intake-a387dc67`. Any
-correction should be a new forward migration after a caller/ownership audit.
+Follow-up inspection for the branch-ordering package width drift found two
+different states. Before this correction, a fresh chain created `packages`,
+`package_attestations`, `package_attachments`, `mndes_exhibit_packages`, and
+`mndes_exhibit_items` with `user_id` at `VARCHAR(24)`: those tables are created
+on branches that the fresh topological order can reach after the parallel
+widening branch has already run. Production, by contrast, already had the two
+MNDES tables at `VARCHAR(256)` and owned by `neondb_owner`, while the older
+`packages`/`package_attestations`/`package_attachments` family was absent.
+Read-only production inspection did not write or change any database object.
+
+The caller audit found no live server-side writer for the older package table
+family and no live writer for `mndes_exhibit_items`. The MNDES service uses
+`mndes_exhibit_packages` only as a bounded legacy read/import source into the
+owner's vault overlays. Revision `20261213_widen_package_user_ids` is therefore
+the forward-only correction: it widens those five `user_id` columns to
+`VARCHAR(256)` when the tables exist, leaves fresh-chain creation order
+untouched, and no-ops for databases that never owned part of the legacy package
+surface. The findings previously logged as `intake-ed600c82` and
+`intake-a387dc67` are resolved by that revision.
 
 ## Production upgrade path
 
-Production is already downstream of every edited historical revision except the
-pending December 2026 zero-possession branch. Therefore the historical repairs
-do not re-run in production. A normal deployment should simply run:
+Production is already downstream of every edited historical revision.
+Therefore the historical repairs do not re-run in production. A normal
+deployment should simply run:
 
 ```bash
 alembic upgrade head
@@ -103,8 +113,12 @@ only the pending forward path:
 - `20261212_drop_vault_manifest` — drops the retired `unified_timeline` view if
   present, then drops the server-side document manifest tables in FK-safe
   order without `CASCADE`.
-- `20261212_merge_migration_heads` — merge-only revision establishing the
-  single current head.
+- `20261212_merge_migration_heads` — merge-only revision joining the December
+  branches.
+- `20261213_widen_package_user_ids` — widens surviving package/MNDES `user_id`
+  columns to `VARCHAR(256)` when present. In measured production this makes no
+  schema change for the absent older package family or the already-wide MNDES
+  tables, but it still must run so the database reaches the canonical head.
 
 Operational rules:
 
@@ -148,9 +162,12 @@ the public schema starts empty. It runs `alembic upgrade head`, then asserts:
 - `unified_timeline` does not exist;
 - the document-manifest table family does not exist at head;
 - `vault_items`, `incidents`, `vault_audit_logs`, and
-  `document_pipeline_index` do exist at head; and
+  `document_pipeline_index` do exist at head;
 - vault user-id and metadata column names/widths match the final widened
-  database contract.
+  database contract; and
+- `mndes_exhibit_packages`, `mndes_exhibit_items`, `packages`,
+  `package_attestations`, and `package_attachments` all use
+  `user_id VARCHAR(256)` at head.
 
 A second `alembic upgrade head` against the same migrated scratch database
 should complete as a no-op.
