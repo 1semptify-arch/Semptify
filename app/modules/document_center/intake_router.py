@@ -179,6 +179,7 @@ async def _publish_vault_processed(user_id: str, vault_id: str, doc_type: str) -
 async def _analyze_and_mark_processed(
     *,
     vault_service,
+    owner_user_id: str,
     vault_id: str,
     filename: str,
     content: bytes,
@@ -191,6 +192,7 @@ async def _analyze_and_mark_processed(
     parties = extraction_party_payloads(analysis.extraction)
     try:
         await vault_service.mark_processed(
+            owner_user_id=owner_user_id,
             vault_id=vault_id,
             extracted_data=analysis.descriptive_payload,
             parties=parties or None,
@@ -308,6 +310,7 @@ async def upload_and_process_vault_document(
     try:
         analysis = await _analyze_and_mark_processed(
             vault_service=vault_service,
+            owner_user_id=user.user_id,
             vault_id=vault_doc.vault_id,
             filename=filename,
             content=content,
@@ -359,7 +362,7 @@ async def process_existing_vault_document(
     from app.services.vault_upload_service import get_vault_service
 
     vault_service = get_vault_service()
-    doc = await vault_service.get_document(vault_id)
+    doc = await vault_service.get_document(owner_user_id=user.user_id, vault_id=vault_id)
     if doc is None or doc.user_id != user.user_id:
         raise HTTPException(status_code=404, detail="Document not found in vault")
 
@@ -368,7 +371,11 @@ async def process_existing_vault_document(
     )
     real_token, _ = await _resolve_storage_access(user, db, None, storage_provider)
 
-    content = await vault_service.get_document_content(vault_id, access_token=real_token)
+    content = await vault_service.get_document_content(
+        owner_user_id=user.user_id,
+        vault_id=vault_id,
+        access_token=real_token,
+    )
     if content is None:
         raise HTTPException(
             status_code=422,
@@ -383,6 +390,7 @@ async def process_existing_vault_document(
     try:
         analysis = await _analyze_and_mark_processed(
             vault_service=vault_service,
+            owner_user_id=user.user_id,
             vault_id=vault_id,
             filename=filename,
             content=content,

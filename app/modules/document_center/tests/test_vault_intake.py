@@ -8,7 +8,9 @@ rows are created on the production path.
 
 import asyncio
 import io
+import json
 import os
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -205,6 +207,7 @@ def test_upload_auto_preserves_response_shape_without_server_disk(tmp_path, monk
 
     assert calls["upload"]["user_id"] == "user1"
     assert calls["upload"]["content"] == LEASE_TEXT.encode()
+    assert calls["processed"]["owner_user_id"] == "user1"
     assert calls["processed"]["vault_id"] == "doc_vault_intake_test"
     assert calls["processed"]["extracted_data"]["document_type"] == "lease"
     assert "text" in calls["processed"]["extracted_data"]
@@ -213,6 +216,87 @@ def test_upload_auto_preserves_response_shape_without_server_disk(tmp_path, monk
 
     assert not (tmp_path / "data" / "intake").exists()
     assert not (tmp_path / "data" / "intake" / "documents.json").exists()
+
+
+def test_upload_auto_real_vault_service_persists_extraction_overlay(tmp_path, monkeypatch):
+    """Owner-first intake reaches the real vault.db and overlay write path."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DEPLOY_TARGET", "render_mvp")
+    cloud_root = tmp_path / "tenant_cloud"
+    monkeypatch.setenv("SEMPTIFY_LOCAL_STORAGE_ROOT", str(cloud_root))
+
+    from fastapi import UploadFile
+    from starlette.datastructures import Headers
+
+    import app.modules.document_center.intake_router as intake_router
+    import app.services.vault_upload_service as vault_upload_service
+    from app.core.vault_paths import VAULT_DB_FILE, VAULT_OVERLAY_DOCUMENTS
+    from app.services.storage.local_disk import DEV_TOKEN
+
+    service = vault_upload_service.VaultUploadService()
+    service._local_dir = cloud_root
+    monkeypatch.setattr(vault_upload_service, "get_vault_service", lambda: service)
+
+    published = []
+
+    async def fake_publish(event_type, data, user_id=None, **kwargs):
+        published.append((event_type, data, user_id, kwargs))
+
+    monkeypatch.setattr(intake_router.event_bus, "publish", fake_publish)
+
+    upload = UploadFile(
+        io.BytesIO(LEASE_TEXT.encode()),
+        filename="lease.txt",
+        headers=Headers({"content-type": "text/plain"}),
+    )
+    user = SimpleNamespace(user_id="user1", access_token=DEV_TOKEN, provider="local")
+
+    response = asyncio.run(
+        intake_router.upload_and_process_vault_document(
+            file=upload,
+            user_id=None,
+            username="tenant",
+            access_token=DEV_TOKEN,
+            storage_provider="local",
+            document_type=None,
+            description=None,
+            tags=None,
+            urgency="normal",
+            user=user,
+            db=object(),
+        )
+    )
+
+    assert response.status == "complete"
+    assert response.doc_type == "lease"
+
+    db_path = cloud_root / Path(VAULT_DB_FILE)
+    assert db_path.exists()
+    conn = sqlite3.connect(str(db_path))
+    try:
+        row = conn.execute(
+            "SELECT processed FROM documents WHERE id = ?",
+            (response.vault_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row[0] == 1
+
+    overlay_dir = cloud_root / Path(VAULT_OVERLAY_DOCUMENTS)
+    extraction_overlays = []
+    for path in overlay_dir.glob("*.json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("payload", {}).get("extraction_method") == "vault_intake_pass1":
+            extraction_overlays.append(data)
+
+    assert len(extraction_overlays) == 1
+    overlay = extraction_overlays[0]
+    assert overlay["created_by"] == "user1"
+    assert overlay["payload"]["document_type"] == "lease"
+    assert "January 15, 2026" in overlay["payload"]["text"]
+    assert published
+    assert not (tmp_path / "data" / "intake").exists()
 
 
 def test_process_vault_preserves_response_shape_without_server_disk(tmp_path, monkeypatch):
@@ -234,10 +318,12 @@ def test_process_vault_preserves_response_shape_without_server_disk(tmp_path, mo
     )
 
     class FakeVaultService:
-        async def get_document(self, vault_id):
+        async def get_document(self, owner_user_id=None, vault_id=None, **_kwargs):
+            assert owner_user_id == "user1"
             return doc if vault_id == "doc_existing" else None
 
-        async def get_document_content(self, vault_id, access_token=None):
+        async def get_document_content(self, owner_user_id=None, vault_id=None, access_token=None, **_kwargs):
+            assert owner_user_id == "user1"
             assert vault_id == "doc_existing"
             return LEASE_TEXT.encode()
 
@@ -264,6 +350,7 @@ def test_process_vault_preserves_response_shape_without_server_disk(tmp_path, mo
     assert response.status == "complete"
     assert response.doc_type == "lease"
     assert response.extracted_data["summary"]
+    assert calls["processed"]["owner_user_id"] == "user1"
     assert calls["processed"]["extracted_data"]["document_type"] == "lease"
     assert calls["events"]
     assert not (tmp_path / "data" / "intake").exists()
@@ -351,10 +438,12 @@ def test_process_vault_rejects_other_users_document(monkeypatch):
     )
 
     class FakeVaultService:
-        async def get_document(self, vault_id):
+        async def get_document(self, owner_user_id=None, vault_id=None, **_kwargs):
+            assert owner_user_id == "intruder"
+            assert vault_id == "doc_other_user"
             return doc
 
-        async def get_document_content(self, vault_id, access_token=None):
+        async def get_document_content(self, owner_user_id=None, vault_id=None, access_token=None, **_kwargs):
             raise AssertionError("must not download bytes for another user's document")
 
     monkeypatch.setattr(vault_upload_service, "get_vault_service", lambda: FakeVaultService())
@@ -391,10 +480,14 @@ def test_process_vault_extraction_failure_is_structured_422(monkeypatch):
     )
 
     class FakeVaultService:
-        async def get_document(self, vault_id):
+        async def get_document(self, owner_user_id=None, vault_id=None, **_kwargs):
+            assert owner_user_id == "user1"
+            assert vault_id == "doc_bad_scan"
             return doc
 
-        async def get_document_content(self, vault_id, access_token=None):
+        async def get_document_content(self, owner_user_id=None, vault_id=None, access_token=None, **_kwargs):
+            assert owner_user_id == "user1"
+            assert vault_id == "doc_bad_scan"
             return b"image-bytes"
 
     async def fail_analysis(content, mime_type, filename):

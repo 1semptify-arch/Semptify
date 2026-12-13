@@ -239,9 +239,12 @@ async def test_reprocess_sanitizes_legacy_payload_before_requeue(monkeypatch):
 
     monkeypatch.setattr(dc_router, "_get_pipeline_row", fake_get_pipeline_row)
 
+    expected_vault_id = vault_id
+
     class FakeVaultService:
-        async def get_document(self, requested_vault_id):
-            assert requested_vault_id == vault_id
+        async def get_document(self, owner_user_id=None, vault_id=None, **_kwargs):
+            assert owner_user_id == user_id
+            assert vault_id == expected_vault_id
             return SimpleNamespace(user_id=user_id)
 
     import app.services.vault_upload_service as vault_upload_module

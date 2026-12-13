@@ -717,7 +717,7 @@ async def dc_reprocess_deep_ocr(vault_id: str, request: Request) -> JSONResponse
 
         vault_service = get_vault_service()
 
-        doc = await vault_service.get_document(user_id, vault_id)
+        doc = await vault_service.get_document(owner_user_id=user_id, vault_id=vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:
