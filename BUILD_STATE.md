@@ -1,3 +1,29 @@
+## Session — 2026-12-13 — Capture upload-zone multipart contract repaired (crew-backend, task task-849c1c86)
+
+### Guardrail Engine Run — 2026-12-13T04:25:06+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **phase0_freeze_check**: PASS — Production control-plane freeze and event receipt hygiene ratchets hold.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Changed:** `design-system/components/function-groups/capture/upload-zone.html` now appends every selected file as a repeated `files` multipart part, matching the existing `POST /api/components/capture/upload` `list[UploadFile] = File(...)` contract. Added `tests/test_capture_upload_zone_contract.py` with component-source, positive repeated-field success, unauthenticated failure-path, and negative indexed-field coverage.
+
+**Lock impact:** none — the endpoint schema and registered modular-component contract did not change; the canonical component now satisfies the existing lock. Do not copy the old `file_<index>` shape into new callers.
+
+**Verified:** `py_compile` clean for `app/modules/components/router.py` and `tests/test_capture_upload_zone_contract.py`; pytest `tests/test_capture_upload_zone_contract.py -q --no-cov` 4/4 passed; guardrail engine 11/11 checks passed in 30.19s. Because the components router is currently inactive dev scaffolding in `product_manifest.py`, runtime verification used an isolated uvicorn harness on registered port 8025 that mounted the real components router rather than activating it in the product manifest. IronBee browser loaded the exact rendered capture component, used the real file input with two browser-selected `.txt` files, and captured the component-generated multipart body before sending: two repeated `files` parts plus `metadata`, no indexed `file_N` parts. The browser received `Processed 2 files successfully`, emitted `capture-upload-success` with both processed files/provider `google_drive`, and reached the endpoint server-side (`Capture upload event from capture_upload_live: 2 files`, two `Document created` lines, and workspace-stage log lines in the harness log). Browser console capture was empty. IronBee backend protocol verification against the same live harness showed repeated `files` parts without auth reaching the real storage-not-connected failure branch (`success: false`, `redirect_to: /storage/providers`, HTTP 200) instead of request parsing, while indexed `file_0`/`file_1` parts returned HTTP 422 with missing `body.files`. The harness was stopped and port 8025 confirmed free.
+
+**Pending/caveats:** no live production host currently renders this inactive modular-component family, so browser verification used a same-origin harness page rendering the exact component rather than a natural host page. The endpoint's authenticated path currently simulates document creation rather than writing to a real cloud provider when no OAuth token is present; this task proves multipart parsing/endpoint reachability and the success/failure branches, not storage durability. An adjacent dependency-pattern sanity run of `tests/test_vault_sidebar_upload_contract.py` was 2/3 because the pre-existing vault test still expects raw `filename` keys that the later sanitized sidebar error contract intentionally removed; logged as `intake-4b994044`, not fixed here. Adjacent capture/sidebar response-semantics and prototype issues remain intake-owned (`intake-0b8db9d9`, `intake-3ea94835`, `intake-b5389c0d`) and were not scope-expanded here.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
