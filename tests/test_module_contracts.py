@@ -391,6 +391,56 @@ class TestMinimumSurface:
 
 
 # ---------------------------------------------------------------------------
+# derivation_freeze schema (task-25d3a341)
+# ---------------------------------------------------------------------------
+class TestDerivationFreeze:
+    def _base(self):
+        return {
+            "module_name": "M",
+            "layout": "L",
+            "output_type": "other",
+            "output_how": "h",
+            "output_where": "w",
+            "output_why": "y",
+            "process_description": "p",
+            "process_context": "c",
+        }
+
+    def test_optional_absent(self):
+        from app.core.module_contract import ModuleContract
+
+        c = ModuleContract.model_validate(self._base())
+        assert c.derivation_freeze is None
+
+    def test_valid_freeze_accepted(self):
+        from app.core.module_contract import ModuleContract
+
+        data = self._base()
+        data["derivation_freeze"] = {
+            "layout": "Hand-authored page documentation; derivation would destroy it.",
+            "inputs": "Conceptual module-level inputs documented instead of FGC parameters.",
+        }
+        c = ModuleContract.model_validate(data)
+        assert c.derivation_freeze["layout"].startswith("Hand-authored")
+
+    def test_unknown_field_rejected(self):
+        from app.core.module_contract import ModuleContract
+
+        data = self._base()
+        data["derivation_freeze"] = {"output_why": "not a derivable field"}
+        with pytest.raises(Exception, match="derivable fields"):
+            ModuleContract.model_validate(data)
+
+    def test_empty_reason_rejected(self):
+        from app.core.module_contract import ModuleContract
+
+        data = self._base()
+        data["derivation_freeze"] = {"layout": "   "}
+        with pytest.raises(Exception, match="non-empty reason"):
+            ModuleContract.model_validate(data)
+
+
+# ---------------------------------------------------------------------------
 # Canonical vault-root contract copy
 # ---------------------------------------------------------------------------
 class TestVaultInitContractDescription:

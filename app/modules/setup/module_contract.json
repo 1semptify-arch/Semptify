@@ -1,15 +1,67 @@
 {
   "module_name": "Setup",
-  "layout": "app/modules/setup/ — 15 registered function groups (setup_check_setup_needed, setup_skip_setup, setup_reset_setup, setup_setup_status, setup_save_profile, setup_profile, setup_save_case_info, setup_case_info, setup_configure_storage, setup_storage_config, setup_upload_document, setup_uploaded_documents, setup_process_all_documents, setup_complete_setup, setup_setup_summary). Derived record: page layout not yet described.",
-  "inputs": [],
-  "input_audit": [],
+  "layout": "app/modules/setup/ — 16 registered function groups (setup_check_setup_needed, setup_skip_setup, setup_reset_setup, setup_setup_status, setup_save_profile, setup_profile, setup_save_case_info, setup_case_info, setup_configure_storage, setup_storage_config, setup_upload_document, setup_uploaded_documents, setup_process_all_documents, setup_complete_setup, setup_setup_summary, setup_wizard_save_step). Derived record: page layout not yet described.",
+  "inputs": [
+    {
+      "name": "case_title",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "name",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "role",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "situation",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "step",
+      "type": "field",
+      "required": true
+    }
+  ],
+  "input_audit": [
+    {
+      "input_name": "case_title",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "name",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "role",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "situation",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "step",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    }
+  ],
   "preview_state": null,
   "review_state": null,
   "output_type": "other",
-  "output_how": "Registered function groups return named outputs (result) via the module's routes/services.",
-  "output_where": "app.modules.setup function outputs",
+  "output_how": "Registered function groups return named outputs (case_id?, result, status) via the module's routes/services.",
+  "output_where": "/api/setup/case, /api/setup/check, /api/setup/complete, /api/setup/documents, /api/setup/documents/process, /api/setup/documents/upload, /api/setup/profile, /api/setup/reset, /api/setup/skip, /api/setup/status, /api/setup/storage, /api/setup/summary, /setup (prefixes: /api/setup, /setup)",
   "output_why": "Serves the Setup functions declared in its FunctionGroupContracts.",
-  "process_description": "Public endpoint - no auth required. Skip setup wizard (for development/demo mode). POST /reset GET /status POST /profile GET /profile POST /case GET /case POST /storage GET /storage POST /documents/upload GET /documents POST /documents/process POST /complete GET /summary",
+  "process_description": "Public endpoint - no auth required. Skip setup wizard (for development/demo mode). POST /reset GET /status POST /profile GET /profile POST /case GET /case POST /storage GET /storage POST /documents/upload GET /documents POST /documents/process POST /complete GET /summary CANONICAL first-run wizard persistence — POST /setup (page route in app/main.py). Step 1 confirms storage; step 2 writes the profile to the user's vault (VAULT_PROFILE_FILE); step 3 creates the first case via incident_store.create_incident + CASE_DATA overlay and marks setup complete. Auth: yellow_access — persistence requires a connected vault by design.",
   "process_context": "Derived record. Invoked via the setup module's registered routes and dependencies.",
   "narrative_events": []
 }

@@ -1,16 +1,36 @@
 {
   "module_name": "Admin Api",
-  "layout": "app/modules/admin_api/ — 1 registered function groups (admin_operations). Derived record: page layout not yet described.",
+  "layout": "app/modules/admin_api/ — 2 registered function groups (admin_operations, admin_public_voice_review). Derived record: page layout not yet described.",
   "inputs": [
     {
+      "name": "action",
+      "type": "field",
+      "required": true
+    },
+    {
       "name": "level",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "response_text",
       "type": "field",
       "required": false
     }
   ],
   "input_audit": [
     {
+      "input_name": "action",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
       "input_name": "level",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "response_text",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     }
@@ -18,10 +38,10 @@
   "preview_state": null,
   "review_state": null,
   "output_type": "other",
-  "output_how": "Registered function groups return named outputs (result) via the module's routes/services.",
-  "output_where": "/admin/api/logs/level, /admin/api/verify (prefixes: /admin/api)",
+  "output_how": "Registered function groups return named outputs (pending, result) via the module's routes/services.",
+  "output_where": "/admin/api/logs/level, /admin/api/public-forms/pending, /admin/api/public-forms/stories/{story_id}, /admin/api/public-forms/tool-requests/{request_id}, /admin/api/public-forms/voice-posts/{post_id}, /admin/api/verify (prefixes: /admin/api, /admin/api/public-forms)",
   "output_why": "Serves the Admin Api functions declared in its FunctionGroupContracts.",
-  "process_description": "Elevated admin maintenance endpoints under /admin/api. PUT /admin/api/logs/level sets the runtime log level. POST /admin/api/verify runs registry sync and verification. Both require a valid admin elevation cookie.",
+  "process_description": "Elevated admin maintenance endpoints under /admin/api. PUT /admin/api/logs/level sets the runtime log level. POST /admin/api/verify runs registry sync and verification. Both require a valid admin elevation cookie. Review-and-respond lane backing /admin/public-voice. GET /admin/api/public-forms/pending lists voice posts, tool requests, and tenant stories awaiting review plus recent published items. POST .../voice-posts/{id}, .../tool-requests/{id}, and .../stories/{id} publish, answer, decline, or unpublish. All require a valid admin elevation cookie.",
   "process_context": "Derived record. Invoked via the admin_api module's registered routes and dependencies.",
   "narrative_events": []
 }

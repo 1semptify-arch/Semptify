@@ -1,6 +1,6 @@
 {
   "module_name": "Vault",
-  "layout": "app/modules/vault/ — 16 registered function groups (vault_upload, vault_folders, vault_list_documents, vault_download_document, vault_get_certificate, vault_delete_document, vault_init, vault_verify, vault_status, vault_sidebar_files, vault_sidebar_upload, vault_sidebar_stats, vault_sidebar_search, vault_upload_envelope, vault_ingestion, vault_search). Derived record: page layout not yet described.",
+  "layout": "app/modules/vault/ — 17 registered function groups (vault_upload, vault_folders, vault_list_documents, vault_download_document, vault_preview_document, vault_get_certificate, vault_delete_document, vault_init, vault_verify, vault_status, vault_sidebar_files, vault_sidebar_upload, vault_sidebar_stats, vault_sidebar_search, vault_upload_envelope, vault_ingestion, vault_search). Derived record: page layout not yet described.",
   "inputs": [
     {
       "name": "access_token",
@@ -48,6 +48,11 @@
       "required": true
     },
     {
+      "name": "page",
+      "type": "field",
+      "required": false
+    },
+    {
       "name": "provider",
       "type": "field",
       "required": true
@@ -66,6 +71,11 @@
       "name": "request",
       "type": "field",
       "required": true
+    },
+    {
+      "name": "scale",
+      "type": "field",
+      "required": false
     },
     {
       "name": "search_criteria",
@@ -135,6 +145,11 @@
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     },
     {
+      "input_name": "page",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
       "input_name": "provider",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
@@ -151,6 +166,11 @@
     },
     {
       "input_name": "request",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "scale",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     },
