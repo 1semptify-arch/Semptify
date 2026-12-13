@@ -421,7 +421,6 @@ class UrgentDocumentResponse(BaseModel):
 @router.post("/process", response_model=UnifiedUploadResponse)
 async def process_document(
     vault_id: str = Form(..., description="Vault document ID (already uploaded to vault)"),
-    case_number: str | None = Form(None, description="Ephemeral case-number hint for this processing pass"),
     user: StorageUser = Depends(yellow_access),
     db: AsyncSession = Depends(get_db),
 ):
@@ -443,7 +442,9 @@ async def process_document(
 
     Note: vault upload auto-registers documents with a SEM registry ID. There is
     no server-side case/IP enrichment step — privacy containment keeps case
-    associations in the tenant's own vault overlays.
+    associations in the tenant's own vault overlays. Case numbers are derived
+    only when they appear in the document text; this endpoint has no
+    caller-supplied case-number field.
 
     Upload first: POST /api/vault/upload → returns vault_id
     Then process: POST /api/documents/process with vault_id
@@ -663,7 +664,7 @@ async def process_document(
                 key_parties=doc.key_parties,
                 key_amounts=doc.key_amounts,
                 key_terms=doc.key_terms,
-                case_numbers=[case_number] if case_number else [],
+                case_numbers=(doc.intelligence_result or {}).get("extracted_data", {}).get("case_numbers", []),
                 law_references=doc.law_references,
                 matched_statutes=matched_statutes,
                 urgency_level=urgency_level,

@@ -162,7 +162,7 @@ async def test_documents_process_writes_no_server_side_tenant_content(godmode_cl
 
     response = await client.post(
         "/api/documents/process",
-        data={"vault_id": vault_id, "case_number": "CASE-ZP-78"},
+        data={"vault_id": vault_id},
     )
     assert response.status_code == 200, response.text
     body = response.json()
