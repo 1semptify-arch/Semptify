@@ -24,7 +24,7 @@ register_function_group(
         module="capabilities",
         group_name="capabilities_grant",
         title="Capabilities Grant Module (SSOT)",
-        description="CANONICAL grant a module to a user. Admin-only. Adds the module to the user's enabled list.",
+        description="CANONICAL grant a module to a user. Admin-only. Adds the module to the user's enabled list as a permanent grant and clears any prior expiry.",
         inputs=("user_id", "module_name"),
         outputs=("success",),
         dependencies=("app.modules.capabilities.router",),
