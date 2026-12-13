@@ -13,26 +13,21 @@ os.environ.setdefault("SECURITY_MODE", "open")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from app.core.log_redaction import safe_exception_log_details
-from app.core.vault_paths import VAULT_CERTIFICATES
 
 # importlib.import_module returns the module object. `from app.modules.vault
 # import router` resolves the package attribute, which is the APIRouter.
 vault_router = importlib.import_module("app.modules.vault.router")
 
 SENSITIVE_FILENAME = "secret tenant lease.txt"
-SENSITIVE_CERTIFICATE_NAME = "certificate for secret tenant lease.json"
 PROVIDER_HOST = "storage-provider.invalid"
 DOCUMENT_STORAGE_PATH = "Semptify5.0/Vault/documents/doc_valid.txt"
 RAW_LIST_ERROR = (
     f"provider path /private/tenant/{SENSITIVE_FILENAME} host={PROVIDER_HOST} "
     "failure-marker=RAW-LIST-SECRET"
-)
-RAW_CERT_ERROR = (
-    f"certificate backend read /private/tenant/{SENSITIVE_FILENAME} host={PROVIDER_HOST} "
-    "failure-marker=RAW-CERT-SECRET"
 )
 RAW_DOWNLOAD_ERROR = (
     f"download failed for {DOCUMENT_STORAGE_PATH} host={PROVIDER_HOST} "
@@ -40,7 +35,6 @@ RAW_DOWNLOAD_ERROR = (
 )
 RAW_SENTINELS = (
     "RAW-LIST-SECRET",
-    "RAW-CERT-SECRET",
     "RAW-DOWNLOAD-SECRET",
 )
 
@@ -55,25 +49,52 @@ def _user():
     return SimpleNamespace(user_id="GUtest1234", provider="google_drive", access_token="token")
 
 
-def _patch_storage(monkeypatch, storage):
-    monkeypatch.setattr(vault_router, "get_provider", lambda provider, access_token: storage)
+def _patch_vault_service(monkeypatch, service):
+    monkeypatch.setattr(vault_router, "HAS_VAULT_SERVICE", True)
+    monkeypatch.setattr(vault_router, "get_vault_service", lambda: service)
 
 
-def _certificate(**overrides):
-    cert = {
-        "document_id": "doc_valid123",
-        "original_filename": "ordinary.txt",
-        "storage_path": DOCUMENT_STORAGE_PATH,
+def _forbid_legacy_certificate_storage(monkeypatch):
+    def forbidden_get_provider(*args, **kwargs):
+        raise AssertionError("export used the pre-teardown certificate storage seam")
+
+    monkeypatch.setattr(vault_router, "get_provider", forbidden_get_provider)
+
+
+def _build_export_test_app():
+    from app.core.config import get_settings
+    from app.core.database import get_db
+    from app.core.security import yellow_access
+
+    app = FastAPI()
+    app.include_router(vault_router.router, prefix="/api/vault")
+
+    async def fake_db():
+        yield None
+
+    app.dependency_overrides[get_settings] = lambda: SimpleNamespace()
+    app.dependency_overrides[yellow_access] = _user
+    app.dependency_overrides[get_db] = fake_db
+    return app
+
+
+def _vault_doc(vault_id="doc_valid123", filename="ordinary.txt", storage_path=DOCUMENT_STORAGE_PATH, **overrides):
+    values = {
+        "vault_id": vault_id,
+        "filename": filename,
+        "storage_path": storage_path,
         "mime_type": "text/plain",
         "uploaded_at": "2026-01-01T00:00:00+00:00",
         "file_size": 11,
+        "document_type": "other",
+        "certificate_id": f"cert_{vault_id}",
     }
-    cert.update(overrides)
-    return cert
+    values.update(overrides)
+    return SimpleNamespace(**values)
 
 
 def _assert_no_sensitive_log_material(log_text: str) -> None:
-    for raw_value in (SENSITIVE_FILENAME, SENSITIVE_CERTIFICATE_NAME, PROVIDER_HOST, DOCUMENT_STORAGE_PATH, *RAW_SENTINELS):
+    for raw_value in (SENSITIVE_FILENAME, PROVIDER_HOST, DOCUMENT_STORAGE_PATH, *RAW_SENTINELS):
         assert raw_value not in log_text
     assert "Traceback" not in log_text
     assert "traceback" not in log_text
@@ -115,13 +136,15 @@ def test_safe_exception_log_details_excludes_exception_messages():
 
 
 @pytest.mark.asyncio
-async def test_export_certificate_list_failure_is_sanitized_and_response_stays_generic(monkeypatch, caplog):
-    class ListFailingStorage:
-        async def list_files(self, path):
-            assert path == VAULT_CERTIFICATES
+async def test_export_manifest_list_failure_is_sanitized_and_response_stays_generic(monkeypatch, caplog):
+    class ListFailingVaultService:
+        async def get_user_documents(self, user_id, *, access_token=None):
+            assert user_id == "GUtest1234"
+            assert access_token == "token"
             raise RuntimeError(RAW_LIST_ERROR)
 
-    _patch_storage(monkeypatch, ListFailingStorage())
+    _patch_vault_service(monkeypatch, ListFailingVaultService())
+    _forbid_legacy_certificate_storage(monkeypatch)
 
     with caplog.at_level(logging.ERROR, logger="app.modules.vault.router"):
         with pytest.raises(HTTPException) as exc_info:
@@ -132,66 +155,31 @@ async def test_export_certificate_list_failure_is_sanitized_and_response_stays_g
 
     log_text = caplog.text
     _assert_no_sensitive_log_material(log_text)
-    assert "export: failed to list certificates" in log_text
+    assert "export: failed to list vault documents" in log_text
     assert "exception_type=RuntimeError" in log_text
     assert "error_id=err_" in log_text
 
 
 @pytest.mark.asyncio
-async def test_export_certificate_download_failure_omits_certificate_filename_and_export_continues(monkeypatch, caplog):
-    class CertSkippingStorage:
-        async def list_files(self, path):
-            assert path == VAULT_CERTIFICATES
-            return [SimpleNamespace(name=SENSITIVE_CERTIFICATE_NAME), SimpleNamespace(name="valid.json")]
-
-        async def download_file(self, path):
-            if path.endswith(SENSITIVE_CERTIFICATE_NAME):
-                raise TimeoutError(RAW_CERT_ERROR)
-            if path.endswith("/valid.json"):
-                return json.dumps(_certificate()).encode("utf-8")
-            if path == DOCUMENT_STORAGE_PATH:
-                return b"document data"
-            raise AssertionError(f"unexpected download path: {path}")
-
-    _patch_storage(monkeypatch, CertSkippingStorage())
-
-    with caplog.at_level(logging.WARNING, logger="app.modules.vault.router"):
-        response = await vault_router.export_vault_zip(user=_user(), settings=SimpleNamespace(), db=object())
-
-    assert response.status_code == 200
-    assert response.media_type == "application/zip"
-    assert response.headers["X-Export-Count"] == "1"
-
-    body = await _streaming_body(response)
-    members, manifest = _zip_members(body)
-    assert members == {"ordinary.txt", "manifest.json"}
-    assert manifest["total_documents"] == 1
-    assert manifest["included"] == 1
-    assert manifest["failed"] == 0
-    assert manifest["documents"][0]["status"] == "included"
-
-    log_text = caplog.text
-    _assert_no_sensitive_log_material(log_text)
-    assert "export: skipping certificate" in log_text
-    assert "exception_type=TimeoutError" in log_text
-    assert "error_id=err_" in log_text
-
-
-@pytest.mark.asyncio
 async def test_export_document_download_failure_is_sanitized_and_manifest_marks_failure(monkeypatch, caplog):
-    class DocumentDownloadFailingStorage:
-        async def list_files(self, path):
-            assert path == VAULT_CERTIFICATES
-            return [SimpleNamespace(name="valid.json")]
+    bad_doc = _vault_doc(
+        vault_id="doc_bad1234",
+        filename=SENSITIVE_FILENAME,
+        storage_path=DOCUMENT_STORAGE_PATH,
+    )
 
-        async def download_file(self, path):
-            if path.endswith("/valid.json"):
-                return json.dumps(_certificate()).encode("utf-8")
-            if path == DOCUMENT_STORAGE_PATH:
-                raise OSError(RAW_DOWNLOAD_ERROR)
-            raise AssertionError(f"unexpected download path: {path}")
+    class DownloadFailingVaultService:
+        async def get_user_documents(self, user_id, *, access_token=None):
+            assert user_id == "GUtest1234"
+            assert access_token == "token"
+            return [bad_doc]
 
-    _patch_storage(monkeypatch, DocumentDownloadFailingStorage())
+        async def get_document_content(self, owner_user_id, vault_id, access_token=None):
+            assert (owner_user_id, vault_id, access_token) == ("GUtest1234", bad_doc.vault_id, "token")
+            raise OSError(RAW_DOWNLOAD_ERROR)
+
+    _patch_vault_service(monkeypatch, DownloadFailingVaultService())
+    _forbid_legacy_certificate_storage(monkeypatch)
 
     with caplog.at_level(logging.WARNING, logger="app.modules.vault.router"):
         response = await vault_router.export_vault_zip(user=_user(), settings=SimpleNamespace(), db=object())
@@ -206,11 +194,75 @@ async def test_export_document_download_failure_is_sanitized_and_manifest_marks_
     assert manifest["total_documents"] == 1
     assert manifest["included"] == 0
     assert manifest["failed"] == 1
-    assert manifest["documents"][0]["document_id"] == "doc_valid123"
+    assert manifest["documents"][0]["document_id"] == bad_doc.vault_id
     assert manifest["documents"][0]["status"] == "failed_to_download"
+    assert manifest["documents"][0]["storage_path_present"] is True
 
     log_text = caplog.text
     _assert_no_sensitive_log_material(log_text)
-    assert "export: could not download doc_valid123" in log_text
+    assert "export: could not download doc_bad1234" in log_text
+    assert "exception_type=OSError" in log_text
+    assert "error_id=err_" in log_text
+
+
+@pytest.mark.asyncio
+async def test_export_document_download_failure_is_sanitized_and_export_continues(monkeypatch, caplog):
+    good_doc = _vault_doc(
+        vault_id="doc_good1234",
+        filename="ordinary.txt",
+        storage_path="Semptify5.0/Vault/documents/doc_good1234.txt",
+    )
+    bad_doc = _vault_doc(
+        vault_id="doc_bad1234",
+        filename=SENSITIVE_FILENAME,
+        storage_path=DOCUMENT_STORAGE_PATH,
+    )
+
+    class MixedDownloadVaultService:
+        def __init__(self):
+            self.content_calls = []
+
+        async def get_user_documents(self, user_id, *, access_token=None):
+            assert user_id == "GUtest1234"
+            assert access_token == "token"
+            return [good_doc, bad_doc]
+
+        async def get_document_content(self, owner_user_id, vault_id, access_token=None):
+            self.content_calls.append((owner_user_id, vault_id, access_token))
+            if vault_id == bad_doc.vault_id:
+                raise OSError(RAW_DOWNLOAD_ERROR)
+            return b"document data"
+
+    service = MixedDownloadVaultService()
+    _patch_vault_service(monkeypatch, service)
+    _forbid_legacy_certificate_storage(monkeypatch)
+
+    app = _build_export_test_app()
+    with caplog.at_level(logging.WARNING, logger="app.modules.vault.router"):
+        with TestClient(app) as client:
+            response = client.get("/api/vault/export")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    assert response.headers["X-Export-Count"] == "2"
+    assert service.content_calls == [
+        ("GUtest1234", good_doc.vault_id, "token"),
+        ("GUtest1234", bad_doc.vault_id, "token"),
+    ]
+
+    members, manifest = _zip_members(response.content)
+    assert members == {"ordinary.txt", "manifest.json"}
+    assert manifest["total_documents"] == 2
+    assert manifest["included"] == 1
+    assert manifest["failed"] == 1
+
+    entries = {entry["document_id"]: entry for entry in manifest["documents"]}
+    assert entries[good_doc.vault_id]["status"] == "included"
+    assert entries[bad_doc.vault_id]["status"] == "failed_to_download"
+    assert entries[bad_doc.vault_id]["storage_path_present"] is True
+
+    log_text = caplog.text
+    _assert_no_sensitive_log_material(log_text)
+    assert "export: could not download doc_bad1234" in log_text
     assert "exception_type=OSError" in log_text
     assert "error_id=err_" in log_text
