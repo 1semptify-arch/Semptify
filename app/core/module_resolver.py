@@ -31,6 +31,7 @@ Usage:
     # allowed = {"app.modules.vault.router", "app.modules.timeline.router", ...}
 """
 
+import hashlib
 import logging
 from collections.abc import Iterable
 
@@ -164,9 +165,31 @@ async def resolve_modules(
     return resolved
 
 
-def _cache_key(user_id: str) -> str:
-    """Build Redis cache key for a user's resolved module set."""
-    return f"module_resolver:{user_id}"
+def _cache_key(
+    user_id: str,
+    role: str,
+    jurisdiction: str | None,
+    gates: Iterable[str],
+    device: str | None = None,
+) -> str:
+    """Build a Redis cache key for one user plus resolution context.
+
+    Role, jurisdiction, gates, and device all change the resolved set. They must
+    be part of the key; a user-only key would serve stale visibility after an
+    onboarding gate or role change even when no explicit invalidation hook ran.
+    The context fingerprint keeps provider/user-controlled values out of the key
+    suffix while remaining deterministic across workers.
+    """
+    context = "\x1f".join(
+        (
+            role,
+            jurisdiction or "",
+            device or "",
+            "\x1e".join(sorted(set(gates))),
+        )
+    )
+    fingerprint = hashlib.sha256(context.encode("utf-8")).hexdigest()[:20]
+    return f"module_resolver:{user_id}:{fingerprint}"
 
 
 async def resolve_modules_for_user(
@@ -178,7 +201,8 @@ async def resolve_modules_for_user(
 ) -> set[str]:
     """Resolve modules for a specific user with Redis caching.
 
-    Cache TTL is 5 minutes. Cache is invalidated on:
+    Cache TTL is 5 minutes. Cache entries are keyed by user plus resolution
+    context and are invalidated on:
       - role switch
       - gate change
       - admin flag change
@@ -186,17 +210,18 @@ async def resolve_modules_for_user(
 
     Falls back to uncached resolution if Redis is unavailable.
     """
+    gates_set = set(gates)
     try:
         from app.core.redis_client import get_redis
 
         redis = await get_redis()
         if redis is not None:
-            cache_key = _cache_key(user_id)
+            cache_key = _cache_key(user_id, role, jurisdiction, gates_set, device)
             cached = await redis.get(cache_key)
             if cached:
                 return set(cached.split(","))
             # Cache miss — resolve and store
-            resolved = await resolve_modules(role, jurisdiction, gates, device)
+            resolved = await resolve_modules(role, jurisdiction, gates_set, device)
             if resolved:
                 await redis.set(
                     cache_key,
@@ -211,7 +236,7 @@ async def resolve_modules_for_user(
         )
 
     # Fallback — no cache
-    return await resolve_modules(role, jurisdiction, gates, device)
+    return await resolve_modules(role, jurisdiction, gates_set, device)
 
 
 async def invalidate_user_cache(user_id: str) -> None:
@@ -228,7 +253,8 @@ async def invalidate_user_cache(user_id: str) -> None:
 
         redis = await get_redis()
         if redis is not None:
-            await redis.delete(_cache_key(user_id))
+            async for key in redis.scan_iter(match=f"module_resolver:{user_id}:*"):
+                await redis.delete(key)
     except Exception as e:
         logger.warning(
             "ModuleResolver: failed to invalidate cache for %s: %s",

@@ -83,7 +83,10 @@ async def _cache_invalidate(user_id: str) -> None:
             return
         await redis.delete(_cache_key(user_id))
     except Exception as exc:
-        logger.debug("Capability cache invalidation skipped: %s", exc)
+        logger.warning(
+            "Capability cache invalidation failed; cached capabilities may be stale until TTL: %s",
+            type(exc).__name__,
+        )
 
 
 # =============================================================================
@@ -402,17 +405,26 @@ async def detach_overlay(
     """
     Admin removes the overlay from a user's session.
     The user immediately loses the temporary modules.
+
+    Raises RuntimeError when Redis cannot confirm the delete. Returning success
+    in that case would be dishonest: the overlay key could become visible again
+    when Redis recovers and silently re-grant temporary modules.
     """
     try:
         from app.core.redis_client import get_redis
 
         redis = await get_redis()
-        if redis is None:
-            return
+    except Exception as exc:
+        raise RuntimeError(f"Failed to detach overlay: {exc}") from exc
+
+    if redis is None:
+        raise RuntimeError("Redis unavailable — overlay detach cannot be confirmed")
+
+    try:
         await redis.delete(_overlay_key(target_user_id))
         logger.info("Overlay detached: target=%s by=%s", target_user_id[:6], detached_by[:6])
     except Exception as exc:
-        logger.warning("Overlay detach skipped: %s", exc)
+        raise RuntimeError(f"Failed to detach overlay: {exc}") from exc
 
 
 async def get_overlay_modules(target_user_id: str) -> list[str]:
