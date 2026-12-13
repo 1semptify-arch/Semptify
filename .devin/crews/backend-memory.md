@@ -1,0 +1,6 @@
+# Backend crew memory
+
+- 2026-12-13 — When repairing SDK routing, search canonical domain nouns (`court_case`, `mapping`) as well as the SDK method name: Case Builder looked plausible but deliberately strips court-case management fields, while External Mappings owns the tenant-vault court-case detail overlay. Read the persistence payload before choosing the "direct" API.
+- 2026-12-13 — SDK end-to-end tests are much stronger when they seed `security.ACTIVE_SESSIONS` with a real `StoredSession` and let `get_current_user` resolve the Bearer token; dependency-overriding auth would have missed whether the SDK's `Authorization` header actually works. Dev god-mode plus `SEMPTIFY_LOCAL_STORAGE_ROOT` gives a real local-disk vault probe without OAuth.
+- 2026-12-13 — Store-level tests did not catch External Mappings router attribute typos because the Pydantic route models use correct `semptify_*` fields while several handlers read nonexistent `septify_*` attributes; endpoint-level exercise is required for every create route, not just service tests.
+- 2026-12-13 — The guardrail stub detector treats test doubles with bare `return []` or `pass` bodies as real stubs. Give fakes minimal behavior/state (even if the path is unused) before running `CI=true python tools/guardrail_engine.py`.
