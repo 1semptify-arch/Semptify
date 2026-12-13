@@ -1,3 +1,33 @@
+## Session — 2026-12-13 — Vault sidebar upload outcomes honest (swe-2, task task-d767d389)
+
+### Guardrail Engine Run — 2026-12-13T05:08:53+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **phase0_freeze_check**: PASS — Production control-plane freeze and event receipt hygiene ratchets hold.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Changed:**
+- `/api/vault/sidebar/upload` now derives `success` and `message` from stored/error counts instead of request completion: zero stored files returns `success: false` with `No files were uploaded`; a mixed batch returns `success: false` with an accurate partial count; only an all-files-stored batch returns `success: true`.
+- `StorageAuthError` is classified into the existing authentication-required path; the HTTP 401 reconnect envelope (`error`, `message`, `redirect_url`, `needs_reconnect`) is unchanged. Per-file validation/storage failure entries remain sanitized and use `file_index`/`error_id`, not tenant filenames or raw provider details.
+- `vault-sidebar-clean.html` now computes uploaded, reported-error, and unreported counts; renders success only when every selected file was stored; renders warning/error outcomes for partial/zero uploads; names rejected files by mapping server `file_index` back to the browser-local `File` object; and no longer contains the blanket `Upload successful!` path. Failure/partial messages use `role="alert"` and remain visible longer than success confirmations.
+- Dynamic file-row icon path data is valid SVG and constrained to 32px so repaired icons do not take over the sidebar grid.
+
+**Lock impact:** `/api/vault/sidebar/upload` failure and partial-upload response semantics changed. HTTP 200 still means the multipart request was processed, but `success` is now a count-based all-files-stored signal; callers that need per-file truth must inspect `files` and `errors`. The full-success response shape and auth reconnect envelope are unchanged, and no route or multipart schema changed. In-flight vault sidebar clients/tests must rebase onto count-based semantics rather than treating any completed request as success. Static decorative SVG defects outside the scoped dynamic file-row icons were intake-logged as `intake-55d6799e`, not fixed here.
+
+**Verified:** `py_compile` clean on the touched Python files; targeted Ruff clean; `git diff --check` clean; focused pytest `24 passed` across `tests/test_vault_sidebar_upload_contract.py`, `tests/test_vault_sidebar_upload_response_contract.py`, `tests/test_vault_sidebar_upload_errors.py`, and `tests/test_request_utils.py`; guardrail engine all checks passed above. Isolated uvicorn on registered port 8025 with SQLite/local storage returned protocol-level repeated-`files` multipart outcomes of full success (`Uploaded 1 file to vault`), zero-upload validation failure (`success: false`, no filename echo), and mixed partial upload (`Uploaded 1 of 2 files; 1 could not be uploaded` with one stored file). IronBee browser verification seeded local dev auth, injected the exact component script into a same-origin page because no live template hosts it, invoked `handleVaultUpload` with browser-created `File` objects, and observed success (`role="status"`), partial warning (`role="alert"`), and zero-upload error (`role="alert"`) text/counts. Rendered file-row SVGs measured 32×32, browser console had no SVG/path errors after file rows rendered, and 1280px/375px screenshots were captured (`vault-partial-1280-final-20261212-230532.png`, `vault-failure-375-final-20261212-230630.png`). The verification server was stopped and port 8025 confirmed free.
+
+**Pending/caveats:** `vault-sidebar-clean.html` still has no natural live host template, so browser verification is same-origin component-script injection rather than a production page navigation. Live storage used the dev local-disk simulation, not a real OAuth provider; provider-auth classification is covered by focused tests rather than a live provider fault. The mobile/desktop visual pass is limited to the component harness and outcome rendering, not a full shell-page eye-path audit.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.

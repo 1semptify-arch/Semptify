@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException, UploadFile
 
+from app.services.storage.base import StorageAuthError
+
 vault_router = importlib.import_module("app.modules.vault.router")
 
 
@@ -21,27 +23,23 @@ RAW_PROVIDER_ERROR = "provider path /private/tenant/secret tenant lease.txt toke
 GENERIC_UPLOAD_MESSAGE = "This file could not be uploaded. Check your storage connection and try again."
 
 
-class FailingStorage:
+class FailingVaultService:
     def __init__(self, error):
         self.error = error
 
-    async def upload_file(self, **kwargs):
+    async def upload(self, **kwargs):
         raise self.error
 
 
-class CertificateFailingStorage:
-    async def upload_file(self, **kwargs):
-        if kwargs["destination_path"] == vault_router.VAULT_CERTIFICATES:
-            raise RuntimeError(RAW_PROVIDER_ERROR)
-
-
-class BenignOverlayManager:
-    def __init__(self, storage, user_id):
-        self.storage = storage
-        self.user_id = user_id
-
-    async def create_overlay(self, request):
-        raise ValueError("overlay raw path secret")
+class SuccessfulVaultService:
+    async def upload(self, **kwargs):
+        return SimpleNamespace(
+            vault_id="doc_success",
+            certificate_id="cert_success",
+            sha256_hash="sha256-success",
+            storage_path="Semptify5.0/Vault/documents/doc_success.txt",
+            uploaded_at="2026-12-13T00:00:00+00:00",
+        )
 
 
 def _request():
@@ -57,10 +55,6 @@ def _upload_file(filename=SENSITIVE_FILENAME):
     return UploadFile(file=BytesIO(content), filename=filename, size=len(content))
 
 
-async def _noop_ensure_vault_folders(storage, provider_name):
-    return True
-
-
 def _pass_validation(monkeypatch):
     monkeypatch.setattr(
         "app.core.file_validator.validate_upload_file",
@@ -68,9 +62,8 @@ def _pass_validation(monkeypatch):
     )
 
 
-def _patch_storage(monkeypatch, storage):
-    monkeypatch.setattr(vault_router, "ensure_vault_folders", _noop_ensure_vault_folders)
-    monkeypatch.setattr(vault_router, "get_provider", lambda provider, access_token: storage)
+def _patch_vault_service(monkeypatch, service):
+    monkeypatch.setattr(vault_router, "get_vault_service", lambda: service)
 
 
 def _assert_no_sensitive_material(serialized, log_text):
@@ -85,7 +78,7 @@ def _assert_no_sensitive_material(serialized, log_text):
 @pytest.mark.asyncio
 async def test_sidebar_upload_failure_is_sanitized_in_response_and_logs(monkeypatch, caplog):
     _pass_validation(monkeypatch)
-    _patch_storage(monkeypatch, FailingStorage(RuntimeError(RAW_PROVIDER_ERROR)))
+    _patch_vault_service(monkeypatch, FailingVaultService(RuntimeError(RAW_PROVIDER_ERROR)))
 
     with caplog.at_level(logging.ERROR, logger="app.modules.vault.router"):
         response = await vault_router.sidebar_upload(
@@ -100,7 +93,8 @@ async def test_sidebar_upload_failure_is_sanitized_in_response_and_logs(monkeypa
     serialized = json.dumps(payload)
     log_text = caplog.text
 
-    assert payload["success"] is True
+    assert payload["success"] is False
+    assert payload["message"] == "No files were uploaded"
     assert len(payload["errors"]) == 1
     error = payload["errors"][0]
     assert error["error_id"].startswith("err_")
@@ -116,7 +110,7 @@ async def test_sidebar_upload_failure_is_sanitized_in_response_and_logs(monkeypa
 @pytest.mark.asyncio
 async def test_sidebar_upload_auth_failure_still_redirects_without_leaking_details(monkeypatch, caplog):
     _pass_validation(monkeypatch)
-    _patch_storage(monkeypatch, FailingStorage(RuntimeError(f"401 unauthorized: {RAW_PROVIDER_ERROR}")))
+    _patch_vault_service(monkeypatch, FailingVaultService(StorageAuthError(RAW_PROVIDER_ERROR)))
 
     with caplog.at_level(logging.ERROR, logger="app.modules.vault.router"):
         response = await vault_router.sidebar_upload(
@@ -172,33 +166,26 @@ async def test_sidebar_upload_endpoint_error_is_sanitized(monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
-async def test_sidebar_upload_certificate_and_overlay_warnings_are_sanitized(monkeypatch, caplog):
+async def test_sidebar_upload_success_response_contains_stored_file(monkeypatch):
     _pass_validation(monkeypatch)
-    _patch_storage(monkeypatch, CertificateFailingStorage())
-    monkeypatch.setattr("app.services.unified_overlay_manager.UnifiedOverlayManager", BenignOverlayManager)
-    monkeypatch.setattr(vault_router, "issue_function_access_token", lambda user_id, context: "token")
+    _patch_vault_service(monkeypatch, SuccessfulVaultService())
     monkeypatch.setattr("app.core.audit_logger.log_document_upload", lambda **kwargs: None)
 
-    with caplog.at_level(logging.WARNING, logger="app.modules.vault.router"):
-        response = await vault_router.sidebar_upload(
-            request=_request(),
-            files=[_upload_file()],
-            metadata=json.dumps({"source": "pytest"}),
-            user=_user(),
-            db=object(),
-        )
+    response = await vault_router.sidebar_upload(
+        request=_request(),
+        files=[_upload_file()],
+        metadata=json.dumps({"source": "pytest"}),
+        user=_user(),
+        db=object(),
+    )
 
     payload = json.loads(response.body)
-    log_text = caplog.text
 
     assert payload["success"] is True
+    assert payload["message"] == "Uploaded 1 file to vault"
     assert len(payload["files"]) == 1
-    assert RAW_PROVIDER_ERROR not in log_text
-    assert SENSITIVE_FILENAME not in log_text
-    assert "overlay raw path secret" not in log_text
-    assert "Traceback" not in log_text
-    assert "RuntimeError" in log_text
-    assert "ValueError" in log_text
+    assert payload["files"][0]["id"] == "doc_success"
+    assert "errors" not in payload
 
 
 @pytest.mark.asyncio
@@ -228,7 +215,8 @@ async def test_sidebar_upload_validation_failure_redacts_filename(monkeypatch, c
     serialized = json.dumps(payload)
     log_text = caplog.text
 
-    assert payload["success"] is True
+    assert payload["success"] is False
+    assert payload["message"] == "No files were uploaded"
     assert len(payload["errors"]) == 1
     error = payload["errors"][0]
     assert error["file_index"] == 0

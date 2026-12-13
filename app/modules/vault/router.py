@@ -45,7 +45,6 @@ from app.core.config import Settings, get_settings
 from app.core.context_envelope import EncounterContext
 from app.core.database import get_db
 from app.core.id_gen import make_id
-from app.core.log_redaction import safe_exception_log_details
 from app.core.request_utils import raise_for_storage_error
 from app.core.security import (
     StorageUser,
@@ -69,6 +68,7 @@ from app.modules.vault.envelopes import (
     vault_document_to_object_envelope,
 )
 from app.services.storage import get_provider
+from app.services.storage.base import StorageAuthError
 
 # Import vault upload service - central document storage
 try:
@@ -183,7 +183,9 @@ _UPLOAD_FAILURE_MESSAGE = "This file could not be uploaded. Check your storage c
 
 def _sanitized_sidebar_upload_error(exc: Exception, file_index: int | None = None) -> dict[str, Any]:
     error_type = "upload_failed"
-    if isinstance(exc, HTTPException):
+    if isinstance(exc, StorageAuthError):
+        error_type = "authentication_required"
+    elif isinstance(exc, HTTPException):
         if exc.status_code == 401:
             error_type = "authentication_required"
         elif exc.status_code == 403:
@@ -1232,15 +1234,22 @@ async def sidebar_upload(
                 )
 
         # Return response
+        uploaded_count = len(uploaded_files)
+        error_count = len(upload_errors)
+        total_count = uploaded_count + error_count
         response_data = {
-            "success": True,
-            "message": f"Uploaded {len(uploaded_files)} files to vault",
+            "success": uploaded_count > 0 and error_count == 0,
+            "message": "No files were uploaded",
             "files": uploaded_files,
         }
 
         if upload_errors:
             response_data["errors"] = upload_errors
-            response_data["message"] = f"Uploaded {len(uploaded_files)} files with {len(upload_errors)} errors"
+            if uploaded_count:
+                response_data["message"] = (
+                    f"Uploaded {uploaded_count} of {total_count} files; "
+                    f"{error_count} could not be uploaded"
+                )
 
             # Check for auth errors - return 401 for auto-redirect
             auth_error_types = {"token_expired", "storage_required", "authentication_required"}
@@ -1255,6 +1264,10 @@ async def sidebar_upload(
                         "needs_reconnect": True,
                     },
                 )
+        elif uploaded_count:
+            response_data["message"] = (
+                "Uploaded 1 file to vault" if uploaded_count == 1 else f"Uploaded {uploaded_count} files to vault"
+            )
 
         return JSONResponse(response_data)
 
