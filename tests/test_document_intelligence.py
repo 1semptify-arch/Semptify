@@ -476,6 +476,18 @@ class TestPlainEnglish:
             assert banned not in explanation
 
     @pytest.mark.asyncio
+    async def test_receipt_summary_uses_precourt_record_language(self, intelligence_service, receipt_text):
+        """Serialized receipt summary must use recordkeeping language, not courtroom-weight terms."""
+        result = await intelligence_service.analyze(receipt_text, "receipt.pdf")
+
+        assert result.document_type == DocumentType.RECEIPT
+        summary = result.to_dict()["understanding"]["summary"].lower()
+        assert "rent records" in summary
+        assert "paper trail" in summary
+        for banned in ("proof", "prove", "proven", "evidence"):
+            assert banned not in summary
+
+    @pytest.mark.asyncio
     async def test_writ_has_urgent_explanation(self, intelligence_service, writ_text):
         """Writ explanation should be urgent."""
         result = await intelligence_service.analyze(writ_text, "writ.pdf")

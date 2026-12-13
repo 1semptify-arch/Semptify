@@ -51,6 +51,19 @@ Minneapolis, MN 55401
 (612) 555-1234
 """
 
+RECEIPT_TEXT = """RENT RECEIPT
+
+Date: January 3, 2025
+Receipt #: 2025-0103
+
+RECEIVED FROM: David Chen
+
+Amount Paid: $1,350.00
+Payment Method: Check
+
+Thank you for your payment.
+"""
+
 
 @pytest.fixture
 async def godmode_client(tmp_path, monkeypatch):
@@ -117,19 +130,59 @@ async def godmode_client(tmp_path, monkeypatch):
         yield client
 
 
-def _court_pipeline_analysis(text: str) -> ExtractedDocument:
+def _pipeline_analysis(
+    text: str,
+    *,
+    doc_type: PipelineDocumentType,
+    title: str,
+    summary: str,
+    key_terms: list[str],
+) -> ExtractedDocument:
     return ExtractedDocument(
-        doc_type=PipelineDocumentType.COURT_FILING,
+        doc_type=doc_type,
         confidence=0.95,
-        title="Court Summons - Case 27-CV-25-12345",
-        summary="Court summons requiring response.",
+        title=title,
+        summary=summary,
         key_dates=[],
         key_parties=[],
         key_amounts=[],
-        key_terms=["Summons"],
+        key_terms=key_terms,
         full_text=text,
         raw_response={"source": "test"},
         analyzed_at=utc_now(),
+    )
+
+
+def _court_pipeline_analysis(text: str) -> ExtractedDocument:
+    return _pipeline_analysis(
+        text,
+        doc_type=PipelineDocumentType.COURT_FILING,
+        title="Court Summons - Case 27-CV-25-12345",
+        summary="Court summons requiring response.",
+        key_terms=["Summons"],
+    )
+
+
+def _receipt_pipeline_analysis(text: str) -> ExtractedDocument:
+    return _pipeline_analysis(
+        text,
+        doc_type=PipelineDocumentType.RECEIPT,
+        title="Rent Receipt",
+        summary="Receipt documenting a rent payment.",
+        key_terms=["Receipt"],
+    )
+
+
+async def _fake_stamp_document_hash(document_hash: str, timestamp_iso: str | None = None):
+    from app.services.storage.tsa import TSAResult
+
+    return TSAResult(
+        timestamp_iso=timestamp_iso or utc_now().isoformat(),
+        document_hash=document_hash,
+        token_b64=base64.b64encode(b"test-timestamp").decode("ascii"),
+        tsa_backed=False,
+        tsa_url=None,
+        error="test fixture",
     )
 
 
@@ -277,7 +330,6 @@ async def test_process_endpoint_over_asgi_returns_intelligence(godmode_client, t
     import app.services.vault_upload_service as vault_upload_service
     from app.services.azure_ai import AzureAIService
     from app.services.storage.local_disk import DEV_TOKEN
-    from app.services.storage.tsa import TSAResult
 
     monkeypatch.setattr(vault_upload_service, "_vault_service", None)
     monkeypatch.setattr(pipeline_module, "_pipeline", None)
@@ -285,18 +337,8 @@ async def test_process_endpoint_over_asgi_returns_intelligence(godmode_client, t
     async def fake_analyze(self, content: bytes, filename: str, mime_type: str = "application/pdf"):
         return _court_pipeline_analysis(content.decode("utf-8"))
 
-    async def fake_stamp(document_hash: str, timestamp_iso: str | None = None):
-        return TSAResult(
-            timestamp_iso=timestamp_iso or utc_now().isoformat(),
-            document_hash=document_hash,
-            token_b64=base64.b64encode(b"test-timestamp").decode("ascii"),
-            tsa_backed=False,
-            tsa_url=None,
-            error="test fixture",
-        )
-
     monkeypatch.setattr(AzureAIService, "analyze_document", fake_analyze)
-    monkeypatch.setattr("app.services.storage.tsa.stamp_document_hash", fake_stamp)
+    monkeypatch.setattr("app.services.storage.tsa.stamp_document_hash", _fake_stamp_document_hash)
 
     upload = await godmode_client.post(
         "/api/vault/upload",
@@ -317,3 +359,59 @@ async def test_process_endpoint_over_asgi_returns_intelligence(godmode_client, t
     assert body["doc_type"] == "court_filing"
     assert body["urgency_level"] == "critical"
     assert body["action_items_count"] > 0
+
+
+@pytest.mark.asyncio
+async def test_intelligence_endpoint_over_asgi_returns_clean_receipt_summary(godmode_client, tmp_path, monkeypatch):
+    """The real HTTP intelligence response must use pre-court receipt-record language."""
+    workdir = tmp_path / "runtime-receipt"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    monkeypatch.setenv("DEPLOY_TARGET", "render_mvp")
+
+    import app.services.document_pipeline as pipeline_module
+    import app.services.vault_upload_service as vault_upload_service
+    from app.services.azure_ai import AzureAIService
+    from app.services.storage.local_disk import DEV_TOKEN
+
+    monkeypatch.setattr(vault_upload_service, "_vault_service", None)
+    monkeypatch.setattr(pipeline_module, "_pipeline", None)
+
+    async def fake_analyze(self, content: bytes, filename: str, mime_type: str = "application/pdf"):
+        return _receipt_pipeline_analysis(content.decode("utf-8"))
+
+    monkeypatch.setattr(AzureAIService, "analyze_document", fake_analyze)
+    monkeypatch.setattr("app.services.storage.tsa.stamp_document_hash", _fake_stamp_document_hash)
+
+    upload = await godmode_client.post(
+        "/api/vault/upload",
+        files={"file": ("receipt.txt", BytesIO(RECEIPT_TEXT.encode()), "text/plain")},
+        data={"access_token": DEV_TOKEN, "document_type": "receipt"},
+    )
+    assert upload.status_code == 201, upload.text
+    vault_id = upload.json()["id"]
+
+    process_response = await godmode_client.post(
+        "/api/documents/process",
+        data={"vault_id": vault_id},
+    )
+
+    assert process_response.status_code == 200, process_response.text
+    process_body = process_response.json()
+    assert process_body["status"] == "classified"
+    assert process_body["doc_type"] == "receipt"
+
+    intelligence_response = await godmode_client.get(f"/api/documents/{process_body['id']}/intelligence")
+
+    assert intelligence_response.status_code == 200, intelligence_response.text
+    intelligence_body = intelligence_response.json()
+    assert intelligence_body["classification"]["document_type"] == "receipt"
+
+    understanding = intelligence_body["understanding"]
+    summary = understanding["summary"].lower()
+    assert "rent records" in summary
+    assert "paper trail" in summary
+    for field in ("summary", "plain_english"):
+        field_text = understanding[field].lower()
+        for banned in ("proof", "prove", "proven", "evidence"):
+            assert banned not in field_text
