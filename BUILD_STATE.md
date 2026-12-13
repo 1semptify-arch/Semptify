@@ -1,3 +1,10 @@
+## Session — 2026-12-13 — Honest Phase 2 SDK search filters (crew-backend / task-e38452c3)
+
+**Changed:** `Phase2SDK.search_documents` no longer posts unsupported `filters`/`sort_by` names to `/api/search/advanced`; the narrow filter keys proven to affect results (`file_types`, `tags`, `offset`) are translated to live server query parameters, all other keys and non-relevance sorts fail before HTTP, and server error payloads now surface as failed SDK results.
+**Lock impact:** phase2-sdk-search-contract — external callers relying on silent acceptance of unsupported `filters` or non-relevance `sort_by` now get loud `ValueError`s; no server route, schema, registry contract, or storage format moved. No internal callers found; adjacent queued task-70730880 touches the same SDK file for unrelated batch examples.
+**Verified:** `py_compile` pass for `app/sdk/phase2_sdk.py` + `tests/test_phase2_sdk_search.py`; focused pytest 13/13 including a real ASGI round-trip through `/api/search/advanced`; Ruff check/format pass for the scoped files; full guardrail engine all checks passed.
+**Pending:** intake-558d0375 (advanced-search date filters hit aware/naive comparison) and intake-4847c7cf (`search_type`/`operator` semantics incomplete) remain untriaged server-search defects; task-70730880 still owns stale batch examples.
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
