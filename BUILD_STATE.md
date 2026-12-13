@@ -1,3 +1,15 @@
+## Session — 2026-12-13 — context_explanation_entries migration-owned in fresh Alembic chains (crew-backend / task-95214a44)
+
+**Changed:** Added `20260819_explanation_entries` before `20260820_add_embedding_columns`; fresh/disaster-recovery chains now create `context_explanation_entries` with ORM-compatible columns and indexes before the dialect-aware embedding alteration, while correct pre-existing `create_all`-shaped tables are validated and preserved. No model, route, API contract, or runtime signature changed.
+
+**Lock impact:** Alembic revision graph/schema ownership moved. Integration of resolved task-f0eb9a33/task-2da8dd9a must not carry forward their `20260820` guard/comment treating `context_explanation_entries` as create-all-owned and skippable; migration-owned creation is the root fix, and the companion topology regression name/docstring that frames embedding tables as create-all-owned needs the same semantic update. No route/API contract moved. Queue note dropped on `plan-20261213-integrate-branch-local-completions`.
+
+**Verified:** `py_compile` PASS on the touched migration/test files and `app/modules/context_engine/explanation_entries.py`; targeted Ruff PASS; focused pytest `tests/test_context_explanation_migration.py -q --noconftest -o addopts=''` -> 4 passed; `CI=true` guardrail all 11 checks passed. Real PostgreSQL 16/pgvector scratch proof: a fresh dependency-composed full-chain overlay reached `20261213_widen_package_user_ids` and inspection showed the required columns/indexes plus `context_explanation_entries.embedding` as `vector(384)`; a second stamped PostgreSQL probe with a correct pre-existing table preserved one curated row and added the same vector column. Stamped SQLite probes covered both fresh creation and pre-existing-table preservation.
+
+**Pending:** The dispatched `af562f50` base still has unresolved December migration heads because topology dependency branches are not integrated; the full-chain proof therefore used a temporary overlay of those resolved migration files. Integrators must linearize the f0eb9a33/2da8dd9a heads and preserve this revision ordering. `context_explanation_entries` remains in ORM metadata intentionally as the existing `create_all` compatibility fallback, but Alembic is now authoritative for fresh chains.
+
+---
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
