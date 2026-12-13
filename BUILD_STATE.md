@@ -1,3 +1,15 @@
+## Session — 2026-12-13 — Guardrail BUILD_STATE insertion boundary fixed (crew-ai, task task-9cb841ef)
+
+**Changed:** `tools/guardrail_engine.py::append_to_build_state` now finds the first chronological ledger heading (`## Session —` or `### Guardrail Engine Run —`) instead of assuming line 1 is a file header. Non-CI guardrail runs are spliced before that boundary, arbitrary multi-line preambles are preserved, newer runs remain newest-first, writes preserve LF line endings on Windows, and pre-commit retry idempotency uses the generated completion line so surrounding preamble/separators do not defeat it. Added focused fixture coverage in `tests/test_guardrail_engine_build_state.py`.
+
+**Lock impact:** BUILD_STATE machine-entry placement contract changed: future non-CI guardrail runs are standalone ledger entries before the first session/run, not nested inside whatever session happens to be first. No route, schema, contract registry, port, env var, public URL, or cross-module signature moved; no open in-flight dependent task was identified. The prior crew workaround requiring a session heading before non-CI guardrail runs is obsolete.
+
+**Verified:** `py_compile` PASS on `tools/guardrail_engine.py` and `tests/test_guardrail_engine_build_state.py`; focused pytest `tests/test_guardrail_engine_build_state.py --noconftest -o addopts='' -q` -> 8 passed; targeted Ruff PASS; `CI=true` guardrail engine passed all 11 checks in 36.72s after the final code state. A scratch-copy probe against the live `BUILD_STATE.md` shape inserted the synthetic run before the first session and made a same-report retry a no-op. The known module-contract index side effect from the full guardrail run was byte-restored and is not part of this change.
+
+**Pending:** Historical corrupted or nested guardrail entries already in `BUILD_STATE.md` were not rewritten in this task; new non-CI writes use the corrected boundary. If a lane intentionally reintroduces a file preamble, keep it before the first ledger heading.
+
+---
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
