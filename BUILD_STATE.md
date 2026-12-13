@@ -1,3 +1,26 @@
+## Session — 2026-12-13 — Settings form controls and zones repaired (crew-ui / task-1b69774b)
+
+### Guardrail Engine Run — 2026-12-13T13:30:02+00:00
+
+- **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
+- **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
+- **fees_policy_check**: PASS — No exempt_advanced module is reachable by the tenant role.
+- **manifest_sync_check**: PASS — Sync orchestrator passed.
+- **module_contract_check**: PASS — 132 module_contract.json file(s) validated; registry index is up to date.
+- **phase0_freeze_check**: PASS — Production control-plane freeze and event receipt hygiene ratchets hold.
+- **resource_intake_check**: PASS — 1 resource(s) verified; provenance labeled (0 AI-assisted, 1 human-authored); all are human-approved.
+- **route_audit_check**: PASS — All actionable public routes have contract coverage.
+- **stub_check**: PASS — No stubs found.
+- **toolbox_truth_check**: PASS — 68 catalog entries verified — structure valid, all internal paths resolve, all backed_by modules exist, no dead /toolbox links. (28 live, 27 partial, 9 planned, 4 vision)
+- **wing_theme_check**: PASS — 9 wings: theme + archetype files verified.
+
+All checks passed.
+
+**Changed:** Repaired `/settings` visual structure without changing behavior: removed the page-local inline stylesheet built on undefined legacy custom properties, restored the parent shell style block, aligned the markup to canonical shell primitives, added `shell-main--top`, wired `aria-checked` with the existing switch state, and moved settings layout/control rules into `static/css/ssot-design-system.css`. Inputs now use `.shell-input` with a new shell-scoped `--border-control` token and focus-visible treatment; privacy/notification toggles have visible off/on boundaries; sections and the danger zone separate through tonal surfaces, whitespace, radius, and elevation rather than borders. No routes, endpoints, persistence fields, user-facing copy, or storage navigation logic changed.
+**Lock impact:** Shared SSOT visual primitives moved. Every `body.shell` `.shell-input`/`.shell-select` now uses `--border-control` and an accent focus-visible outline, so other shell pages may render stronger input boundaries (intentional contrast correction). `settings.html` structure/classes changed; `task-83c86d89` must rebase/inspect the current template before editing the storage-change handler. No selector contract, route, schema, public URL, or settings payload shape changed.
+**Verified:** Python 3.11.9 `py_compile` passed on `app/main.py` and `app/core/user_settings.py` (no Python files changed); Jinja parse of `pages/settings.html` passed; focused pytest `tests/test_no_account_erasure_scaffold.py tests/test_settings_analytics_opt_in_removed.py -q --no-cov` passed 8/8; guardrail engine passed all 11 checks in 37.77s. Live local runtime on registered ad-hoc port 8026 seeded `/debug/seed-test-user` and rendered `/settings`; IronBee verification with browser cache disabled at 1280x900 and 375x760 showed no horizontal overflow, Playfair shell heading restored, inputs at 44px height with 1px `rgb(107, 101, 93)` borders and nonzero padding, off toggles at 52x32 with visible muted track/border/knob, on toggles sage with translated knob, `aria-checked` flipping with clicks, accent focus outline on inputs, Save completing with `Settings saved`, sections separated as tonal zones with no borders, and chronological order Profile -> Privacy -> Notifications -> Storage -> Save -> Danger zone. Dark-scheme probe showed adaptive input/toggle/surface colors. Screenshots captured at `.runtime/evidence/settings-desktop-after.png` and `.runtime/evidence/settings-mobile-after.png`. Caveat: browser console showed only the known pre-existing `/ws/events` connection-refused errors in the local_dev profile; no new console errors were observed.
+**Pending:** `task-83c86d89` still owns routing the storage-change handler through SSOT navigation; this task deliberately did not touch that logic. Static assets are served with `max-age=3600`, so live visual verification needs cache disabled or a fresh browser context when iterating locally.
+
 ## Session — 2026-12-13 — Settings analytics opt-in removed (crew-ui / task-14055b0e)
 **Changed:** Removed the settings privacy section's Analytics opt-in control/copy and removed `analytics_opt_in` from the vault-resident `records/settings.json` privacy schema (`PRIVACY_FIELDS`). New saves write only `profile_visible` and `case_data_visible`; legacy `analytics_opt_in` in existing settings JSON is ignored on load and dropped on the next save. No route, endpoint, or public URL changed.
 **Lock impact:** Shared settings persistence shape + user-visible privacy surface moved. `records/settings.json` consumers can no longer rely on `privacy.analytics_opt_in` being present. No open/in-flight settings task depends on that key: `task-83c86d89` (storage-change handler) and `task-1b69774b` (settings contrast/zones) are adjacent but scoped elsewhere; they should expect the privacy section to contain only two toggles when rebasing. The broader live analytics-collection contradiction is not decided here — it is parked as `task-0db1be17` for Brad.
