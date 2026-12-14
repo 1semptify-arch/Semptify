@@ -115,7 +115,7 @@ def test_dc_normalize_verification_state_maps_legacy():
 
 
 def test_dc_verification_status_for_doc_emits_locked_names():
-    """_verification_status_for_doc (legacy derivation) emits locked names."""
+    """Manual state, vault.db state, and legacy fallback emit locked names."""
     import json
     from unittest.mock import MagicMock
 
@@ -123,25 +123,40 @@ def test_dc_verification_status_for_doc_emits_locked_names():
 
     doc = MagicMock()
     doc.review_state_json = json.dumps({"manual_status": "review"})
+    doc.verification_state = "verified"
+    doc.registry_id = "SEM-2026-000001-ABCD"
+    doc.processed = True
     assert _verification_status_for_doc(doc) == "in_review"
 
     doc.review_state_json = json.dumps({"manual_status": "new"})
     assert _verification_status_for_doc(doc) == "unverified"
 
     doc.review_state_json = "{}"
-    doc.registry_id = "SEM-2026-000001-ABCD"
-    doc.processed = False
     assert _verification_status_for_doc(doc) == "verified"
 
-    doc.registry_id = None
-    doc.processed = True
+    doc.verification_state = "mismatched"
+    assert _verification_status_for_doc(doc) == "mismatched"
+
+    doc.verification_state = "unverified"
+    assert _verification_status_for_doc(doc) == "unverified"
+
+    doc.verification_state = "bogus"
+    assert _verification_status_for_doc(doc) == "in_review"
+
+    doc.verification_state = None
     assert _verification_status_for_doc(doc) == "in_review"
 
     doc.processed = False
     assert _verification_status_for_doc(doc) == "unverified"
 
 
-def _mock_doc(vault_id, review_state_json="{}", registry_id=None, processed=False):
+def _mock_doc(
+    vault_id,
+    review_state_json="{}",
+    registry_id=None,
+    processed=False,
+    verification_state="unverified",
+):
     from unittest.mock import MagicMock
 
     doc = MagicMock()
@@ -152,79 +167,117 @@ def _mock_doc(vault_id, review_state_json="{}", registry_id=None, processed=Fals
     doc.review_state_json = review_state_json
     doc.registry_id = registry_id
     doc.processed = processed
+    doc.verification_state = verification_state
     return doc
 
 
 def test_dc_list_item_prefers_vault_db_state():
-    """F1.4: vault.db documents row is the canonical state for the rail."""
+    """F1.4: the vault.db verification_state column is canonical for the rail."""
+    from app.modules.document_center.router import _list_item_for_doc
+
+    doc = _mock_doc("v1", registry_id="SEM-1", verification_state="in_review")
+    item = _list_item_for_doc(doc)
+    assert item["verification_state"] == "in_review"
+    assert item["id"] == "v1"
+
+
+def test_dc_list_item_manual_status_beats_vault_state():
+    """The tenant's explicit manual status wins over the vault.db column."""
     import json
 
     from app.modules.document_center.router import _list_item_for_doc
 
     doc = _mock_doc(
         "v1",
-        review_state_json=json.dumps({"manual_status": "review"}),
-        registry_id="SEM-1",
+        review_state_json=json.dumps({"manual_status": "verified"}),
+        verification_state="unverified",
     )
-    index = ({"v1": {"id": "v1", "doc_type": "lease", "verification_state": "in_review"}}, 1)
-    item = _list_item_for_doc(doc, index)
-    assert item["verification_state"] == "in_review"
-    assert item["id"] == "v1"
-
-
-def test_dc_list_item_manual_status_beats_vault_row():
-    """The tenant's explicit manual status wins over the index row."""
-    import json
-
-    from app.modules.document_center.router import _list_item_for_doc
-
-    doc = _mock_doc("v1", review_state_json=json.dumps({"manual_status": "verified"}))
-    index = ({"v1": {"id": "v1", "doc_type": "lease", "verification_state": "unverified"}}, 0)
-    item = _list_item_for_doc(doc, index)
+    item = _list_item_for_doc(doc)
     assert item["verification_state"] == "verified"
 
 
-def test_dc_list_item_unindexed_file_is_unverified_when_index_live():
-    """F1.4: a stored file with no vault.db row is 'unverified', never filed."""
+def test_dc_list_item_certification_does_not_verify_document():
+    """A certified upload is still pending until its content is reviewed."""
     from app.modules.document_center.router import _list_item_for_doc
 
-    # Even a certified file (registry_id set) is unverified when the
-    # canonical index is live but ingest never registered it — a certified
-    # upload is not a confirmed document.
-    doc = _mock_doc("v9", registry_id="SEM-9", processed=True)
-    item = _list_item_for_doc(doc, ({}, 0))
+    doc = _mock_doc("v9", registry_id="SEM-9", processed=True, verification_state="unverified")
+    item = _list_item_for_doc(doc)
     assert item["verification_state"] == "unverified"
 
 
-def test_dc_list_item_legacy_derivation_when_no_index():
-    """Without vault.db the legacy Postgres derivation applies (renamed)."""
+def test_dc_list_item_processed_fallback_when_state_missing():
+    """Only a missing/invalid vault.db state uses the legacy processed fallback."""
     from app.modules.document_center.router import _list_item_for_doc
 
-    doc = _mock_doc("v2", registry_id="SEM-2", processed=True)
-    item = _list_item_for_doc(doc, None)
-    assert item["verification_state"] == "verified"
+    doc = _mock_doc("v2", registry_id="SEM-2", processed=True, verification_state=None)
+    item = _list_item_for_doc(doc)
+    assert item["verification_state"] == "in_review"
 
-    doc2 = _mock_doc("v3")
-    item2 = _list_item_for_doc(doc2, None)
+    doc2 = _mock_doc("v3", verification_state=None)
+    item2 = _list_item_for_doc(doc2)
     assert item2["verification_state"] == "unverified"
 
 
-def test_dc_list_item_for_row_shape():
-    """Index-only rows (no Postgres file record) render as real documents."""
-    from app.modules.document_center.router import _list_item_for_row
+def test_dc_list_item_shape_from_vault_manifest_doc():
+    """A vault.db manifest document renders the current rail-item shape."""
+    from app.modules.document_center.router import _list_item_for_doc
 
-    row = {
-        "name": "lease.pdf",
-        "doc_type": "lease",
-        "verification_state": "verified",
+    doc = _mock_doc("v5", verification_state="verified")
+    item = _list_item_for_doc(doc)
+    assert item == {
+        "id": "v5",
+        "filename": "v5.pdf",
         "uploaded_at": "2026-09-20T00:00:00",
-        "has_text_layer": 1,
+        "document_type": "lease",
+        "overlay_count": None,
+        "verification_state": "verified",
     }
-    item = _list_item_for_row("v5", row)
-    assert item["id"] == "v5"
-    assert item["verification_state"] == "verified"
-    assert item["filename"] == "lease.pdf"
-    assert item["index_only"] is True
+
+
+def test_dc_list_endpoint_buckets_vault_db_states(monkeypatch):
+    """GET /list uses vault.db state directly for the filed and pending lanes."""
+    import asyncio
+    import importlib
+    import json
+
+    from starlette.requests import Request
+
+    dc_router = importlib.import_module("app.modules.document_center.router")
+    vault_upload_service = importlib.import_module("app.services.vault_upload_service")
+    docs = [
+        _mock_doc("v-filed", verification_state="verified"),
+        _mock_doc("v-pending", registry_id="SEM-9", processed=True, verification_state="unverified"),
+    ]
+
+    class FakeVaultService:
+        async def get_user_documents(self, user_id):
+            assert user_id == "user1"
+            return docs
+
+        async def get_processed_count(self, user_id):
+            assert user_id == "user1"
+            return 7
+
+    monkeypatch.setattr(dc_router, "_auth", lambda request: "user1")
+    monkeypatch.setattr(vault_upload_service, "get_vault_service", lambda: FakeVaultService())
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/list",
+        "headers": [],
+        "query_string": b"",
+        "server": ("testserver", 80),
+        "scheme": "http",
+    }
+
+    response = asyncio.run(dc_router.dc_list_documents(Request(scope)))
+    payload = json.loads(response.body)
+
+    assert response.status_code == 200
+    assert [item["id"] for item in payload["documents"]] == ["v-filed"]
+    assert [item["id"] for item in payload["pending_documents"]] == ["v-pending"]
+    assert payload["processed_document_count"] == 7
+    assert payload["total"] == 2
 
 
 def test_dc_router_has_overlays_endpoint():
