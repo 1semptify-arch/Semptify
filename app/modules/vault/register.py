@@ -212,9 +212,11 @@ register_function_group(
         description=(
             "CANONICAL quick upload from the persistent sidebar. Accepts multiple "
             "files, stores them in the vault, returns per-file status. "
+            "Multipart metadata must parse as a JSON object; valid JSON arrays or "
+            "scalars are rejected with a 400 validation response before file processing. "
             "This is the 'Add Record' button on every tenant page."
         ),
-        inputs=("files", "user_id"),
+        inputs=("files", "metadata", "user_id"),
         outputs=("uploaded", "errors"),
         dependencies=("app.modules.vault.router", "app.services.vault_upload_service"),
         deterministic=False,
