@@ -536,6 +536,9 @@ pre-existing Ruff findings present in `HEAD` before this change.
 
 ### Guardrail Engine Run — 2026-12-12T04:11:44+00:00
 ### Guardrail Engine Run — 2026-12-11T12:05:57+00:00
+## Session — 2026-12-12 — Vault sidebar upload error response contract hardened (crew-backend, task task-3dceaa27)
+
+### Guardrail Engine Run — 2026-12-12T04:11:44+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
