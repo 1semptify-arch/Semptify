@@ -23,6 +23,7 @@ Exit code 0 = all checks passed. Exit code 1 = at least one check failed
 import importlib.util
 import logging
 import os
+import re
 import sys
 import time
 import traceback
@@ -47,6 +48,15 @@ if not os.environ.get("SECRET_KEY") and not os.environ.get("TESTING"):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CHECKS_DIR = Path(__file__).resolve().parent / "checks"
 BUILD_STATE_PATH = REPO_ROOT / "BUILD_STATE.md"
+
+# BUILD_STATE.md is newest-first. Sessions are the human-authored ledger
+# entries; guardrail runs are machine-authored ledger entries. Either kind of
+# heading starts the chronological ledger, while anything before the first
+# heading is preamble and must be preserved without assuming a fixed header.
+_LEDGER_ENTRY_RE = re.compile(r"^(?:##\s+Session\s+[-–—]|###\s+Guardrail Engine Run\s+[-–—])", re.MULTILINE)
+_GUARDRAIL_HEADING = "### Guardrail Engine Run —"
+_BUILD_STATE_SUCCESS_LINE = "All checks passed."
+_BUILD_STATE_FAILURE_LINE = "One or more checks failed — see console output."
 
 
 @dataclass
@@ -179,7 +189,7 @@ def format_build_state_entry(report: EngineReport) -> str:
     for r in report.results:
         mark = "PASS" if r.passed else "FAIL"
         lines.append(f"- **{r.name}**: {mark} — {r.summary}")
-    overall = "All checks passed." if report.all_passed else "One or more checks failed — see console output."
+    overall = _BUILD_STATE_SUCCESS_LINE if report.all_passed else _BUILD_STATE_FAILURE_LINE
     lines.append(f"\n{overall}\n")
     return "\n".join(lines)
 
@@ -190,6 +200,47 @@ def _entry_signature(entry: str) -> str:
     the only non-substantive part of the entry."""
     lines = entry.splitlines()
     return "\n".join(line for line in lines if not line.strip().startswith("### Guardrail Engine Run —")).strip()
+
+
+def _build_state_insertion_index(existing: str) -> int:
+    """Return the start of the chronological ledger in BUILD_STATE.md.
+
+    Anything before the first session or guardrail-run heading is preamble of
+    unknown length. When no ledger heading exists yet, treat the whole file as
+    preamble rather than guessing at a one-line header.
+    """
+    first_entry = _LEDGER_ENTRY_RE.search(existing)
+    return first_entry.start() if first_entry else len(existing)
+
+
+def _splice_build_state_entry(existing: str, entry: str, insertion_index: int) -> str:
+    """Insert an entry at a ledger boundary with exactly one blank line on each side."""
+    prefix = existing[:insertion_index]
+    suffix = existing[insertion_index:]
+    entry_text = entry.strip("\n")
+
+    if prefix:
+        if not prefix.endswith("\n"):
+            prefix += "\n"
+        if not prefix.endswith("\n\n"):
+            prefix += "\n"
+
+    if suffix:
+        return prefix + entry_text + "\n\n" + suffix.lstrip("\n")
+    return prefix + entry_text + "\n"
+
+
+def _top_guardrail_entry(existing: str, insertion_index: int) -> str | None:
+    """Return the guardrail entry currently at the ledger boundary, if any."""
+    remainder = existing[insertion_index:]
+    if not remainder.startswith(_GUARDRAIL_HEADING):
+        return None
+
+    lines = remainder.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.strip() in {_BUILD_STATE_SUCCESS_LINE, _BUILD_STATE_FAILURE_LINE}:
+            return "".join(lines[: index + 1])
+    return remainder
 
 
 def append_to_build_state(report: EngineReport):
@@ -212,32 +263,19 @@ def append_to_build_state(report: EngineReport):
         entry = format_build_state_entry(report)
         if BUILD_STATE_PATH.exists():
             existing = BUILD_STATE_PATH.read_text(encoding="utf-8")
-            # Insert right after the first line (the file header/instruction line)
-            # so newest entries stay at the top, matching existing convention.
-            first_newline = existing.find("\n")
-            if first_newline == -1:
-                new_content = existing + entry
-            else:
-                new_content = existing[: first_newline + 1] + entry + existing[first_newline + 1 :]
+            insertion_index = _build_state_insertion_index(existing)
 
-            # Idempotency guard: if the top entry's substantive content already
-            # matches what we'd write, skip the write so pre-commit's retry sees
-            # no diff and can converge. Only the timestamp line varies between
-            # runs; everything else (check names, pass/fail, summaries) is stable
-            # for the same commit being retried.
-            body_after_header = existing[first_newline + 1 :] if first_newline != -1 else ""
-            if body_after_header.lstrip().startswith("### Guardrail Engine Run —"):
-                rest = body_after_header.lstrip()
-                # Find the end of the top entry (next "### " heading or "---" separator).
-                next_heading_pos = rest.find("\n### ", 1)
-                separator_pos = rest.find("\n---", 1)
-                end_positions = [p for p in (next_heading_pos, separator_pos) if p != -1]
-                top_entry_end = min(end_positions) + 1 if end_positions else len(rest)
-                top_entry = rest[:top_entry_end]
-                if _entry_signature(top_entry) == _entry_signature(entry):
-                    return  # Already logged; no diff → pre-commit can converge.
+            # Idempotency guard: if the entry at the ledger boundary already has
+            # the same substantive content, skip the write so pre-commit's retry
+            # sees no diff and can converge. Only the timestamp line varies
+            # between runs; everything else (check names, pass/fail, summaries)
+            # is stable for the same commit being retried.
+            top_entry = _top_guardrail_entry(existing, insertion_index)
+            if top_entry is not None and _entry_signature(top_entry) == _entry_signature(entry):
+                return  # Already logged; no diff → pre-commit can converge.
 
-            BUILD_STATE_PATH.write_text(new_content, encoding="utf-8")
+            new_content = _splice_build_state_entry(existing, entry, insertion_index)
+            BUILD_STATE_PATH.write_text(new_content, encoding="utf-8", newline="\n")
         # If BUILD_STATE.md doesn't exist, silently skip — don't create
         # surprise files during a commit hook.
     except Exception:
