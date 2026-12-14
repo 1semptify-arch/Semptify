@@ -420,20 +420,20 @@ def _merge_pdfs(pdf_bytes_list: list[bytes]) -> bytes | None:
     if not pdf_bytes_list:
         return None
     try:
-        from PyPDF2 import PdfMerger
+        from pypdf import PdfWriter
     except ImportError:
-        logger.warning("PyPDF2 not available; cannot merge PDFs")
+        logger.warning("pypdf not available; cannot merge PDFs")
         return None
 
-    merger = PdfMerger()
+    writer = PdfWriter()
     for pdf_bytes in pdf_bytes_list:
         try:
-            merger.append(io.BytesIO(pdf_bytes))
+            writer.append(io.BytesIO(pdf_bytes))
         except Exception as e:
             logger.warning("Could not append PDF: %s", e)
     try:
         out = io.BytesIO()
-        merger.write(out)
+        writer.write(out)
         out.seek(0)
         return out.getvalue()
     except Exception as e:

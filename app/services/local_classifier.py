@@ -140,12 +140,12 @@ def _extract_text_sample(content: bytes, filename: str) -> str:
 
     lower_name = filename.lower()
 
-    # PDFs: try to extract text with PyPDF2 when available.
+    # PDFs: try to extract text with pypdf when available.
     if lower_name.endswith(".pdf"):
         try:
-            import PyPDF2
+            import pypdf
 
-            reader = PyPDF2.PdfReader(io.BytesIO(content))
+            reader = pypdf.PdfReader(io.BytesIO(content))
             parts: list[str] = []
             for page in reader.pages[:3]:
                 text = page.extract_text() or ""
@@ -157,7 +157,7 @@ def _extract_text_sample(content: bytes, filename: str) -> str:
             if extracted:
                 return extracted
         except Exception as exc:
-            logger.debug("PyPDF2 extraction failed for local classifier: %s", exc)
+            logger.debug("pypdf extraction failed for local classifier: %s", exc)
         # Fall back to decoding the bytes as plain text (useful for test fixtures
         # and malformed/non-PDF inputs).
         return _decode_text(content)

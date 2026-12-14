@@ -5,7 +5,7 @@ Robust PDF text extraction with multiple fallback methods.
 Methods (in order of preference):
 1. pdfplumber - Best for text-based PDFs with tables
 2. PyMuPDF (fitz) - Fast, handles most PDFs well
-3. PyPDF2 - Fallback for simple PDFs
+3. pypdf - Fallback for simple PDFs
 4. Azure Document Intelligence - For scanned/image PDFs (uses OCR)
 """
 
@@ -46,7 +46,7 @@ class PDFExtractor:
         """Check which extraction libraries are available."""
         self.has_pdfplumber = False
         self.has_pymupdf = False
-        self.has_pypdf2 = False
+        self.has_pypdf = False
 
         try:
             import pdfplumber  # noqa: F401
@@ -65,15 +65,15 @@ class PDFExtractor:
             pass
 
         try:
-            import PyPDF2  # noqa: F401
+            import pypdf  # noqa: F401
 
-            self.has_pypdf2 = True
+            self.has_pypdf = True
         except ImportError:
-            # PyPDF2 not installed, will use other methods
+            # pypdf not installed, will use other methods
             pass
 
         logger.info(
-            f"PDF methods: pdfplumber={self.has_pdfplumber}, pymupdf={self.has_pymupdf}, pypdf2={self.has_pypdf2}"
+            f"PDF methods: pdfplumber={self.has_pdfplumber}, pymupdf={self.has_pymupdf}, pypdf={self.has_pypdf}"
         )
 
     def extract(self, content: bytes | Path | str, prefer_ocr: bool = False) -> ExtractionResult:
@@ -106,9 +106,9 @@ class PDFExtractor:
             if result and len(result.text.strip()) > 50:
                 return result
 
-        # Method 3: PyPDF2 (fallback)
-        if self.has_pypdf2:
-            result = self._extract_pypdf2(content)
+        # Method 3: pypdf (fallback)
+        if self.has_pypdf:
+            result = self._extract_pypdf(content)
             if result and len(result.text.strip()) > 50:
                 return result
 
@@ -206,14 +206,14 @@ class PDFExtractor:
             logger.warning(f"PyMuPDF extraction failed: {e}")
             return None
 
-    def _extract_pypdf2(self, content: bytes) -> ExtractionResult | None:
-        """Extract text using PyPDF2."""
+    def _extract_pypdf(self, content: bytes) -> ExtractionResult | None:
+        """Extract text using pypdf."""
         try:
-            import PyPDF2
+            import pypdf
 
             texts = []
 
-            reader = PyPDF2.PdfReader(io.BytesIO(content))
+            reader = pypdf.PdfReader(io.BytesIO(content))
             page_count = len(reader.pages)
 
             for page in reader.pages:
@@ -225,13 +225,13 @@ class PDFExtractor:
             return ExtractionResult(
                 text=full_text,
                 page_count=page_count,
-                method_used="pypdf2",
-                has_images=False,  # PyPDF2 doesn't easily detect images
+                method_used="pypdf",
+                has_images=False,  # pypdf doesn't easily detect images
                 confidence=0.8 if len(full_text) > 100 else 0.5,
             )
 
         except Exception as e:
-            logger.warning(f"PyPDF2 extraction failed: {e}")
+            logger.warning(f"pypdf extraction failed: {e}")
             return None
 
     def _get_page_count(self, content: bytes) -> int:
@@ -248,10 +248,10 @@ class PDFExtractor:
             pass
 
         try:
-            if self.has_pypdf2:
-                import PyPDF2
+            if self.has_pypdf:
+                import pypdf
 
-                reader = PyPDF2.PdfReader(io.BytesIO(content))
+                reader = pypdf.PdfReader(io.BytesIO(content))
                 return len(reader.pages)
         except Exception:
             pass
@@ -263,7 +263,7 @@ class PDFExtractor:
         Extract text page-by-page from a PDF.
 
         Returns a list of page texts in page order. Tries pdfplumber, then
-        PyMuPDF, then PyPDF2. Each page is returned individually so callers can
+        PyMuPDF, then pypdf. Each page is returned individually so callers can
         detect document boundaries inside a bundled upload.
         """
         pages: list[str] = []
@@ -300,18 +300,18 @@ class PDFExtractor:
             except Exception as e:
                 logger.warning(f"PyMuPDF page extraction failed: {e}")
 
-        if self.has_pypdf2:
+        if self.has_pypdf:
             try:
-                import PyPDF2
+                import pypdf
 
-                reader = PyPDF2.PdfReader(io.BytesIO(content))
+                reader = pypdf.PdfReader(io.BytesIO(content))
                 for page in reader.pages:
                     text = page.extract_text() or ""
                     pages.append(text)
                 if pages:
                     return pages
             except Exception as e:
-                logger.warning(f"PyPDF2 page extraction failed: {e}")
+                logger.warning(f"pypdf page extraction failed: {e}")
 
         return pages
 

@@ -206,7 +206,7 @@ async def run_batch_analysis(limit: int = 5, user: StorageUser = Depends(yellow_
     import asyncio
     from pathlib import Path
 
-    import PyPDF2
+    import pypdf
 
     documents_root = Path("data/documents")
     if not documents_root.exists():
@@ -260,7 +260,7 @@ async def run_batch_analysis(limit: int = 5, user: StorageUser = Depends(yellow_
         try:
             if filepath.lower().endswith(".pdf"):
                 with open(filepath, "rb") as f:
-                    reader = PyPDF2.PdfReader(f)
+                    reader = pypdf.PdfReader(f)
                     text = ""
                     for page in list(reader.pages)[:5]:
                         text += page.extract_text() + "\n"

@@ -19220,3 +19220,39 @@ sessions); embedded images are dropped from edited exports (noted to user).
   `app/services/vault_upload_service.py`. No application Python code changed.
 - **Pending:** PR #390 requires normal review/merge before the removal reaches
   `main` and deploys.
+
+## 2026-12-14 - Python dependency security remediation (PR #390, devin)
+
+- **Security migration:** replaced unmaintained `python-jose` with PyJWT for
+  Google RISC webhook verification. The verifier now selects the token's
+  `kid` from Google's JWKS and continues pinning RS256, issuer, audience, and
+  the five-minute replay window.
+- **Security migration:** replaced PyPDF2 with maintained `pypdf` across PDF
+  text extraction, packet merging, OCR fallback, local classification, timeline
+  extraction, and batch analysis. `PdfMerger` usage was rewritten to the
+  supported `PdfWriter.append` API. The stale unreferenced
+  `requirements_clean.txt` manifest was removed.
+- **Dependency floors:** raised direct and transitive security floors in
+  `requirements.txt` and `requirements-render-mvp.txt`, including Pillow 13,
+  fastembed 0.10, cryptography 50, python-multipart 0.0.32, PyJWT 2.15.1,
+  pypdf 6.21.4, aiohttp 3.14.4, filelock 4.3.0, svglib 2.3.1, urllib3 2.8.0,
+  and compatible multidict `<7` for aiobotocore.
+- **Verified:** local `venv311` pip check has no broken requirements;
+  `uvx pip-audit --path venv311/Lib/site-packages` reports zero known
+  vulnerabilities; OSV queries of all explicit requirement floor versions
+  report zero vulnerable floors; both full and Render MVP requirement files
+  resolve successfully with `pip install --dry-run --ignore-installed`.
+- **Verified:** compile checks passed for all changed Python files;
+  `tests/test_security_dependency_migration.py` passes 4/4, and the focused
+  existing suite `tests/module_health/test_risc.py tests/test_intake_ocr.py
+  tests/test_document_intake.py` passes 70/70 with `--no-cov`.
+- **Runtime verified:** temporary edited app instance started successfully on
+  port 8037; IronBee backend `GET /health`, `GET /credits`, and
+  `GET /risc/google/webhook` returned 200. IronBee browser confirmed the
+  credits page contains `pypdf` and no `PyPDF2` at desktop and mobile widths,
+  with no browser console errors. The temporary server and verification
+  database were removed after the check.
+- **Noticed but not fixed:** the pre-existing credits table horizontally
+  overflows at 375px width; left out of this security slice.
+- **Pending:** PR #390 requires normal review/merge before the remediation
+  reaches `main` and deploys.

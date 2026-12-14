@@ -408,7 +408,7 @@ async def lifespan(_app: FastAPI):
         "cryptography": "Encryption (AES-256-GCM)",
         # PDF
         "reportlab": "PDF Generation",
-        "PyPDF2": "PDF Manipulation",
+        "pypdf": "PDF Manipulation",
         # Calendar
         "icalendar": "iCal Generation",
         # Templates
