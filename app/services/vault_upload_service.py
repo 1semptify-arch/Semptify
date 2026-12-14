@@ -41,7 +41,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.core.document_types import DOCUMENT_TYPES
+from app.core.document_types import DOCUMENT_TYPES, document_type_or_unclassified
 from app.core.event_bus import EventType, event_bus
 from app.core.id_gen import make_id
 from app.core.log_redaction import safe_exception_log_details
@@ -83,7 +83,7 @@ class VaultDocument:
     sha256_hash: str
     file_size: int
     mime_type: str
-    document_type: str | None  # lease, notice, photo, etc.
+    document_type: str | None  # canonical key from app.core.document_types, or None when unclassified
     description: str | None
     tags: list[str]
     storage_path: str  # Path in cloud storage
@@ -302,9 +302,7 @@ class VaultDocumentIndex:
 
     @staticmethod
     def _canonical_document_type(document_type: str | None) -> str | None:
-        if not document_type:
-            return None
-        return document_type if document_type in DOCUMENT_TYPES else None
+        return document_type_or_unclassified(document_type)
 
     def _doc_from_row(self, row, owner_user_id: str) -> VaultDocument | None:
         data = self._row_to_dict(row)
@@ -795,7 +793,7 @@ class VaultUploadService:
             filename: Original filename
             content: File content bytes
             mime_type: MIME type
-            document_type: Type of document (lease, notice, photo, etc.)
+            document_type: Canonical tenant-vault type key; unknown/legacy values become unclassified
             description: Optional description
             tags: Optional tags list
             source_module: Which module initiated upload (intake, briefcase, etc.)

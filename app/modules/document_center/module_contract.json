@@ -11,7 +11,7 @@
     {
       "name": "document_type",
       "type": "string (enum)",
-      "expected_size": "one of 8 allowed values",
+      "expected_size": "one canonical key from app.core.document_types",
       "required": true
     },
     {
@@ -36,7 +36,7 @@
     {
       "input_name": "document_type",
       "source": "dropdown",
-      "note": "Selected by the tenant from the 8 allowed document types, or corrected after upload."
+      "note": "Selected by the tenant from the canonical document-type vocabulary owned by app.core.document_types, or corrected after upload."
     },
     {
       "input_name": "review_confirmations",

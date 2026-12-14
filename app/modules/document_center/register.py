@@ -117,9 +117,9 @@ register_function_group(
         description=(
             "CANONICAL document type setter for the DC viewer dropdown. "
             "Called when the tenant identifies or corrects a document's type. "
-            "Validates against the allowed set: lease, notice_to_vacate, repair_request, "
-            "rent_receipt, move_in_inspection, court_summons, correspondence, other. "
-            "Persistence (vault update + overlay creation) is wired in Slice 4."
+            "Validates against the canonical tenant-vault document-type vocabulary "
+            "owned by app.core.document_types. Persistence (vault update + overlay "
+            "creation) is wired in Slice 4."
         ),
         inputs=("doc_id", "document_type", "user_id"),
         outputs=("ok", "doc_id", "document_type", "note"),

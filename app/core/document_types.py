@@ -1,12 +1,19 @@
-"""Document Type Definitions — SSOT for per-type required field checklists.
+"""Document Type Definitions — SSOT for the tenant-vault type vocabulary.
 
-Used by the Document Center to render type-specific verification checklists
-in the right pane. Each document type defines:
+This module owns the canonical ``documents.doc_type`` vocabulary used by
+Document Center validation and the vault.db CHECK constraints. Recognition
+engines may use finer-grained internal labels, but a value persisted as a
+tenant-vault document type must come from this module.
+
+Each document type also defines the per-type verification checklist used by
+the Document Center right pane:
 - required_fields: fields that must be confirmed for the doc to be "Verified"
 - optional_fields: fields that are useful but not required
 - overlay_mapping: which overlay type contains each field
 
 Lifecycle: stable. Consumed by DC frontend via GET /api/dc/document-types.
+The migration CHECK literals are static SQL, so tests/test_document_type_taxonomy.py
+mechanically proves they match this owner exactly.
 """
 
 from __future__ import annotations
@@ -660,6 +667,22 @@ DOCUMENT_TYPES: dict[str, DocumentTypeDef] = {
         ],
     },
 }
+
+
+DOCUMENT_TYPE_KEYS: tuple[str, ...] = tuple(sorted(DOCUMENT_TYPES))
+
+
+def document_type_or_unclassified(value: str | None) -> str | None:
+    """Return the canonical document-type key, or None for empty/unknown values.
+
+    None means unclassified in vault.db. This is the zero-possession legacy
+    policy: freeform values such as "notice" and "evidence" must not be
+    preserved as types or silently reclassified as "other"; the tenant can
+    classify the document explicitly later.
+    """
+    if not value:
+        return None
+    return value if value in DOCUMENT_TYPES else None
 
 
 def get_document_type(key: str) -> DocumentTypeDef | None:
