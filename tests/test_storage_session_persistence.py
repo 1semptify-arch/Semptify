@@ -295,6 +295,148 @@ async def test_initiate_oauth_persists_state_in_database(client, db_session, mon
     assert row.expires_at is not None
 
 
+async def test_storage_entry_redirect_encodes_same_site_return_to(client):
+    return_to = "/dc/read/doc_123?view=plain"
+    client.cookies.set("semptify_uid", sign_user_id("GUowner123"))
+
+    response = await client.get("/storage/entry", params={"return_to": return_to}, follow_redirects=False)
+
+    assert response.status_code == 302
+    location = response.headers["location"]
+    parsed = urlparse(location)
+    assert parsed.path == "/storage/reconnect"
+    assert parse_qs(parsed.query)["return_to"] == [return_to]
+
+
+async def test_storage_entry_redirect_drops_external_return_to(client):
+    client.cookies.set("semptify_uid", sign_user_id("GUowner123"))
+
+    response = await client.get(
+        "/storage/entry",
+        params={"return_to": "https://evil.example/phish"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    assert response.headers["location"] == "/storage/reconnect"
+
+
+async def test_initiate_oauth_persists_only_same_site_return_to(client, db_session, monkeypatch):
+    monkeypatch.setattr(
+        storage_router,
+        "_get_settings",
+        lambda: SimpleNamespace(public_base_url=None, google_drive_client_id="test-client-id"),
+    )
+    return_to = "/dc/read/doc_123?view=plain"
+
+    response = await client.get(
+        "/storage/auth/google_drive",
+        params={"role": "tenant", "return_to": return_to},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
+    result = await db_session.execute(select(OAuthState).where(OAuthState.id == state))
+    row = result.scalar_one()
+    assert row.return_to == return_to
+
+    external_response = await client.get(
+        "/storage/auth/google_drive",
+        params={"role": "tenant", "return_to": "https://evil.example/phish"},
+        follow_redirects=False,
+    )
+
+    assert external_response.status_code == 302
+    external_state = parse_qs(urlparse(external_response.headers["location"]).query)["state"][0]
+    result = await db_session.execute(select(OAuthState).where(OAuthState.id == external_state))
+    external_row = result.scalar_one()
+    assert external_row.return_to is None
+
+
+async def test_reconnect_silent_reauth_urlencodes_return_to(client, monkeypatch):
+    return_to = "/dc/read/doc_123?view=plain&x=1"
+    user_id = "GUowner123"
+    monkeypatch.setattr(storage_router, "get_valid_session", AsyncMock(return_value=None))
+    client.cookies.set("semptify_uid", sign_user_id(user_id))
+
+    response = await client.get("/storage/reconnect", params={"return_to": return_to}, follow_redirects=False)
+
+    assert response.status_code == 302
+    location = response.headers["location"]
+    parsed = urlparse(location)
+    assert parsed.path == "/storage/auth/google_drive"
+    query = parse_qs(parsed.query)
+    assert query["existing_uid"] == [user_id]
+    assert query["return_to"] == [return_to]
+
+
+async def test_oauth_callback_restores_same_site_return_to_with_escaped_query(client, db_session, monkeypatch):
+    state = "db-backed-return-state"
+    return_to = "/dc/read/doc_123?view=plain&x=1"
+    db_session.add(
+        OAuthState(
+            id=state,
+            provider="google_drive",
+            role="tenant",
+            return_to=return_to,
+            created_at=utc_now(),
+            expires_at=utc_now() + timedelta(minutes=15),
+        )
+    )
+    await db_session.commit()
+
+    monkeypatch.setattr(
+        storage_router,
+        "_exchange_code",
+        AsyncMock(
+            return_value={
+                "access_token": "return-access-token",
+                "refresh_token": "return-refresh-token",
+                "expires_in": 3600,
+            }
+        ),
+    )
+    monkeypatch.setattr(storage_router, "_fetch_oauth_identity", AsyncMock(return_value={"provider_subject": "provider-subject-return"}))
+
+    from app.modules.onboarding import gates as onboarding_gates
+
+    gate_calls = []
+
+    async def vault_ready(*args, **kwargs):
+        gate_calls.append((args, kwargs))
+        return True
+
+    monkeypatch.setattr(onboarding_gates, "check_gate", vault_ready)
+
+    import app.services.storage as storage_services
+
+    monkeypatch.setattr(storage_services, "get_provider", lambda *args, **kwargs: None)
+
+    response = await client.get(f"/storage/callback/google_drive?code=oauth-code&state={state}")
+
+    assert response.status_code == 200
+    assert "url=/dc/read/doc_123?view=plain&amp;x=1" in response.text
+    assert "url=https://" not in response.text
+    assert gate_calls
+
+
+async def test_oauth_error_url_preserves_safe_return_to():
+    error_url = storage_router._oauth_error_url(
+        "google_drive",
+        "Connection failed & needs retry",
+        "/dc/read/doc_123?view=plain",
+    )
+
+    parsed = urlparse(error_url)
+    query = parse_qs(parsed.query)
+    assert parsed.path == "/storage/providers"
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["provider"] == ["google_drive"]
+    assert query["message"] == ["Connection failed & needs retry"]
+    assert query["return_to"] == ["/dc/read/doc_123?view=plain"]
+
+
 async def test_oauth_callback_rejects_state_not_in_db_even_if_legacy_memory_present(client, monkeypatch):
     state = "legacy-only-state"
     monkeypatch.setattr(

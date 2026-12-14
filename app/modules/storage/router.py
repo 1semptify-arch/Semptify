@@ -19,6 +19,7 @@ import json
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
+from html import escape as html_escape
 from urllib.parse import urlencode
 
 import httpx
@@ -86,6 +87,32 @@ def _verified_cookie_user_id(cookie_value: str | None) -> str | None:
 def _get_settings():
     """Lazy settings getter to avoid import-time validation issues."""
     return get_settings()
+
+
+def _safe_return_to_path(return_to: str | None) -> str | None:
+    """Return only same-site application paths for post-reconnect landing."""
+    if not return_to:
+        return None
+    if not return_to.startswith("/") or return_to.startswith("//"):
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in return_to):
+        return None
+    return return_to
+
+
+def _oauth_error_url(provider: str, message: str, return_to: str | None = None) -> str:
+    """Build the reconnect-picker error URL without dropping return context."""
+    providers_stage = navigation.get_stage("providers")
+    providers_path = providers_stage.path if providers_stage else "/storage/providers"
+    params = {
+        "error": "oauth_callback_failed",
+        "provider": provider,
+        "message": message,
+    }
+    safe_return_to = _safe_return_to_path(return_to)
+    if safe_return_to:
+        params["return_to"] = safe_return_to
+    return providers_path + "?" + urlencode(params)
 
 
 # ============================================================================
@@ -659,9 +686,11 @@ async def storage_entry(
     """
     # Build reconnect URL with return_to if provided
     if _verified_cookie_user_id(semptify_uid):
-        reconnect_url = "/storage/reconnect"
-        if return_to:
-            reconnect_url = f"/storage/reconnect?return_to={return_to}"
+        reconnect_path = navigation.get_reconnect_flow()
+        reconnect_url = reconnect_path
+        safe_return_to = _safe_return_to_path(return_to)
+        if safe_return_to:
+            reconnect_url = f"{reconnect_path}?{urlencode({'return_to': safe_return_to})}"
         return ssot_redirect(reconnect_url, context="storage_entry reconnect")
 
     # No cookie - send to onboarding start (NOT provider selection)
@@ -1514,12 +1543,13 @@ async def initiate_oauth(
 
         # Generate state for CSRF and persist to DB.
         state = secrets.token_urlsafe(32)
+        safe_return_to = _safe_return_to_path(return_to)
         oauth_state_row = OAuthState(
             id=state,
             provider=provider,
             role=role,
             existing_uid=existing_uid,
-            return_to=return_to,
+            return_to=safe_return_to,
             created_at=utc_now(),
             expires_at=utc_now() + timedelta(minutes=OAUTH_STATE_TIMEOUT_MINUTES),
         )
@@ -1597,6 +1627,7 @@ async def oauth_callback(
     - Vault-setup routing for users whose vault was never created (gate check)
     - return_to restoration for mid-task expiry
     """
+    state_return_to = None
     try:
         # Clean up any old states first.
         await _cleanup_expired_states(db)
@@ -1620,6 +1651,8 @@ async def oauth_callback(
                     "redirect_url": providers_path,
                 },
             )
+
+        state_return_to = _safe_return_to_path(state_row.return_to)
 
         if state_row.provider != provider:
             raise HTTPException(status_code=400, detail="Provider mismatch")
@@ -1646,7 +1679,7 @@ async def oauth_callback(
             "provider": state_row.provider,
             "role": state_row.role,
             "existing_uid": state_row.existing_uid,
-            "return_to": state_row.return_to,
+            "return_to": state_return_to,
         }
 
         # Build callback URL (use PUBLIC_BASE_URL if set)
@@ -1893,9 +1926,10 @@ async def oauth_callback(
 
         # Use HTML meta refresh so cookies are committed before navigation.
         # 302 redirects can race with Set-Cookie processing in some browsers.
+        landing_html = html_escape(landing, quote=True)
         html_content = f"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8">
-<meta http-equiv="refresh" content="0;url={landing}">
+<meta http-equiv="refresh" content="0;url={landing_html}">
 <title>Redirecting...</title>
 </head><body><p>Redirecting to your dashboard...</p></body></html>"""
 
@@ -1922,19 +1956,7 @@ async def oauth_callback(
             request.url.path,
             exc.detail,
         )
-        providers_stage = navigation.get_stage("providers")
-        providers_path = providers_stage.path if providers_stage else "/storage/providers"
-        error_url = (
-            providers_path
-            + "?"
-            + urlencode(
-                {
-                    "error": "oauth_callback_failed",
-                    "provider": provider,
-                    "message": message,
-                }
-            )
-        )
+        error_url = _oauth_error_url(provider, message, state_return_to)
 
         # Use JavaScript redirect to avoid cross-origin blocking
         html_content = f"""
@@ -1966,19 +1988,7 @@ async def oauth_callback(
             error_msg,
             exc_info=True,
         )
-        providers_stage = navigation.get_stage("providers")
-        providers_path = providers_stage.path if providers_stage else "/storage/providers"
-        error_url = (
-            providers_path
-            + "?"
-            + urlencode(
-                {
-                    "error": "oauth_callback_failed",
-                    "provider": provider,
-                    "message": f"Error: {error_msg}",
-                }
-            )
-        )
+        error_url = _oauth_error_url(provider, f"Error: {error_msg}", state_return_to)
 
         # Use JavaScript redirect to avoid cross-origin blocking
         html_content = f"""

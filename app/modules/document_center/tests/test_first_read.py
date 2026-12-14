@@ -337,3 +337,15 @@ def test_read_page_missing_state_keeps_share_available():
     missing_fn = template.split("function renderMissing(terminal)", 1)[1].split("\n  }", 1)[0]
     assert "show(els.shareZone)" in missing_fn
     assert "hide(els.retry)" in missing_fn
+
+
+def test_share_timeout_reconnect_link_preserves_current_page_context():
+    """Lane-one share expiry must route through reconnect with return_to, not the provider picker."""
+    from pathlib import Path
+
+    template = Path("app/templates/pages/document_read.html").read_text(encoding="utf-8")
+    assert 'href=\"/storage/providers\"' not in template
+    assert "navigation.get_reconnect_flow()|tojson" in template
+    assert 'searchParams.set("return_to", window.location.pathname + window.location.search)' in template
+    assert "showShareReconnect(body)" in template
+    assert "backendRedirectUrl(body)" in template

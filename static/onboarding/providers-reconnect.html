@@ -132,6 +132,18 @@
             We never store or access your files.
         </div>
     </div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var returnTo = params.get("return_to");
+      if (!returnTo || returnTo.charAt(0) !== "/" || returnTo.indexOf("//") === 0) return;
+      document.querySelectorAll('.provider-btn[href^="/storage/auth/"]').forEach(function (link) {
+        var url = new URL(link.getAttribute("href"), window.location.origin);
+        url.searchParams.set("return_to", returnTo);
+        link.setAttribute("href", url.pathname + url.search);
+      });
+    })();
+  </script>
   <script src="/static/components/feedback.js"></script>
   <script src="/js/unified-footer-loader.js"></script>
 </body>

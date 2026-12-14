@@ -294,6 +294,38 @@
     shareUntil: document.getElementById("dr-share-until")
   };
 
+  var reconnectBase = {{ navigation.get_reconnect_flow()|tojson }};
+
+  function backendRedirectUrl(body) {
+    if (!body) return null;
+    var detail = body.detail && typeof body.detail === "object" ? body.detail : body;
+    var candidate = detail && typeof detail.redirect_url === "string" ? detail.redirect_url : null;
+    if (!candidate || candidate.charAt(0) !== "/" || candidate.indexOf("//") === 0) return null;
+    return candidate;
+  }
+
+  function reconnectUrl(body) {
+    var backend = backendRedirectUrl(body);
+    var useBackend = backend && backend.split("?", 1)[0] === reconnectBase;
+    var url = new URL(useBackend ? backend : reconnectBase, window.location.origin);
+    url.searchParams.set("return_to", window.location.pathname + window.location.search);
+    return url.pathname + url.search;
+  }
+
+  function showShareReconnect(body) {
+    var link = document.createElement("a");
+    link.href = reconnectUrl(body);
+    link.textContent = "Reconnect your storage";
+    els.shareMsg.textContent = "";
+    els.shareMsg.appendChild(document.createTextNode(
+      "Your connection timed out while you were away — that happens on purpose to keep your documents safe. "
+    ));
+    els.shareMsg.appendChild(link);
+    els.shareMsg.appendChild(document.createTextNode(
+      " — you'll come right back to this page — then make the link. Nothing here is lost."
+    ));
+  }
+
   var pollTimer = null;
   var polls = 0;
   var MAX_POLLS = 40; // ~80s at 2s intervals — then show the calm failure state
@@ -474,12 +506,11 @@
       if (r.status === 401) {
         // The sitting-too-long timeout signed them out. Retrying can never
         // fix that — say what actually happened and give the way back in.
-        els.shareMsg.innerHTML =
-          "Your connection timed out while you were away — that happens on purpose to keep your documents safe. " +
-          "<a href=\"/storage/providers\">Reconnect your storage</a>, then come back to this page and make the link. " +
-          "Nothing here is lost.";
-        els.shareCreate.disabled = false;
-        return null;
+        return r.json().catch(function () { return null; }).then(function (body) {
+          showShareReconnect(body);
+          els.shareCreate.disabled = false;
+          return null;
+        });
       }
       if (!r.ok) throw new Error("share_failed_" + r.status);
       return r.json();

@@ -8,17 +8,20 @@ Plus the regression boundaries: no documents -> no read step at all;
 everything reviewed -> read step done and the next incomplete step wins.
 """
 
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
 from app.services.tenant_path import build_tenant_path_steps
 
 
 def _steps(**kw):
-    defaults = dict(
-        vault_connected=True,
-        document_count=0,
-        journal_count=0,
-        next_deadline=None,
-        unreviewed_vault_id=None,
-    )
+    defaults = {
+        "vault_connected": True,
+        "document_count": 0,
+        "journal_count": 0,
+        "next_deadline": None,
+        "unreviewed_vault_id": None,
+    }
     defaults.update(kw)
     return build_tenant_path_steps(**defaults)
 
@@ -78,6 +81,22 @@ class TestRegressionBoundaries:
         now = _now_step(steps)
         assert now["label"] == "Connect your storage"
 
+    def test_connect_storage_step_uses_canonical_reconnect_with_return_context(self):
+        steps = _steps(vault_connected=False)
+        now = _now_step(steps)
+        parsed = urlparse(now["href"])
+        assert parsed.path == "/storage/reconnect"
+        assert parse_qs(parsed.query)["return_to"] == ["/tenant/start"]
+        assert now["href"] != "/storage/providers"
+
+    def test_tenant_home_direct_connect_link_uses_canonical_reconnect(self):
+        template = Path("app/templates/pages/tenant_home_next.html").read_text(encoding="utf-8")
+        connect_line = next(line for line in template.splitlines() if "Connect your storage</a>" in line)
+        assert 'href="/storage/providers"' not in connect_line
+        assert "navigation.get_reconnect_flow()" in connect_line
+        assert "return_to=" in connect_line
+        assert "navigation.get_role_home('tenant')" in connect_line
+
     def test_all_done_steady_state_never_dead_ends(self):
         steps = _steps(document_count=1, journal_count=3, unreviewed_vault_id=None)
         now = _now_step(steps)
@@ -96,11 +115,14 @@ class TestRegressionBoundaries:
 
     def test_exactly_one_now_in_all_shapes(self):
         for kwargs in (
-            dict(vault_connected=False),
-            dict(document_count=1, unreviewed_vault_id="doc_1"),
-            dict(document_count=1, journal_count=2, unreviewed_vault_id=None),
-            dict(document_count=5, unreviewed_vault_id="doc_9",
-                 next_deadline={"title": "x", "date": "y", "days_remaining": 0}),
+            {"vault_connected": False},
+            {"document_count": 1, "unreviewed_vault_id": "doc_1"},
+            {"document_count": 1, "journal_count": 2, "unreviewed_vault_id": None},
+            {
+                "document_count": 5,
+                "unreviewed_vault_id": "doc_9",
+                "next_deadline": {"title": "x", "date": "y", "days_remaining": 0},
+            },
         ):
             steps = _steps(**kwargs)
             assert len([s for s in steps if s["state"] == "now"]) == 1

@@ -17,6 +17,7 @@ Flow:
 
 import json as _json
 import logging
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Cookie, Depends, Query, Request
 from fastapi.responses import HTMLResponse
@@ -78,11 +79,12 @@ async def reconnect_storage(
                 provider,
                 safe_return_to,
             )
-            auth_url = f"/storage/auth/{provider}?existing_uid={raw_uid}"
+            auth_params = {"existing_uid": raw_uid}
             if role:
-                auth_url += f"&role={role}"
+                auth_params["role"] = role
             if safe_return_to:
-                auth_url += f"&return_to={safe_return_to}"
+                auth_params["return_to"] = safe_return_to
+            auth_url = f"/storage/auth/{provider}?{urlencode(auth_params)}"
             return ssot_redirect(auth_url, context="reconnect silent reauth")
 
     return HTMLResponse(content=_reconnect_html(existing_uid=raw_uid, return_to=safe_return_to))
