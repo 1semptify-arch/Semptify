@@ -77,7 +77,7 @@ def raise_for_storage_error(exc: Exception, *, default_detail: str = DEFAULT_STO
     """
     error_msg = str(exc)
     safe_default_detail = (default_detail or DEFAULT_STORAGE_ERROR_DETAIL).strip() or DEFAULT_STORAGE_ERROR_DETAIL
-    if "401" in error_msg or "Unauthorized" in error_msg or "access" in error_msg.lower():
+    if "401" in error_msg or "Unauthorized" in error_msg:
         raise HTTPException(
             status_code=401,
             detail=STORAGE_RECONNECT_DETAIL,
@@ -86,6 +86,11 @@ def raise_for_storage_error(exc: Exception, *, default_detail: str = DEFAULT_STO
         raise HTTPException(
             status_code=403,
             detail=STORAGE_PERMISSION_DETAIL,
+        ) from None
+    if "access" in error_msg.lower():
+        raise HTTPException(
+            status_code=401,
+            detail=STORAGE_RECONNECT_DETAIL,
         ) from None
     raise HTTPException(
         status_code=500,
