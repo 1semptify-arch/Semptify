@@ -1539,7 +1539,11 @@ async def red_access(
     except HTTPException:
         raise
     except Exception as _e:
-        logger.warning("RED access provider check failed for user %s***: %s", user.user_id[:6], _e)
+        logger.warning(
+            "RED access provider check failed for user %s***: %s",
+            user.user_id[:6],
+            safe_exception_log_details(_e),
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={

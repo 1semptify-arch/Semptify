@@ -1,6 +1,8 @@
 """Focused tests for RED traffic-light storage validation."""
 
 import importlib
+import logging
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -60,21 +62,44 @@ async def test_red_access_rejects_when_provider_says_token_invalid(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_red_access_fails_closed_when_validation_setup_errors(monkeypatch):
+async def test_red_access_fails_closed_when_validation_setup_errors(monkeypatch, caplog):
     validation = AsyncMock(return_value=True)
     monkeypatch.setattr(StatelessOAuthManager, "validate_token_with_provider", validation)
+    sensitive_parts = (
+        "zqxTenantTrace41",
+        "vwrSessionTrace92",
+        "/tenant-private/ReallySensitiveName.pdf",
+        "provider-endpoint-prism",
+    )
 
     def _broken_storage_factory(*args, **kwargs):
-        raise RuntimeError("storage factory unavailable")
+        raise RuntimeError("storage factory unavailable " + " ".join(sensitive_parts))
 
     monkeypatch.setattr(storage_services, "get_provider", _broken_storage_factory)
 
-    with pytest.raises(HTTPException) as exc_info:
-        await security_module.red_access(SimpleNamespace(), _user())
+    with caplog.at_level(logging.WARNING, logger="semptify.security"):
+        with pytest.raises(HTTPException) as exc_info:
+            await security_module.red_access(SimpleNamespace(), _user())
 
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail["error"] == "storage_validation_unavailable"
     validation.assert_not_called()
+
+    security_records = [
+        record
+        for record in caplog.records
+        if record.name == "semptify.security" and "RED access provider check failed" in record.getMessage()
+    ]
+    assert len(security_records) == 1
+    log_message = security_records[0].getMessage()
+    for sensitive_part in sensitive_parts:
+        assert sensitive_part not in log_message
+    assert "storage factory unavailable" not in log_message
+    assert re.search(r"error_id=err_[A-Za-z0-9]{16}", log_message)
+    assert "exception_type=RuntimeError" in log_message
+    assert "cause_type=None" in log_message
+    assert "http_status=None" in log_message
+    assert "Traceback" not in caplog.text
 
 
 @pytest.mark.anyio
