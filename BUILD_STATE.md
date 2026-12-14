@@ -19440,3 +19440,33 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - **Out of scope noticed:** vault export raw logging logged as
   `intake-9ca5051f`; raw exception text in overlay service response messages
   logged as `intake-fb75fb97`.
+
+## 2026-12-13 - Document Center owner-first vault repair (task-37d610b7, crew-backend)
+
+- **Root cause fixed:** `/api/dc/intake/upload/auto` and
+  `/api/dc/intake/process/vault/{vault_id}` now pass the authenticated
+  `owner_user_id` explicitly through `get_document`, `get_document_content`,
+  and `mark_processed`. Before this repair the ownerless keyword form failed
+  closed inside `VaultUploadService` and extraction overlays/index updates
+  could be absent even when intake returned a successful response. Deep-OCR
+  reprocess now uses the same explicit keyword shape.
+- **Shared surface:** no route, response schema, storage layout, or service
+  signature changed. This is conformance repair to the existing owner-first
+  `VaultUploadService` contract.
+- **Lock impact:** none — callers must continue using the canonical
+  owner-first vault service shape. Do not reintroduce ownerless keyword calls
+  or broaden the process-memory owner-hint shim to accommodate them.
+- **Regression coverage:** `test_vault_intake.py` now asserts owner-first
+  invocation in the endpoint fakes and includes a real local-vault integration
+  proof that upload intake leaves `processed=1` in the tenant vault.db plus a
+  persisted Pass 1 extraction overlay in tenant storage. The deep-OCR fake
+  seam now expects the owner-first call that production already needed.
+- **Verified:** `py_compile` clean on all touched Python files; ruff clean on
+  all touched Python files; focused pytest
+  `test_first_read.py + test_vault_intake.py + test_deep_ocr_zero_possession.py`
+  passed 32/32 with `--no-cov`; `CI=true tools/guardrail_engine.py` passed all
+  checks. Guardrail rewrote `docs/registry/module_contracts_index.json`; the
+  pre-run bytes were restored because that generated index was outside scope.
+- **Out of scope noticed:** six `test_dc_smoke.py` failures reflect stale
+  list-state expectations against the post-vault.db implementation (not the
+  owner-first call path); logged as `intake-0827b7ff`.
