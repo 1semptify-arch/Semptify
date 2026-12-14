@@ -93,8 +93,8 @@
     {
       "name": "scripts/apply_timeline_migration.py",
       "path": "scripts/apply_timeline_migration.py",
-      "description": "Applies timeline migration manually to handle SQLite schema. Creates unified_timeline view and marks migration as applied.",
-      "effects": "Modifies database schema (creates view, updates alembic_version table).",
+      "description": "Retired no-op safeguard for the removed unified_timeline SQL view. Explains that the view is dead schema and makes no database changes.",
+      "effects": "No database modifications. Does not create the retired view or update alembic_version.",
       "command": "python scripts/apply_timeline_migration.py"
     },
     {

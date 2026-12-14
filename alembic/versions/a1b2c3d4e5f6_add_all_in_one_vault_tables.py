@@ -7,8 +7,15 @@ This migration creates the unified evidence vault architecture with:
 - vault_audit_logs: Comprehensive audit trail with before/after states
 
 Revision ID: a1b2c3d4e5f6
-Revises: 81c36d8f2466
+Revises: 20250424_add_search_indexes
 Create Date: 2026-04-21 00:00:00.000000
+
+Fresh-chain repair note: production was already downstream of this retroactively
+inserted revision and therefore never executed it. The column names below are
+corrected to the live ORM contract (item_metadata and incident_metadata), and
+user_id widths use the final widened production contract applied by later
+migrations, so a fresh database converges on the schema production reached
+through create_all plus those widening migrations.
 """
 
 from typing import Sequence, Union
@@ -40,7 +47,7 @@ def upgrade() -> None:
     op.create_table(
         'incidents',
         sa.Column('incident_id', sa.Integer(), autoincrement=True, nullable=False),
-        sa.Column('user_id', sa.String(length=24), nullable=False),
+        sa.Column('user_id', sa.String(length=256), nullable=False),
         sa.Column('title', sa.String(length=255), nullable=False),
         sa.Column('description', sa.Text(), nullable=True),
         sa.Column('start_date', sa.DateTime(timezone=True), nullable=True),
@@ -48,7 +55,7 @@ def upgrade() -> None:
         sa.Column('status', sa.String(length=20), nullable=False, server_default='active'),
         sa.Column('incident_type', sa.String(length=50), nullable=True),
         sa.Column('severity', sa.String(length=20), nullable=True),
-        sa.Column('metadata', postgresql.JSONB(), nullable=True),
+        sa.Column('incident_metadata', postgresql.JSONB(), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
@@ -66,7 +73,7 @@ def upgrade() -> None:
     op.create_table(
         'vault_items',
         sa.Column('item_id', sa.Integer(), autoincrement=True, nullable=False),
-        sa.Column('user_id', sa.String(length=24), nullable=False),
+        sa.Column('user_id', sa.String(length=256), nullable=False),
         
         # THREE TIMESTAMPS (NON-NEGOTIABLE)
         sa.Column('event_time', sa.DateTime(timezone=True), nullable=False,
@@ -89,7 +96,7 @@ def upgrade() -> None:
         
         # Rich Metadata (JSONB - Deep Searchable)
         sa.Column('location_data', postgresql.JSONB(), nullable=True),
-        sa.Column('metadata', postgresql.JSONB(), nullable=False, server_default='{}'),
+        sa.Column('item_metadata', postgresql.JSONB(), nullable=False, server_default='{}'),
         
         # Content References
         sa.Column('file_path', sa.String(length=500), nullable=True),
@@ -109,8 +116,8 @@ def upgrade() -> None:
     # ==========================================================================
     # GIN INDEXES for JSONB deep search (PostgreSQL-specific)
     # ==========================================================================
-    op.create_index('idx_vault_metadata_gin', 'vault_items', 
-                    [sa.text('metadata')], 
+    op.create_index('idx_vault_metadata_gin', 'vault_items',
+                    [sa.text('item_metadata')],
                     postgresql_using='gin')
     op.create_index('idx_vault_location_gin', 'vault_items', 
                     [sa.text('location_data')], 
@@ -148,7 +155,7 @@ def upgrade() -> None:
         'vault_audit_logs',
         sa.Column('log_id', sa.Integer(), autoincrement=True, nullable=False),
         sa.Column('item_id', sa.Integer(), nullable=False),
-        sa.Column('user_id', sa.String(length=24), nullable=True),
+        sa.Column('user_id', sa.String(length=256), nullable=True),
         sa.Column('action', sa.String(length=50), nullable=False),
         sa.Column('action_context', sa.String(length=100), nullable=True),
         sa.Column('before_state', postgresql.JSONB(), nullable=True),

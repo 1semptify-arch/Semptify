@@ -22,13 +22,19 @@ design — these tables' contents are deleted outright:
   - vault_user_index  — redundant per-user index of a per-user vault; its
                         entire purpose was server-side inventory.
   - vault_index       — the server-side document manifest itself.
-  - documents         — legacy parallel manifest. Never created by any
-                        migration (create_all/hand-patch only); guarded drop
-                        so environments without it are unaffected.
+  - documents         — legacy parallel manifest. It exists in production
+                        through the pre-Alembic create_all schema and exists in
+                        fresh chains because the repaired baseline snapshot now
+                        creates it; guarded drop so environments without it
+                        are unaffected.
 
-Every drop is inspector-guarded so re-running, or running against a database
-that never had one of these tables, is a no-op for that table. No CASCADE is
-used: if an unknown dependent object exists, the migration must fail loudly
+Every table drop is inspector-guarded so re-running, or running against a
+database that never had one of these tables, is a no-op for that table. The
+retired unified_timeline view is dropped first with DROP VIEW IF EXISTS
+because PostgreSQL otherwise blocks DROP TABLE documents while a dependent
+view exists. Production was measured before this repair: it does not have
+unified_timeline, so this is defensive cleanup there and a no-op. No CASCADE
+is used: if an unknown dependent object exists, the migration must fail loudly
 for a human rather than silently widening the blast radius.
 
 Downgrade recreates empty table shells matching the pre-drop column shape.
@@ -63,6 +69,7 @@ _DROP_ORDER = (
 def upgrade() -> None:
     bind = op.get_bind()
     inspector = inspect(bind)
+    op.execute("DROP VIEW IF EXISTS unified_timeline")
     for table in _DROP_ORDER:
         if inspector.has_table(table):
             op.drop_table(table)
