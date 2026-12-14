@@ -23,8 +23,10 @@ from app.core.auto_refresh import ensure_valid_token
 from app.core.capabilities import require_capability
 from app.core.database import get_db
 from app.core.event_bus import EventType, event_bus
+from app.core.log_redaction import safe_exception_log_details
 from app.core.security import StorageUser, green_access, yellow_access
 from app.core.utc import utc_now
+from app.services.document_intelligence import get_document_intelligence
 from app.services.document_pipeline import DocumentType, ProcessingStatus, get_document_pipeline
 from app.services.law_engine import get_law_engine
 
@@ -37,17 +39,6 @@ try:
 
 except ImportError:
     HAS_VAULT_SERVICE = False
-
-
-# Import document intelligence for unified analysis
-
-try:
-    from .service import get_document_intelligence
-
-    HAS_INTELLIGENCE = True
-
-except ImportError:
-    HAS_INTELLIGENCE = False
 
 
 # Import document distributor for module integration
@@ -139,6 +130,42 @@ def _safe_media_type(mime_type: str | None) -> str:
     if mime_type and _MEDIA_TYPE_RE.fullmatch(mime_type):
         return mime_type
     return "application/octet-stream"
+
+
+_DESCRIPTIVE_DATE_ENTRY_KEYS = frozenset({"date", "label", "source_text"})
+_DESCRIPTIVE_AMOUNT_ENTRY_KEYS = frozenset({"amount", "label", "currency", "period"})
+_DESCRIPTIVE_PARTY_ENTRY_KEYS = frozenset({"name", "role"})
+_URGENCY_SUMMARY_PREFIX_RE = re.compile(
+    r"^⚠️\s+(?:URGENT:\s+Deadline\s+has\s+PASSED!"
+    r"|CRITICAL:\s+Only\s+\d+\s+days\s+to\s+respond!"
+    r"|URGENT:\s+\d+\s+days\s+to\s+respond\.)\s*"
+)
+
+
+def _descriptive_summary(summary: str | None) -> str | None:
+    """Remove machine-added urgency framing from an otherwise descriptive summary."""
+    if summary is None:
+        return None
+    return _URGENCY_SUMMARY_PREFIX_RE.sub("", summary, count=1)
+
+
+def _canonical_extraction_entries(
+    entries: list | None,
+    allowed_keys: frozenset[str],
+    *,
+    description_as_label: bool = False,
+) -> list:
+    """Reduce extracted entries to the descriptive overlay shape."""
+    canonical = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            canonical.append(entry)
+            continue
+        item = {key: entry[key] for key in allowed_keys if key in entry}
+        if description_as_label and not item.get("label") and entry.get("description") is not None:
+            item["label"] = entry["description"]
+        canonical.append(item)
+    return canonical
 
 
 # =============================================================================
@@ -492,7 +519,7 @@ async def process_document(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error("Vault retrieval failed: %s", e)
+        logger.error("Vault retrieval failed: %s", safe_exception_log_details(e))
         raise HTTPException(
             status_code=502,
             detail={
@@ -558,7 +585,7 @@ async def process_document(
 
     # =========================================================================
 
-    if HAS_INTELLIGENCE and doc.full_text:
+    if doc.full_text:
         try:
             intelligence = get_document_intelligence()
 
@@ -608,18 +635,26 @@ async def process_document(
                 "extraction_status": "complete",
                 "document_type": doc.doc_type.value if doc.doc_type else "unknown",
                 "document_type_confidence": doc.confidence,
-                "summary": doc.summary,
-                "dates": doc.key_dates or [],
-                "amounts": doc.key_amounts or [],
-                "parties": doc.key_parties or [],
+                "summary": _descriptive_summary(doc.summary),
+                "dates": _canonical_extraction_entries(
+                    doc.key_dates,
+                    _DESCRIPTIVE_DATE_ENTRY_KEYS,
+                    description_as_label=True,
+                ),
+                "amounts": _canonical_extraction_entries(
+                    doc.key_amounts,
+                    _DESCRIPTIVE_AMOUNT_ENTRY_KEYS,
+                    description_as_label=True,
+                ),
+                "parties": _canonical_extraction_entries(doc.key_parties, _DESCRIPTIVE_PARTY_ENTRY_KEYS),
+                "page_count": getattr(vault_doc, "page_count", None),
+                "word_count": len((doc.full_text or "").split()),
                 "text": doc.full_text or "",
-                "key_terms": doc.key_terms or [],
-                "law_references": doc.law_references or [],
-                "urgency_level": urgency_level,
                 "extracted_at": utc_now().isoformat(),
                 "extraction_method": "documents_process_ephemeral",
             }
             await vault_service.mark_processed(
+                owner_user_id=user_id,
                 vault_id=vault_id,
                 extracted_data=extraction_payload,
                 access_token=session_token,
@@ -633,7 +668,7 @@ async def process_document(
                     "Vault extraction overlay write produced no readable extraction overlay for %s", vault_id
                 )
         except Exception as e:
-            logger.warning("Vault extraction overlay write failed (non-critical): %s", e)
+            logger.warning("Vault extraction overlay write failed (non-critical): %s", safe_exception_log_details(e))
 
     # =========================================================================
 

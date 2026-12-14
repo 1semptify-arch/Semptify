@@ -103,13 +103,20 @@ def _court_analysis(text: str) -> ExtractedDocument:
         doc_type=DocumentType.COURT_FILING,
         confidence=0.95,
         title="Court Summons - Case 27-CV-26-78344",
-        summary="Court summons requiring response.",
-        key_dates=[{"date": "2026-01-20", "description": "Court Hearing Date"}],
+        summary="⚠️ URGENT: 7 days to respond. Court summons requiring response.",
+        key_dates=[
+            {
+                "date": "2026-01-20",
+                "description": "Court Hearing Date",
+                "is_deadline": True,
+                "days_until": 38,
+            }
+        ],
         key_parties=[
-            {"name": "Example Landlord LLC", "role": "Plaintiff/Landlord"},
+            {"name": "Example Landlord LLC", "role": "Plaintiff/Landlord", "phone": "612-555-0100"},
             {"name": "Tenant Example", "role": "Defendant/Tenant"},
         ],
-        key_amounts=[{"amount": "$950.00", "description": "Payment Amount"}],
+        key_amounts=[{"amount": "$950.00", "description": "Payment Amount", "confidence": 0.98}],
         key_terms=["Unlawful Detainer", "Eviction"],
         full_text=text,
         raw_response={"source": "test"},
@@ -213,9 +220,38 @@ async def test_documents_process_writes_no_server_side_tenant_content(godmode_cl
             extraction_overlays.append(data)
     assert extraction_overlays, "no document extraction overlay written to user storage"
     extraction = extraction_overlays[-1]
-    assert extraction["payload"]["extraction_method"] == "documents_process_ephemeral"
-    assert "UNIQUE_ZERO_POSSESSION_MARKER_78F344E4" in extraction["payload"]["text"]
+    payload = extraction["payload"]
+    assert payload["extraction_method"] == "documents_process_ephemeral"
+    assert "UNIQUE_ZERO_POSSESSION_MARKER_78F344E4" in payload["text"]
     assert extraction["overlay_id"] in body["overlay_record_ids"]
+
+    from app.modules.document_center.public import DESCRIPTIVE_ALLOWLIST, read_summary
+
+    assert set(payload) <= set(DESCRIPTIVE_ALLOWLIST)
+    assert payload["summary"] == "Court summons requiring response."
+    assert payload["dates"] == [{"date": "2026-01-20", "label": "Court Hearing Date"}]
+    assert payload["parties"] == [
+        {"name": "Example Landlord LLC", "role": "Plaintiff/Landlord"},
+        {"name": "Tenant Example", "role": "Defendant/Tenant"},
+    ]
+    assert payload["amounts"] == [{"amount": "$950.00", "label": "Payment Amount"}]
+    assert payload["word_count"] == len(COURT_TEXT.split())
+    for banned_key in (
+        "urgency_level",
+        "law_references",
+        "key_terms",
+        "issues",
+        "action_items",
+        "insights",
+        "intelligence_result",
+    ):
+        assert banned_key not in payload
+    assert "CASE-ZP-78" not in json.dumps(payload)
+
+    summary = await read_summary(client.test_uid, vault_id)
+    assert summary is not None
+    assert summary["read"] == payload
+    assert set(summary["read"]) <= set(DESCRIPTIVE_ALLOWLIST)
 
 
 def test_content_disposition_escapes_header_unsafe_filename():
