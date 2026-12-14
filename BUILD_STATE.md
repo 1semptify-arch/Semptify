@@ -177,6 +177,15 @@ All checks passed.
 **Verified:** `py_compile` PASS on `app/modules/vault/router.py` and the export test file; `pytest tests/test_vault_export_log_sanitization.py -q --no-cov` 4/4; `pytest tests/test_log_redaction.py --noconftest --no-cov -q` 10/10 with the test environment explicitly supplied; adjacent `test_vault_upload_http_response_never_contains_raw_provider_text` 1/1; runtime JSON log scan through the real endpoint function produced statuses `[500, 200]`, exactly 2 JSON-formatted class-only log lines, zero synthetic filename/path/host/raw-marker occurrences, and no traceback text; IronBee backend verification against a local uvicorn harness returned real HTTP 200/`application/zip`/`X-Export-Count: 2`, the ZIP contained `ordinary.txt` plus a manifest with one `failed_to_download`, and the file log contained exactly one class-only warning with zero filename/path/host/raw-marker occurrences; `git diff --check` clean; targeted Ruff clean on the touched Python files; `CI=true python tools/guardrail_engine.py` passed all 11 checks in 54.84s.
 
 **Caveat:** focused verification only — no full-suite or live cloud-provider claim. The broader token-refresh fallback and vault.db storage-resolution logging still have pre-existing raw exception/traceback logging outside this teardown regression; they were logged as `intake-d72ba78c` (high) and `intake-084c3c36` (medium) rather than scope-expanded here.
+## Session — 2026-12-12 — External VaultClient contract drift repaired (crew-backend, task task-19942390)
+
+**Changed:** The external SDK vault file facade now validates vault-relative or canonical `Semptify5.0/Vault/...` paths, maps them to the canonical internal `(subfolder, filename)` contract, and delegates read/upload/delete to `VaultClient.download/upload/delete` instead of the nonexistent `read_file/upload_file/delete_file` methods. Invalid paths, traversal segments, bare filenames, and canonical Semptify paths outside the user document vault fail closed. Added focused regression coverage through the real internal VaultClient/storage-provider seam.
+
+**Verified:** `py_compile` PASS for `app/sdk/external/vault_client.py` and `tests/test_external_vault_client.py`; Ruff PASS on the same files; focused pytest `tests/test_external_vault_client.py tests/test_vault_client.py --no-cov -q` -> 12 passed. The pre-repair baseline for the new tests was 7 failed/1 passed with the expected AttributeError drift. Guardrail `CI=true` PASS (all checks, 70.75s); the contracts registry was byte-restored after the known self-mutating check.
+
+**Pending:** External `list_files` can still enumerate canonical hidden system paths because the internal list contract accepts any Semptify-rooted path; logged as intake-b825d10c rather than expanding this scoped repair. No live cloud-provider OAuth round trip was run.
+
+---
 
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
