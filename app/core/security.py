@@ -34,6 +34,7 @@ from fastapi import Cookie, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import Settings, get_settings
+from app.core.log_redaction import safe_exception_log_details
 from app.core.user_context import (
     StorageProvider,
     StoredSession,
@@ -1252,7 +1253,11 @@ async def get_current_user(
                 else:
                     reconnect_reason = _status
             except Exception as _e:
-                logger.warning("Token refresh failed for %s***: %s", raw_uid[:6], _e)
+                logger.warning(
+                    "Token refresh failed for %s***: %s",
+                    raw_uid[:6],
+                    safe_exception_log_details(_e),
+                )
 
             return UserContext(
                 user_id=raw_uid,
