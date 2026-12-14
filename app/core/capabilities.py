@@ -90,6 +90,18 @@ async def _cache_invalidate(user_id: str) -> None:
         )
 
 
+def _dialect_insert(dialect_name: str):
+    if dialect_name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+
+        return insert
+    if dialect_name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+
+        return insert
+    raise RuntimeError(f"Capability writes require SQLite or PostgreSQL, got {dialect_name or 'unknown dialect'}")
+
+
 # =============================================================================
 # Public API
 # =============================================================================
@@ -104,10 +116,12 @@ async def seed_capability_defaults(
     Seed user_capabilities with role defaults on first login.
 
     Only inserts rows that don't already exist in any state — safe to call on
-    every login. An inactive row is an authoritative revocation tombstone:
-    seeding never reactivates it or inserts a replacement active row. Restoring
-    a revoked module requires an explicit grant. Returns the number of new rows
-    inserted.
+    every login and safe under concurrent first-login seeding because the
+    insert relies on the database uniqueness invariant rather than a
+    read-then-insert check. An inactive row is an authoritative revocation
+    tombstone: seeding never reactivates it or inserts a replacement active
+    row. Restoring a revoked module requires an explicit grant. Returns the
+    number of new rows inserted.
     """
     from app.core.product_manifest import CAPABILITY_DEFAULTS, MANIFEST
     from app.models.models import UserCapability
@@ -119,30 +133,31 @@ async def seed_capability_defaults(
 
     defaults = list(dict.fromkeys(defaults))
 
-    existing_result = await session.execute(
-        select(UserCapability.module_name).where(
-            UserCapability.user_id == user_id,
-        )
-    )
-    existing = {row[0] for row in existing_result.fetchall()}
+    if not defaults:
+        return 0
 
-    inserted = 0
-    for module_name in defaults:
-        if module_name not in existing:
-            session.add(
-                UserCapability(
-                    user_id=user_id,
-                    module_name=module_name,
-                    is_active=True,
-                    source="role_default",
-                    granted_at=utc_now(),
-                    updated_at=utc_now(),
-                )
-            )
-            inserted += 1
+    now = utc_now()
+    rows = [
+        {
+            "user_id": user_id,
+            "module_name": module_name,
+            "is_active": True,
+            "source": "role_default",
+            "granted_at": now,
+            "updated_at": now,
+        }
+        for module_name in defaults
+    ]
 
+    dialect_name = session.bind.dialect.name if session.bind is not None else ""
+    insert = _dialect_insert(dialect_name)
+    stmt = insert(UserCapability.__table__).values(rows)
+    stmt = stmt.on_conflict_do_nothing(index_elements=["user_id", "module_name"])
+    result = await session.execute(stmt)
+    await session.commit()
+
+    inserted = result.rowcount if result.rowcount is not None and result.rowcount >= 0 else 0
     if inserted:
-        await session.commit()
         await _cache_invalidate(user_id)
         logger.info("Seeded %d capability defaults for user %s (role=%s)", inserted, user_id, role)
 
@@ -224,40 +239,30 @@ async def grant_capability(
     """
     from app.models.models import UserCapability
 
-    normalized_expires_at = to_utc(expires_at) if expires_at is not None else None
     now = utc_now()
-
-    result = await session.execute(
-        select(UserCapability)
-        .where(
-            UserCapability.user_id == user_id,
-            UserCapability.module_name == module_name,
-        )
-        .order_by(UserCapability.id)
+    values = {
+        "user_id": user_id,
+        "module_name": module_name,
+        "is_active": True,
+        "source": source,
+        "granted_by": granted_by,
+        "granted_at": now,
+        "updated_at": now,
+    }
+    dialect_name = session.bind.dialect.name if session.bind is not None else ""
+    insert = _dialect_insert(dialect_name)
+    stmt = insert(UserCapability.__table__).values(values)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["user_id", "module_name"],
+        set_={
+            "is_active": True,
+            "source": source,
+            "granted_by": granted_by,
+            "updated_at": now,
+        },
     )
-    existing_rows = list(result.scalars().all())
 
-    if existing_rows:
-        existing = existing_rows[0]
-        existing.is_active = True
-        existing.source = source
-        existing.granted_by = granted_by
-        existing.updated_at = now
-        existing.expires_at = normalized_expires_at
-    else:
-        session.add(
-            UserCapability(
-                user_id=user_id,
-                module_name=module_name,
-                is_active=True,
-                source=source,
-                granted_by=granted_by,
-                granted_at=now,
-                updated_at=now,
-                expires_at=normalized_expires_at,
-            )
-        )
-
+    await session.execute(stmt)
     await session.commit()
     await _cache_invalidate(user_id)
     logger.info("Capability granted: user=%s module=%s source=%s by=%s", user_id, module_name, source, granted_by)
