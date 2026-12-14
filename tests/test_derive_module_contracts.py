@@ -370,6 +370,49 @@ def test_write_refreshes_stale_generated_contract_preserving_human_annotations(
     assert "REFRESH  alpha" in output
 
 
+def test_description_only_drift_refreshes_without_touching_human_owned_fields(
+    monkeypatch, tmp_path, capsys
+):
+    derive = _load_derive_module()
+    modules_root = tmp_path / "modules"
+    groups = [_inputs_group("alpha", ("kept",))]
+    narrative_event = {
+        "verb": "saved",
+        "object": "the record",
+        "context_clause": "because the tenant confirmed it",
+    }
+    payload = _refresh_payload(
+        "alpha",
+        _generated_layout("alpha", 1, "alpha_group"),
+        inputs=[{"name": "kept", "type": "field", "required": True}],
+        input_audit=[{"input_name": "kept", "source": "typed", "note": "curated"}],
+        process_description="stale alpha description",
+        process_context="curated process context",
+        output_why="curated output purpose",
+        narrative_events=[narrative_event],
+    )
+    target = _write_payload_contract(modules_root, "alpha", payload)
+    original_bytes = target.read_bytes()
+
+    assert _run_derive(derive, monkeypatch, modules_root, ["--dry-run", "--only", "alpha"], groups) == 0
+    dry_output = capsys.readouterr().out
+    assert "would-refresh: 1" in dry_output
+    assert target.read_bytes() == original_bytes
+
+    assert _run_derive(derive, monkeypatch, modules_root, ["--write", "--only", "alpha"], groups) == 0
+    write_output = capsys.readouterr().out
+    assert "refreshed: 1" in write_output
+
+    data = json.loads(target.read_bytes().decode("utf-8"))
+    assert data["process_description"] == "Canonical alpha description."
+    assert data["layout"] == payload["layout"]
+    assert data["inputs"] == payload["inputs"]
+    assert data["input_audit"] == payload["input_audit"]
+    assert data["process_context"] == "curated process context"
+    assert data["output_why"] == "curated output purpose"
+    assert data["narrative_events"] == [narrative_event]
+
+
 def test_hand_authored_prose_without_freeze_blocks_write_and_reports_violation(
     monkeypatch, tmp_path, capsys
 ):
