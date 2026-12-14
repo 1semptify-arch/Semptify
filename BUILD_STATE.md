@@ -1285,6 +1285,21 @@ close production ambiguity.
 
 **Verified:** see handoffs/task-4cd71a0f-report.md — py_compile, focused pytest 7/7,
 targeted guardrail checks, and full-app smoke through the real middleware chain.
+## Session — 2026-12-12 — Module contract staleness guardrail made non-mutating (crew-backend, task task-afc584ee)
+
+**Context:** `tools/checks/module_contract_check.py` regenerated the registry index directly into the live `docs/registry/module_contracts_index.json` before comparing it, so the staleness guardrail mutated the worktree it validates and could never detect staleness (intake-9893aaf6). First task in the contract cluster; task-bef46767 is sequenced behind it.
+
+**Changed:**
+- `app/core/module_contract.py`: new `ModuleContractRegistry.build_index()` builds registry index entries in memory without writing (loads contracts when the registry is empty, matching prior `generate_index` semantics). `generate_index()` keeps its writing behavior for legitimate refresh tooling and now writes with `newline="\n"` so the generated JSON is byte-stable LF on Windows.
+- `tools/checks/module_contract_check.py`: compares `build_index()` output against the committed index without writing anything; a stale or missing index now actually fails the check.
+- `tests/test_module_contract_check.py`: new regression coverage — fresh/stale/missing index scenarios proven by tree snapshots (bytes + mtime), write-target spies, and a byte-exact LF serialization assertion for `generate_index`.
+
+**Lock impact:** guardrail behavior change — a stale registry index now fails `module_contract_check` where it previously always passed by overwriting the evidence; contract-cluster work (task-bef46767, derive-tool tasks) must treat the gate as real and regenerate the index when `module_contract.json` files change. `generate_index()` output on Windows is now stable LF instead of CRLF-translated, matching the committed blob; no route, schema, port, env, or module-contract-JSON shape change.
+
+**Verified:** `py_compile` clean on all three touched files; ruff clean on the check and test; focused pytest `tests/test_module_contract_check.py` 1/1; existing `tests/test_module_contracts.py` 26/26; live probe on the real tree — fresh index passed, artificially staled copy failed, both probe copy and live index byte-unchanged; full `CI=true python tools/guardrail_engine.py` all 10 checks passed with the registry index sha256 byte-identical before/after (5d0e57a0f97b7c2bcb134c479ede92bc39ea7204ad21b007cac87e7e5630777f) and zero worktree noise.
+
+**Pending:** task-bef46767 can now trust the staleness gate. Four pre-existing ruff UP037 quoted-annotation errors in `module_contract.py` validators remain — logged as intake-91911ff8, not fixed here.
+
 
 ## Session — 2026-12-11 — Legal Share reviewer tokens redacted from request logs (crew-backend, task task-f22253cf)
 
