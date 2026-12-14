@@ -1413,7 +1413,7 @@ class VaultUploadService:
             try:
                 deleted = await storage.delete_file(doc.storage_path)
             except Exception as exc:
-                logger.warning("cloud delete failed for vault_id=%s: %s", vid, exc)
+                logger.warning("cloud delete failed for vault_id=%s: %s", vid, safe_exception_log_details(exc))
                 return False
             if not deleted:
                 return False
@@ -1422,7 +1422,11 @@ class VaultUploadService:
                     logger.warning("cloud delete verification failed for vault_id=%s", vid)
                     return False
             except Exception as exc:
-                logger.warning("cloud delete verification errored for vault_id=%s: %s", vid, exc)
+                logger.warning(
+                    "cloud delete verification errored for vault_id=%s: %s",
+                    vid,
+                    safe_exception_log_details(exc),
+                )
                 return False
 
         return await self.index.delete(
