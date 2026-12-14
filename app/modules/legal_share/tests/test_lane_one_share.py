@@ -14,7 +14,6 @@ browser pass — see the lane-one verification notes in the PR.
 
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -176,3 +175,173 @@ class TestRenderMvpMount:
         assert len(entries) == 2, "API router + pages router must both be registered"
         for e in entries:
             assert e.lifecycle != "dev_only", "lane-one mounts legal share for tenants"
+
+
+# =============================================================================
+# Reviewer bundle read boundary (task-dc33c691, 2026-12-13)
+#
+# The MD1 confirmed-read inclusion goes through document_center.read_summary —
+# the canonical descriptive-only boundary. These tests prove end-to-end that a
+# legacy overlay carrying urgency/law/action intelligence cannot reach the
+# reviewer bundle, while the descriptive content a tenant confirmed still does.
+# =============================================================================
+
+# A legacy-shaped overlay payload: canonical descriptive keys mixed with the
+# intelligence fields pre-descriptive-era writers (and the still-non-conforming
+# /api/documents/process writer) stored at top level and inside entries.
+LEGACY_READ_OVERLAY_PAYLOAD = {
+    "extraction_status": "complete",
+    "document_type": "lease",
+    "document_type_confidence": 0.88,
+    "summary": "A lease between John Smith and Jane Doe.",
+    "dates": [
+        {
+            "date": "2026-01-15T00:00:00",
+            "label": "lease start",
+            "source_text": "January 15, 2026",
+            "is_deadline": True,
+            "days_until": 30,
+        }
+    ],
+    "amounts": [{"amount": 950.0, "label": "rent", "currency": "USD", "period": "monthly", "confidence": 0.9}],
+    "parties": [{"name": "John Smith", "role": "landlord", "phone": "555-1234", "email": "j@example.com"}],
+    "page_count": 3,
+    "word_count": 512,
+    "text": "the full extracted text",
+    "extracted_at": "2026-01-01T00:00:00+00:00",
+    "extraction_method": "documents_process_ephemeral",
+    # --- legacy intelligence keys that must never reach a reviewer ---
+    "urgency_level": "critical",
+    "urgency": {"level": "critical", "reason": "deadline in 3 days"},
+    "law_references": ["Minn. Stat. 504B.161"],
+    "key_terms": ["holdover"],
+    "key_points": ["Pay rent or face eviction"],
+    "issues": [{"title": "Illegal clause", "recommended_action": "Contest it", "legal_basis": "504B"}],
+    "clauses": [{"clause_type": "late_fee", "legal_reference": "Minn. Stat. 504B", "is_problematic": True}],
+    "insights": {"action_items": ["Call a lawyer today"], "legal_insights": ["Notice statute violated"]},
+}
+
+BANNED_REVIEWER_KEYS = {
+    "urgency",
+    "urgency_level",
+    "law_references",
+    "key_terms",
+    "key_points",
+    "issues",
+    "clauses",
+    "insights",
+    "action_items",
+    "legal_insights",
+    "recommended_action",
+    "legal_basis",
+    "legal_reference",
+    "is_deadline",
+    "days_until",
+    "is_problematic",
+}
+
+
+def _deep_key_hits(value, banned):
+    hits = []
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            if key in banned:
+                hits.append(key)
+            hits.extend(_deep_key_hits(nested, banned))
+    elif isinstance(value, list):
+        for item in value:
+            hits.extend(_deep_key_hits(item, banned))
+    return hits
+
+
+def _install_legacy_read_overlay(monkeypatch, owner_user_id: str, confirmed: bool):
+    """Wire the REAL document_center.read_summary to a fake vault holding a
+    legacy-shaped extraction overlay. Only the storage seams are faked — the
+    boundary itself runs for real."""
+    from types import SimpleNamespace as SN
+
+    import app.modules.document_center.public as dc_public
+    import app.services.vault_upload_service as vus
+    from app.core.overlay_types import OverlayType
+
+    doc = SN(
+        vault_id="doc-001",
+        user_id=owner_user_id,
+        filename="lease.txt",
+        safe_filename="lease.txt",
+        mime_type="text/plain",
+        storage_provider="local",
+        review_state_json='{"manual_status": "verified"}' if confirmed else "{}",
+    )
+
+    class FakeVaultService:
+        def __init__(self):
+            self.lookups = []
+
+        async def get_document(self, lookup_owner, requested_vault_id, access_token=None, storage_provider=None):
+            self.lookups.append((lookup_owner, requested_vault_id))
+            return doc if requested_vault_id == "doc-001" else None
+
+    async def fake_fetch(doc_arg, user_id):
+        assert doc_arg is doc
+        return [SN(overlay_type=OverlayType.DOCUMENT_EXTRACTION, payload=dict(LEGACY_READ_OVERLAY_PAYLOAD))]
+
+    monkeypatch.setattr(vus, "get_vault_service", lambda: FakeVaultService())
+    monkeypatch.setattr(dc_public, "fetch_vault_overlays", fake_fetch)
+
+
+class TestReviewerBundleDescriptiveReads:
+    async def test_legacy_overlay_intelligence_never_reaches_reviewer_bundle(
+        self, storages, owner_ctx, monkeypatch
+    ):
+        from types import SimpleNamespace as SN
+
+        import app.modules.document_center.public as dc_public
+        from app.modules.legal_share import router as ls_router
+
+        user = _make_user("GUbundle01", "tok-GUbundle01")
+        owner_ctx["GUbundle01"] = user
+        share = await _doc_first_share(user)
+        _install_legacy_read_overlay(monkeypatch, "GUbundle01", confirmed=True)
+
+        request = SN(path_params={"token": share.share_token}, client=SN(host="testclient"))
+        bundle = await ls_router.rs_bundle(share.share_token, request)
+
+        assert "doc-001" in bundle["reads"], "a confirmed read must be included"
+        read = bundle["reads"]["doc-001"]
+
+        # The boundary held end-to-end: no urgency/law/action key anywhere in
+        # the read the reviewer receives, however deep it was nested in the
+        # stored legacy payload.
+        assert set(read.keys()) <= set(dc_public.DESCRIPTIVE_ALLOWLIST)
+        assert _deep_key_hits(read, BANNED_REVIEWER_KEYS) == []
+        for entry in read.get("dates") or []:
+            assert "is_deadline" not in entry
+            assert "days_until" not in entry
+        for party in read.get("parties") or []:
+            assert set(party.keys()) <= {"name", "role"}
+
+        # The bundle stays lean — the original document is already shared.
+        assert "text" not in read
+
+        # The descriptive content the tenant confirmed still reaches the helper.
+        assert read["summary"] == "A lease between John Smith and Jane Doe."
+        assert read["document_type"] == "lease"
+        assert read["dates"][0]["date"] == "2026-01-15T00:00:00"
+        assert read["amounts"][0]["amount"] == 950.0
+
+    async def test_unconfirmed_legacy_read_is_never_shared(self, storages, owner_ctx, monkeypatch):
+        """The MD1 gate is untouched: unconfirmed reads stay out of the bundle."""
+        from types import SimpleNamespace as SN
+
+        from app.modules.legal_share import router as ls_router
+
+        user = _make_user("GUbundle02", "tok-GUbundle02")
+        owner_ctx["GUbundle02"] = user
+        share = await _doc_first_share(user)
+        _install_legacy_read_overlay(monkeypatch, "GUbundle02", confirmed=False)
+
+        request = SN(path_params={"token": share.share_token}, client=SN(host="testclient"))
+        bundle = await ls_router.rs_bundle(share.share_token, request)
+
+        assert bundle["reads"] == {}

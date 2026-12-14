@@ -15,8 +15,16 @@ Boundary rules enforced here (attack-and-plan V1/V2/V3/V7, 2026-12-10):
 
 - The read is DESCRIPTIVE ONLY: document type, plain summary, dates, amounts,
   party names as written, page/word counts, extracted text. Never issues,
-  recommendations, legal references, urgency scores, or deadline countdowns
-  (``_DESCRIPTIVE_ALLOWLIST`` is the enforcement point, covered by tests).
+  recommendations, legal references, urgency scores, or deadline countdowns.
+  Enforcement is twofold: ``build_descriptive_payload`` constrains what the
+  canonical writer produces, and ``filter_descriptive_payload`` constrains
+  every READ at this boundary — so legacy overlays written before the
+  descriptive-only era (or by non-conforming writers) cannot leak urgency,
+  law, or action analysis through ``read_summary``/``ensure_first_read``
+  into any consumer, including Legal Share reviewer bundles. Stored overlays
+  are tenant-owned vault data and are never mutated by the filter.
+  (``DESCRIPTIVE_ALLOWLIST`` + ``DESCRIPTIVE_ENTRY_ALLOWLISTS`` are the
+  enforcement points, covered by tests).
 - The read lives in the user's vault as a DOCUMENT_EXTRACTION overlay written
   through ``VaultUploadService.mark_processed`` — the existing canonical
   overlay writer. Nothing is written to ``data/intake/documents.json``
@@ -62,6 +70,46 @@ DESCRIPTIVE_ALLOWLIST: frozenset[str] = frozenset(
         "extraction_method",
     }
 )
+
+# Nested entry shapes inside the allow-listed list keys. The top-level filter
+# alone is not enough: legacy overlays (document_intake ExtractionResult,
+# documents/process intelligence payloads) carry urgency framing INSIDE the
+# entries — is_deadline/days_until on dates, legal annotations on parties —
+# so entries are reduced to the same shapes the canonical writer produces.
+DESCRIPTIVE_ENTRY_ALLOWLISTS: dict[str, frozenset[str]] = {
+    "dates": frozenset({"date", "label", "source_text"}),
+    "amounts": frozenset({"amount", "label", "currency", "period"}),
+    "parties": frozenset({"name", "role"}),
+}
+
+
+def filter_descriptive_payload(payload: dict | None) -> dict[str, Any]:
+    """Reduce a stored DOCUMENT_EXTRACTION payload to the descriptive boundary.
+
+    The overlay store is tenant-owned vault data and is never rewritten here —
+    but what Semptify surfaces through the read boundary is one canonical shape
+    regardless of which writer (or which era) produced the overlay. Legacy
+    overlays can carry urgency scores, law references, action analysis, and
+    deadline countdowns; every one of those keys is dropped at this boundary,
+    top-level and inside the date/amount/party entries. Scalars pass through
+    unchanged — they cannot carry nested fields.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    filtered: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key not in DESCRIPTIVE_ALLOWLIST:
+            continue
+        entry_keys = DESCRIPTIVE_ENTRY_ALLOWLISTS.get(key)
+        if entry_keys is not None and isinstance(value, list):
+            filtered[key] = [
+                {k: v for k, v in entry.items() if k in entry_keys} if isinstance(entry, dict) else entry
+                for entry in value
+            ]
+        else:
+            filtered[key] = value
+    return filtered
+
 
 # In-flight extraction tasks and attempt counts, keyed by vault_id.
 # Process-local by design: Render MVP is a single instance, and the worst case
@@ -257,7 +305,7 @@ async def ensure_first_read(user_id: str, vault_id: str) -> dict[str, Any]:
     overlays = await fetch_vault_overlays(doc, user_id)
     existing = extraction_overlay_payload(overlays)
     if existing is not None:
-        return {"status": "ready", "read": existing}
+        return {"status": "ready", "read": filter_descriptive_payload(existing)}
 
     task = _IN_FLIGHT.get(vault_id)
     if task is not None and not task.done():
@@ -306,9 +354,15 @@ async def read_summary(user_id: str, vault_id: str) -> dict[str, Any] | None:
     if payload is None:
         return None
 
+    # Read-time enforcement: the stored overlay is the tenant's own vault data
+    # and is never mutated, but legacy payloads can carry urgency/law/action
+    # intelligence. Nothing outside the descriptive shape crosses this boundary,
+    # whatever writer or era produced the overlay.
+    read = filter_descriptive_payload(payload)
+
     return {
         "vault_id": vault_id,
-        "read": payload,
-        "document_type_label": _classifier_type_label(str(payload.get("document_type") or "document")),
+        "read": read,
+        "document_type_label": _classifier_type_label(str(read.get("document_type") or "document")),
         "confirmed": _review_confirmed(doc),
     }
