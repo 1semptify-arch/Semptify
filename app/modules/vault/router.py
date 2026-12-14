@@ -1538,10 +1538,14 @@ async def export_vault_zip(
         raise HTTPException(status_code=503, detail="Vault service unavailable")
 
     vault_service = get_vault_service()
-    vault_docs = await vault_service.get_user_documents(
-        user.user_id,
-        access_token=real_token,
-    )
+    try:
+        vault_docs = await vault_service.get_user_documents(
+            user.user_id,
+            access_token=real_token,
+        )
+    except Exception as e:
+        logger.error("export: failed to list vault documents: %s", safe_exception_log_details(e))
+        raise HTTPException(status_code=500, detail="Could not list vault documents.") from None
     if not vault_docs:
         raise HTTPException(status_code=404, detail="No documents found in vault to export.")
 
@@ -1579,7 +1583,11 @@ async def export_vault_zip(
                     access_token=real_token,
                 )
             except Exception as e:
-                logger.warning("export: could not download %s: %s", doc_id, e)
+                logger.warning(
+                    "export: could not download %s: %s",
+                    doc_id,
+                    safe_exception_log_details(e),
+                )
                 file_bytes = None
 
             if file_bytes:
