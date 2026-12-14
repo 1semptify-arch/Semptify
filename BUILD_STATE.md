@@ -196,6 +196,9 @@ All checks passed.
 ## Session — 2026-12-11 — Document registry privacy containment ledger closeout (crew-backend, task task-07a98d10)
 
 ### Guardrail Engine Run — 2026-12-11T19:50:27+00:00
+## Session — 2026-12-11 — vault.db optimistic mutation versioning and conflict detection (crew-backend, task task-07f8a51c)
+
+### Guardrail Engine Run — 2026-12-11T21:09:14+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
