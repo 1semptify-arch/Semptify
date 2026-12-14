@@ -37,7 +37,6 @@ import fitz  # PyMuPDF — renders vault PDF pages for the in-app viewer
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -63,7 +62,6 @@ from app.core.vault_paths import (
     VAULT_CERTIFICATES,
     VAULT_DOCUMENTS,
 )
-from app.models.models import VaultItem
 from app.modules.vault.envelopes import (
     get_vault_upload_page,
     vault_document_to_object_envelope,
@@ -1436,7 +1434,6 @@ class IncidentResponse(BaseModel):
     incident_metadata: dict | None = None
     created_at: datetime
     updated_at: datetime
-    item_count: int = 0
 
     class Config:
         from_attributes = True
@@ -1471,36 +1468,21 @@ async def create_incident(
 async def list_incidents(
     status: str | None = Query(None, description="Filter by status"),
     incident_type: str | None = Query(None, description="Filter by type"),
-    db: AsyncSession = Depends(get_db),
     user: StorageUser = Depends(yellow_access),
 ):
     """List all incidents for the user."""
     from app.services import incident_store
 
     incidents = await incident_store.list_incidents(user, status=status, incident_type=incident_type)
-
-    response_incidents = []
-    for incident in incidents:
-        # VaultItem.related_incident_id stays in the DB (Phase 2 index table)
-        count_result = await db.execute(
-            select(func.count()).select_from(VaultItem).where(VaultItem.related_incident_id == incident.incident_id)
-        )
-        item_count = count_result.scalar() or 0
-
-        resp = IncidentResponse.model_validate(incident)
-        resp.item_count = item_count
-        response_incidents.append(resp)
-
-    return response_incidents
+    return [IncidentResponse.model_validate(incident) for incident in incidents]
 
 
 @router.get("/incidents/{incident_id}", response_model=IncidentResponse)
 async def get_incident(
     incident_id: int,
-    db: AsyncSession = Depends(get_db),
     user: StorageUser = Depends(yellow_access),
 ):
-    """Get a single incident with item count."""
+    """Get a single incident."""
     from app.services import incident_store
 
     incident = await incident_store.get_incident(user, incident_id)
@@ -1508,37 +1490,7 @@ async def get_incident(
     if not incident:
         raise HTTPException(status_code=404, detail=f"Incident {incident_id} not found")
 
-    count_result = await db.execute(
-        select(func.count()).select_from(VaultItem).where(VaultItem.related_incident_id == incident_id)
-    )
-    item_count = count_result.scalar() or 0
-
-    resp = IncidentResponse.model_validate(incident)
-    resp.item_count = item_count
-    return resp
-
-
-@router.get("/incidents/{incident_id}/items", response_model=list[DocumentResponse])
-async def get_incident_items(
-    incident_id: int,
-    db: AsyncSession = Depends(get_db),
-    user: StorageUser = Depends(yellow_access),
-):
-    """Get all vault items linked to a specific incident."""
-    from app.services import incident_store
-
-    if not await incident_store.get_incident(user, incident_id):
-        raise HTTPException(status_code=404, detail=f"Incident {incident_id} not found")
-
-    items_result = await db.execute(
-        select(VaultItem).where(
-            VaultItem.user_id == user.user_id,
-            VaultItem.related_incident_id == incident_id,
-        )
-    )
-    items = items_result.scalars().all()
-
-    return [DocumentResponse.model_validate(item) for item in items]
+    return IncidentResponse.model_validate(incident)
 
 
 # =============================================================================

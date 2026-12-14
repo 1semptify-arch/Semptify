@@ -13,7 +13,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -892,12 +891,20 @@ async def _count_complaints(user_id: str) -> int:
         return 0
 
 
+async def _count_vault_documents(user_id: str) -> int:
+    """Count document metadata records in the tenant-owned vault manifest."""
+    try:
+        from app.services.vault_upload_service import get_vault_service
+
+        return len(await get_vault_service().get_user_documents(user_id))
+    except Exception:
+        return 0
+
+
 @accountability_router.get("/dashboard")
-async def get_dashboard(current_user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    """Unified dashboard summary using real database data."""
-    from app.models.models import VaultItem
+async def get_dashboard(current_user=Depends(get_current_user)):
+    """Unified dashboard summary using tenant-owned vault metadata."""
     from app.services.timeline_store import list_events_for_user_id as _list_timeline_events
-    from app.services.vault_upload_service import get_vault_service
 
     user_id = current_user.user_id if current_user else "anonymous"
 
@@ -913,20 +920,13 @@ async def get_dashboard(current_user=Depends(get_current_user), db: AsyncSession
     # Count complaints (vault overlays)
     complaint_count = await _count_complaints(user_id)
 
-    # Count vault items (evidence)
-    vault_result = await db.execute(select(func.count()).select_from(VaultItem).where(VaultItem.user_id == user_id))
-    vault_count = vault_result.scalar() or 0
-
     # Count incidents (vault overlays)
     from app.services.incident_store import count_incidents_for_user_id
 
     incident_count = await count_incidents_for_user_id(user_id)
 
     # Count documents — the tenant's own vault.db is the only manifest.
-    try:
-        doc_count = len(await get_vault_service().get_user_documents(user_id))
-    except Exception:
-        doc_count = 0
+    doc_count = await _count_vault_documents(user_id)
 
     # Recent timeline events (already sorted newest event_date first)
     events = all_timeline_events[:5]
@@ -938,7 +938,6 @@ async def get_dashboard(current_user=Depends(get_current_user), db: AsyncSession
                 "timeline_events": timeline_count,
                 "upcoming_deadlines": upcoming_count,
                 "complaints": complaint_count,
-                "vault_items": vault_count,
                 "incidents": incident_count,
                 "documents": doc_count,
             },
@@ -957,9 +956,8 @@ async def get_dashboard(current_user=Depends(get_current_user), db: AsyncSession
 
 
 @accountability_router.get("/analyst")
-async def get_analyst(current_user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    """AI Case Analyst — rule-based risk assessment from database."""
-    from app.models.models import VaultItem
+async def get_analyst(current_user=Depends(get_current_user)):
+    """AI Case Analyst — rule-based risk assessment from tenant-owned metadata."""
     from app.services.timeline_store import count_events_for_user_id
 
     user_id = current_user.user_id if current_user else "anonymous"
@@ -969,8 +967,7 @@ async def get_analyst(current_user=Depends(get_current_user), db: AsyncSession =
 
     complaint_count = await _count_complaints(user_id)
 
-    vault_result = await db.execute(select(func.count()).select_from(VaultItem).where(VaultItem.user_id == user_id))
-    vault_count = vault_result.scalar() or 0
+    document_count = await _count_vault_documents(user_id)
 
     from app.services.incident_store import count_incidents_for_user_id
 
@@ -983,7 +980,7 @@ async def get_analyst(current_user=Depends(get_current_user), db: AsyncSession =
     if incident_count >= 2:
         risk_score += 25
         risk_factors.append("Multiple incidents recorded")
-    if complaint_count == 0 and vault_count >= 5:
+    if complaint_count == 0 and document_count >= 5:
         risk_score += 20
         risk_factors.append("Substantial evidence but no formal complaints filed")
     if timeline_count >= 10:
@@ -1004,7 +1001,7 @@ async def get_analyst(current_user=Depends(get_current_user), db: AsyncSession =
         actions.append("File your first formal complaint to establish a paper trail.")
     if incident_count >= 2:
         actions.append("Pattern of multiple incidents — consider multi-venue filing.")
-    if vault_count >= 5:
+    if document_count >= 5:
         actions.append("You have strong evidence documentation — prioritize filing.")
     if not actions:
         actions.append("Continue documenting evidence and maintain your timeline.")
@@ -1012,7 +1009,7 @@ async def get_analyst(current_user=Depends(get_current_user), db: AsyncSession =
     return JSONResponse(
         content={
             "user_id": user_id,
-            "summary": f"{vault_count} evidence items, {incident_count} incidents, {complaint_count} complaints.",
+            "summary": f"{document_count} documents, {incident_count} incidents, {complaint_count} complaints.",
             "risk_level": risk_level,
             "risk_score": risk_score,
             "risk_factors": risk_factors,
@@ -1020,8 +1017,8 @@ async def get_analyst(current_user=Depends(get_current_user), db: AsyncSession =
             "counts": {
                 "timeline_events": timeline_count,
                 "complaints": complaint_count,
-                "vault_items": vault_count,
                 "incidents": incident_count,
+                "documents": document_count,
             },
             "generated_at": utc_now().isoformat(),
         }
