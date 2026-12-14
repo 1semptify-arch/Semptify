@@ -5,22 +5,22 @@ SQLite (dev) and PostgreSQL + pgvector (production). Embeddings are
 pre-computed at authoring time with all-MiniLM-L6-v2.
 
 Revision ID: 20260820_add_embedding_columns
-Revises: 7f002a47b44a
+Revises: 20260819_explanation_entries
 Create Date: 2026-08-20
 """
-from typing import Sequence, Union
+from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
 from sqlalchemy import inspect
 
+from alembic import op
 from app.core.database_types import AsymmetricVector
 from app.modules.context_engine.embedding_model import EMBEDDING_DIMENSIONS
 
 revision: str = "20260820_add_embedding_columns"
-down_revision: Union[str, Sequence[str], None] = "7f002a47b44a"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | Sequence[str] | None = "20260819_explanation_entries"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
