@@ -47,8 +47,8 @@ def sanitize_deep_ocr_payload(
     find the status row for the vault document. Everything else — filenames,
     extracted text, analysis results, overlay ids, errors, and redundant
     timestamps — is either tenant content or derivable state and must not be
-    written to PostgreSQL. Analysis output belongs in the tenant overlay or in
-    the transient in-memory job result.
+    written to PostgreSQL. Analysis output belongs in the tenant-owned overlay;
+    job-status memory carries only non-content identifiers and counts.
     """
     existing = payload if isinstance(payload, dict) else {}
     resolved_vault_id = vault_id or existing.get("vault_id")
@@ -567,7 +567,9 @@ def register_default_handlers(processor: JobProcessor):
 
         Picks up documents in `pending` status and flips `deep_ocr_status` to
         `processing`, runs the Semantic Context Engine on the raw OCR text produced
-        by Pass 1, then marks `deep_ocr_status` `complete` or `failed`.
+        by Pass 1, then marks `deep_ocr_status` `complete` or `failed`. The returned
+        job result contains only non-content status metadata; extracted content
+        belongs solely in the tenant-owned overlay.
         """
         doc_id = payload.get("doc_id")
         user_id = payload.get("user_id")
@@ -609,7 +611,7 @@ def register_default_handlers(processor: JobProcessor):
         # Run the Semantic Context Engine on Pass 1 raw OCR text.
         pass2_status = DeepOCRStatus.COMPLETE.value  # type: ignore[union-attr]
         pass2_results: list[dict[str, Any]] = []
-        pass2_error: str | None = None
+        pass2_error_code: str | None = None
         overlay_id: str | None = None
 
         try:
@@ -628,7 +630,7 @@ def register_default_handlers(processor: JobProcessor):
             if not raw_text:
                 # Pass 1 has not produced text; cannot run Pass 2.
                 pass2_status = DeepOCRStatus.NEEDS_REPROCESS.value  # type: ignore[union-attr]
-                pass2_error = "Pass 1 raw OCR text not available"
+                pass2_error_code = "pass1_text_unavailable"
             else:
                 # Pass 1 extraction is the source of truth for document type.
                 doc_type = (
@@ -723,7 +725,7 @@ def register_default_handlers(processor: JobProcessor):
                         safe_exception_log_details(exc),
                     )
                     pass2_status = DeepOCRStatus.FAILED.value  # type: ignore[union-attr]
-                    pass2_error = str(exc)
+                    pass2_error_code = "overlay_write_failed"
 
         except Exception as exc:
             logger.error(
@@ -732,11 +734,11 @@ def register_default_handlers(processor: JobProcessor):
                 safe_exception_log_details(exc),
             )
             pass2_status = DeepOCRStatus.FAILED.value  # type: ignore[union-attr]
-            pass2_error = str(exc)
+            pass2_error_code = "deep_ocr_failed"
 
         # Persist only the final status. Pass 2 analysis is durable in the
-        # tenant-owned overlay when overlay creation succeeds; otherwise it is
-        # transient in the in-memory job result returned below.
+        # tenant-owned overlay when overlay creation succeeds. The job result
+        # below intentionally carries no analysis or raw exception detail.
         async with get_db_session() as db:
             result = await db.execute(
                 select(DocumentPipelineIndex).where(DocumentPipelineIndex.doc_id == doc_id)  # type: ignore[arg-type]
@@ -756,9 +758,9 @@ def register_default_handlers(processor: JobProcessor):
             "doc_id": doc_id,
             "vault_id": vault_id,
             "status": pass2_status,
-            "pass2_results": pass2_results,
+            "pass2_result_count": len(pass2_results),
             "overlay_id": overlay_id,
-            "error": pass2_error,
+            "error": pass2_error_code,
         }
 
     # Register handlers
