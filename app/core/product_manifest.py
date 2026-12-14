@@ -1324,9 +1324,15 @@ _register(
 _register(
     "app.modules.export_import.router",
     prefix="/api/export-import",
-    tags=("Data Export/Import",),
+    tags=("Legacy Export/Import",),
     tier=ProductTier.DEV,
-    log_message="Data Export/Import router connected - GDPR-compliant data management active",
+    lifecycle="deprecated",
+    dev_notes=(
+        "Zero-possession containment: legacy export/import job endpoints return HTTP 410 before reading request data; "
+        "no server-side artifacts or import storage. Canonical tenant-owned document export is /api/vault/export. "
+        "Final removal/replacement remains a product decision."
+    ),
+    log_message="Legacy Export/Import router connected - quarantined; canonical document export is /api/vault/export",
 )
 _register(
     "app.modules.testing.router",

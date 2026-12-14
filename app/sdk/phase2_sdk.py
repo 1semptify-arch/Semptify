@@ -153,7 +153,7 @@ class Phase2SDK:
     async def export_user_data(
         self, export_type: str = "all_data", format: str = "json", filters: dict[str, Any] = None
     ) -> dict[str, Any]:
-        """Export user data with GDPR compliance."""
+        """Call the legacy export endpoint (quarantined; use /api/vault/export for document archives)."""
         import httpx
 
         async with httpx.AsyncClient(timeout=self.config.timeout) as client:
