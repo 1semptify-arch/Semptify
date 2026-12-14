@@ -82,6 +82,8 @@ from app.core.capabilities import require_capability
 
 router = APIRouter(dependencies=[Depends(require_capability("app.modules.vault.router"))])
 
+_TENANT_VAULT_DELETE_ROLES = frozenset({UserRole.TENANT.value, UserRole.USER.value})
+
 
 # =============================================================================
 # Schemas
@@ -544,7 +546,6 @@ async def list_documents(
 
 async def _fetch_document_content(
     document_id: str,
-    access_token: str | None,
     user: StorageUser,
     db: AsyncSession,
 ):
@@ -619,21 +620,21 @@ _PREVIEW_CACHE_MAX_ITEMS = 8
 _preview_bytes_cache: "OrderedDict[str, tuple[float, bytes]]" = OrderedDict()
 
 
-def _preview_cached_bytes(document_id: str) -> bytes | None:
-    hit = _preview_bytes_cache.get(document_id)
+def _preview_cached_bytes(cache_key: str) -> bytes | None:
+    hit = _preview_bytes_cache.get(cache_key)
     if not hit:
         return None
     cached_at, content = hit
     if time.monotonic() - cached_at > _PREVIEW_CACHE_TTL_S:
-        _preview_bytes_cache.pop(document_id, None)
+        _preview_bytes_cache.pop(cache_key, None)
         return None
-    _preview_bytes_cache.move_to_end(document_id)
+    _preview_bytes_cache.move_to_end(cache_key)
     return content
 
 
-def _preview_store_bytes(document_id: str, content: bytes) -> None:
-    _preview_bytes_cache[document_id] = (time.monotonic(), content)
-    _preview_bytes_cache.move_to_end(document_id)
+def _preview_store_bytes(cache_key: str, content: bytes) -> None:
+    _preview_bytes_cache[cache_key] = (time.monotonic(), content)
+    _preview_bytes_cache.move_to_end(cache_key)
     while len(_preview_bytes_cache) > _PREVIEW_CACHE_MAX_ITEMS:
         _preview_bytes_cache.popitem(last=False)
 

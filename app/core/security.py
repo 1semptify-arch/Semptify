@@ -1230,40 +1230,6 @@ def resolve_request_identity(
             if _idle_gate(request, semptify_idle, raw_uid, role.value) not in ("ok", "missing"):
                 return None
 
-            # Get a valid access token, refreshing silently if expired.
-            # Use raw_uid (unsigned) — token manager and session DB key on raw user_id.
-            #
-            # ICE-CUBE TOKEN MODEL (same as storage_middleware):
-            #   1. Check in-memory cache (ice cube) — fastest, no DB/provider call.
-            #   2. Cache empty or melted (expired) → load refresh_token from DB (freezer)
-            #      and knock on provider's door to get a new access_token.
-            #   3. Provider says no → return "no-token" so yellow/red access redirects
-            #      to /storage/reconnect.
-            #
-            # CRITICAL: This must use auto_refresh.ensure_valid_token(), NOT
-            # get_session_from_db() alone. The latter returns the stored access_token
-            # without checking expiry or refreshing — which causes a reconnect loop
-            # after server restarts (Render free-tier spin-down) because the stored
-            # token is expired and the provider rejects it with 401.
-            # See: app.core.auto_refresh.ensure_valid_token()
-            # Tracking: RECONNECT-LOOP-001
-            real_token = None
-            reconnect_reason = None
-            try:
-                from app.core.auto_refresh import ensure_valid_token
-
-                _is_valid, _token_obj, _status = await ensure_valid_token(raw_uid)
-                if _is_valid and _token_obj:
-                    real_token = _token_obj.access_token
-                else:
-                    reconnect_reason = _status
-            except Exception as _e:
-                logger.warning(
-                    "Token refresh failed for %s***: %s",
-                    raw_uid[:6],
-                    safe_exception_log_details(_e),
-                )
-
             return UserContext(
                 user_id=raw_uid,
                 provider=provider,
