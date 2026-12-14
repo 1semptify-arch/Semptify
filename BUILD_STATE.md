@@ -17,6 +17,9 @@
 ## Session — 2026-12-13 — Alembic fresh-chain topology repair (crew-backend / task-e6f85b22)
 
 ### Guardrail Engine Run — 2026-12-13T03:24:57+00:00
+## Session — 2026-12-12 — Non-destructive batch pretend-success contained (crew-backend, task task-2aa1c527)
+
+### Guardrail Engine Run — 2026-12-12T13:12:50+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -123,6 +126,27 @@ All checks passed.
 **Verified:** `compileall app` clean; focused pytest 87/87 across merge-critical suites (log redaction, seed-cookie proof, function-token + storage-session persistence, runtime profile, onboarding state, vault manager sequence).
 
 **Shipped:** PR #387 squash-merged to main as `e2d941a8` (2026-12-12). Post-merge CI repairs on the train branch: nosec B608 on whitelisted vault UPDATE builder; removed dead-machinery advocate tests (retired `Document` model); retargeted `app/modules/search` document search + `/index` to the vault.db manifest; registered `local_ai` under ProductTier.DEV with a module-level router so contract_route_check passes; de-stubbed four intentional empty returns. All CI checks green at merge (Lint, Test, Security Scan, Dependency Review, Docker, Style Guard, UTC lint). Follow-ups: rewrite advocate consent/scope tests against the vault-backed router; rewrite vault tenant-delete tests (`rewrite-vault-tenant-delete-tests-20261212`).
+**Context:** intake-95f862aa found that the surviving batch machinery still fabricated success outside the destructive-delete path: the upload handler only slept and then returned storage-shaped success without receiving or storing bytes, the export handler assembled an in-memory zip and discarded it while reporting success, six additional operation types were advertised without handlers, and rollup could mark an operation completed even when every item failed. This was containment work, not implementation of real bulk storage/export. The predecessor delete containment (`f030db3d`) was resolved but not an ancestor of this worktree base.
+
+**Changed:** batch routes, batch FunctionGroupContracts, batch operation-type validation, terminal status semantics, batch statistics shape, and the product-manifest startup log line.
+
+**Lock impact:** breaking containment for any caller of the former pretend-success surface: `POST /api/batch/upload/prepare`, `POST /api/batch/upload/execute/{operation_id}`, and `POST /api/batch/export/prepare` are gone; `BatchOperationType` no longer exists as an importable enum; `/api/batch/create` rejects every operation type until a real handler is registered; terminal operations can now report `partially_completed`. No other `in_progress`/open queue task is building on batch operations. Dormant SDK/example and legacy integration-test references are not active queue work and were logged as intake-4df22285.
+
+**Done:**
+- Carried forward the exact predecessor batch-delete containment as dependency commit `71ba21b2`, verified tree-identical to `f030db3d`, so this branch does not resurrect `/delete/prepare` or its fake handler.
+- Removed the fake `batch_upload_handler` and `batch_export_handler`, their default registrations, the multipart upload prepare/execute routes, and the export prepare route. There are no default registered batch handlers now.
+- Replaced the hard-coded advertised operation-type enum surface with registered-handler truth. `BatchProcessor.create_batch_operation` raises before queueing unsupported types, `/create` returns 400, and `/supported-operations` derives its list from actual registrations (currently empty).
+- Removed the upload/export FunctionGroupContract groups and updated batch contract/module-map counts in lockstep.
+- Corrected the batch startup log claim from "Bulk document management active" to an orchestration shell with no handlers registered.
+- Added truthful terminal rollup: `completed` only when every item succeeds, `failed` when no item succeeds, and `partially_completed` for mixed outcomes. User/global statistics count the new state, cancel/cleanup treat it as terminal, and websocket completion status reflects it.
+- Fixed the latent per-batch indexing bug that misaligned handler results after the first batch and added an explicit zero-item guard.
+- Added 28 focused non-destructive containment tests and updated the predecessor delete tests for the string/registered-handler surface.
+
+**Verified:** `py_compile` passed for all touched Python files. Focused Ruff passed (`All checks passed!`). Focused pytest passed 36/36 in 0.90s (`tests/test_batch_non_destructive_containment.py` 28, `tests/test_batch_delete_containment.py` 8) with `--basetemp=C:/Temp/ptbase/batchfinal2`. Live uvicorn verification on port 8025 using the in-memory admin session harness confirmed: `/api/batch/supported-operations` → 200 `{"operations":[]}` (trace `bcb0700b9ed4c32361408154062e9f10`); create upload → 400 (trace `f60aeeab4a4856a7da689c9e77159eb4`); create export → 400 (`2e70cd19aaf52532ae44a8c8e128c3d4`); create move → 400 (`6e4fd7fbd3b895dc57e8cc3284f187b4`); create delete → 400 (`c270eada915f8a4001451297872c20dd`); upload prepare → 404 (`c2fd8a8fee6752b9cebd61c5f0aa055d`); export prepare → 404 (`00c767b83a0d8ee6f7cedff0923969cf`); delete prepare → 404 (`b46f3fd581adaf1866ac4484ae262416`). The server was terminated and port 8025 had no listener afterward. `CI=true venv311/Scripts/python.exe tools/guardrail_engine.py` passed all 10 checks; the stale-registry mutation produced by the guardrail check was byte-restored before commit.
+
+**Pending:** Brad still needs to decide whether the empty batch orchestration shell remains registered in the product manifest or is retired. Any future real batch operation type must register a truthful handler against an actual storage/export design and its FunctionGroupContract surface; dormant Phase 2 SDK/example and legacy integration-test scaffolding should be updated or retired under intake-4df22285.
+
+**Caveat:** this intentionally implements no real batch upload/export/move/etc. behavior and registers no batch handlers, so the public API currently rejects every batch operation type. That is the containment outcome: the system now tells the truth instead of simulating success. The auth/runtime harness is a documented local in-memory admin-session probe, not production OAuth proof. Focused tests only; the full suite was not run.
 
 ## Session — 2026-12-12 — Pretend-success batch delete contained (crew-backend, task task-017870c7)
 
