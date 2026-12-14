@@ -1,29 +1,29 @@
-"""Tests for the Document Color Key + footnote annotation endpoints.
+"""Tests for unified-overlays router endpoints.
 
-Covers GET/PUT /api/unified-overlays/annotations/color-key and
+Covers POST /api/unified-overlays/compose-view response serialization,
+GET/PUT /api/unified-overlays/annotations/color-key, and
 POST /api/unified-overlays/annotations/footnote with a fake overlay
 manager — storage I/O is out of scope (it needs live OAuth).
 """
 
-from datetime import datetime
+import importlib
 from types import SimpleNamespace
 
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
-import importlib
 
 # The package __init__ rebinds `.router` to the APIRouter — use importlib
 # to get the actual module object for monkeypatching.
 uo_router = importlib.import_module("app.modules.unified_overlays.router")
-from app.core.database import get_db
 from app.core.config import get_settings
+from app.core.database import get_db
 from app.core.overlay_types import OverlayType
 from app.core.security import yellow_access
-from app.core.user_context import UserContext, UserRole, StorageProvider
+from app.core.user_context import StorageProvider, UserContext, UserRole
 from app.models.unified_overlay_models import (
     CreateOverlayResponse,
+    DocumentViewResponse,
     GetOverlaysResponse,
     UnifiedOverlay,
 )
@@ -72,6 +72,24 @@ class FakeManager:
             ov.metadata = metadata
         return True
 
+    async def compose_document_view(self, document_id, overlay_ids, apply_redactions=True):
+        return DocumentViewResponse(
+            success=True,
+            document_id=document_id,
+            view_spec={
+                "document_id": document_id,
+                "original_path": "vault/doc-1",
+                "overlays_applied": overlay_ids,
+                "overlay_types": ["highlight"] * len(overlay_ids),
+                "render_instructions": [
+                    {"overlay_id": overlay_id, "type": "highlight", "category": "annotation", "payload": {}}
+                    for overlay_id in overlay_ids
+                ],
+            },
+            applied_overlays=overlay_ids,
+            message="composed",
+        )
+
 
 @pytest.fixture()
 def client(monkeypatch):
@@ -105,6 +123,28 @@ def client(monkeypatch):
     with TestClient(app) as c:
         c.fake_manager = manager
         yield c
+
+
+def test_compose_view_route_preserves_view_spec(client):
+    r = client.post(
+        "/api/unified-overlays/compose-view",
+        params={"document_id": "doc-1"},
+        json=["ovl-1", "ovl-2"],
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["success"] is True
+    assert data["applied_overlays"] == ["ovl-1", "ovl-2"]
+    assert data["view_spec"] == {
+        "document_id": "doc-1",
+        "original_path": "vault/doc-1",
+        "overlays_applied": ["ovl-1", "ovl-2"],
+        "overlay_types": ["highlight", "highlight"],
+        "render_instructions": [
+            {"overlay_id": "ovl-1", "type": "highlight", "category": "annotation", "payload": {}},
+            {"overlay_id": "ovl-2", "type": "highlight", "category": "annotation", "payload": {}},
+        ],
+    }
 
 
 def test_color_key_default_palette(client):

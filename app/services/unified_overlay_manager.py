@@ -377,7 +377,7 @@ class UnifiedOverlayManager:
                 overlays.sort(key=lambda x: 1 if get_overlay_category(x.overlay_type) == "redaction" else 0)
 
             # Build view specification
-            {
+            view_spec = {
                 "document_id": document_id,
                 "original_path": overlays[0].vault_path if overlays else None,
                 "overlays_applied": [o.overlay_id for o in overlays],
@@ -388,6 +388,7 @@ class UnifiedOverlayManager:
             return DocumentViewResponse(
                 success=True,
                 document_id=document_id,
+                view_spec=view_spec,
                 applied_overlays=[o.overlay_id for o in overlays],
                 message="Document view composed successfully",
             )
@@ -739,12 +740,13 @@ try:
             title="Document View Composition (SSOT)",
             description=(
                 "CANONICAL document view composer. Applies overlays to produce a render spec. "
-                "No file is created. Redactions applied last. Watermarks ephemeral. "
+                "No file is created. Redactions applied last. Watermark rendering is not part of this contract; "
+                "watermark_text is rejected at the API boundary rather than ignored. "
                 "Method signature: compose_document_view(document_id, overlay_ids, apply_redactions). "
                 "Failure responses use fixed client-safe messages; provider exception detail stays in operator logs "
                 "and is correlated by error_reference."
             ),
-            inputs=("document_id", "overlay_ids", "apply_redactions", "user_id"),
+            inputs=("document_id", "overlay_ids", "apply_redactions?", "user_id"),
             outputs=("view_spec", "applied_overlays", "success", "error_reference?"),
             dependencies=("app.services.unified_overlay_manager.UnifiedOverlayManager",),
             deterministic=True,
