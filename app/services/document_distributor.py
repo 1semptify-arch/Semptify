@@ -14,7 +14,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from app.core.event_bus import EventType, event_bus
+from app.core.event_bus import Event, EventType, event_bus
 from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
@@ -315,13 +315,15 @@ class DocumentDistributor:
         except Exception as e:
             logger.warning(f"Failed to set up event listeners: {e}")
 
-    def _on_document_processed(self, event_data: dict[str, Any]):
+    def _on_document_processed(self, event: Event):
         """Handle document processed events"""
         try:
-            doc_id = event_data.get("document_id")
+            if event.source == "document_distributor":
+                return
+            doc_id = event.data.get("document_id") or event.data.get("doc_id")
             if doc_id and doc_id in self._distributed_docs:
                 doc = self._distributed_docs[doc_id]
-                self._emit_distribution_events(doc)
+                self._emit_distribution_events(doc, include_completion=False)
         except Exception as e:
             logger.error(f"Error handling document processed event: {e}")
 
@@ -457,7 +459,7 @@ class DocumentDistributor:
 
         return DocumentCategory.OTHER
 
-    def _emit_distribution_events(self, doc: DistributedDocument):
+    def _emit_distribution_events(self, doc: DistributedDocument, *, include_completion: bool = True):
         """Emit events to notify all modules"""
         try:
             # Event for Briefcase
@@ -485,12 +487,13 @@ class DocumentDistributor:
             )
 
             # General fully processed event
-            event_bus.publish_sync(
-                EventType.DOCUMENT_FULLY_PROCESSED,
-                doc.to_dict(),
-                source="document_distributor",
-                user_id=doc.user_id,
-            )
+            if include_completion:
+                event_bus.publish_sync(
+                    EventType.DOCUMENT_FULLY_PROCESSED,
+                    doc.to_dict(),
+                    source="document_distributor",
+                    user_id=doc.user_id,
+                )
 
             logger.debug(f"Emitted distribution events for {doc.document_id}")
         except Exception as e:
