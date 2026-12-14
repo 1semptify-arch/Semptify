@@ -73,11 +73,11 @@ from app.core.context_envelope import (
 from app.core.cookie_auth import extract_user_id
 from app.core.database import close_db, get_db, init_db
 from app.core.navigation import navigation
+from app.core.role_surfacing import get_role_surfacing
 from app.core.runtime_profile import log_active_profile
 from app.core.security import UserContext, green_access, yellow_access
 from app.core.ssot_guard import ssot_redirect
 from app.core.tenant_briefcase import get_tenant_briefcase
-from app.core.role_surfacing import get_role_surfacing
 from app.modules.case_builder.fca_guard import require_fca_readiness
 
 
@@ -247,7 +247,7 @@ templates.env.filters["format_date"] = format_date_filter
 # Product Manifest — replaces the 200+ line router-import block
 from app.core.contract_loader import load_all_contracts
 from app.core.lazy_routers import defer_router_registration, lazy_routers_enabled, run_deferred_registration
-from app.core.product_manifest import ProductTier, is_mvp_deploy, register_tiers
+from app.core.product_manifest import ProductTier, register_tiers
 from app.core.utc import utc_now
 from app.services.tenant_path import build_tenant_path_steps
 
@@ -573,9 +573,9 @@ async def lifespan(_app: FastAPI):
             if not os.environ.get("RENDER"):
                 return True
             try:
-                from sqlalchemy import create_engine, pool, text as sa_text
                 from alembic.config import Config
                 from alembic.script import ScriptDirectory
+                from sqlalchemy import create_engine, pool, text as sa_text
 
                 from app.core.config import get_settings
 
@@ -2157,10 +2157,10 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
     # the existing app routes handle serving. FastAPI uses first-registered
     # route wins, so we skip to avoid silent overrides.
     # ------------------------------------------------------------------
+    from app.modules.portal import pillars as _pillars
     from app.modules.portal.pages import portal_pages as _portal_pages
     from app.modules.portal.service import get_portal_catalog as _get_catalog
     from app.modules.portal.toolbox import toolbox as _toolbox
-    from app.modules.portal import pillars as _pillars
 
     # Paths that already have routes registered elsewhere in the app
     _existing_public_paths = {"/help", "/tools", "/library"}
@@ -5141,9 +5141,11 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
         user_id = extract_user_id(request) or ""
         briefcase = await _get_tenant_briefcase(user_id) if user_id else None
 
+        from app.modules.journal.service import normalize_quick_capture_type
+
         context = {
             "briefcase": briefcase,
-            "capture_type": type,
+            "capture_type": normalize_quick_capture_type(type) if type else None,
             "today": utc_now().strftime("%Y-%m-%d"),
             "csrf_token": request.state.csrf_token if hasattr(request.state, "csrf_token") else "",
         }
@@ -5375,7 +5377,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
 
     @fastapi_app.post("/api/tenant/capture")
     async def tenant_capture_post(request: Request):
-        """Create a timeline event from quick capture form."""
+        """Create the canonical journal entry and timeline projection for quick capture."""
 
         guard_redirect = await _guard_role_page(request, {"tenant"})
         if guard_redirect:
@@ -5392,6 +5394,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
         description = form_data.get("description", "")
         event_date_str = form_data.get("event_date", "")
         event_time_str = form_data.get("event_time", "")
+        occurred_at_str = form_data.get("occurred_at", "")
         who_involved = form_data.get("who_involved", "")
         location = form_data.get("location", "")
 
@@ -5415,54 +5418,66 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
         if not event_date_str:
             raise HTTPException(status_code=400, detail="Date is required")
 
-        # Parse date/time (must be UTC-aware — event_date is DateTimeTZ)
+        # Parse date/time (must be UTC-aware — event_date is DateTimeTZ). The
+        # browser supplies occurred_at in UTC when a time was entered locally;
+        # date-only submissions keep the legacy midnight-UTC meaning.
         try:
-            event_date = datetime.datetime.strptime(event_date_str, "%Y-%m-%d").date()
-            if event_time_str:
-                event_datetime = datetime.datetime.combine(
-                    event_date,
-                    datetime.datetime.strptime(event_time_str, "%H:%M").time(),
-                    tzinfo=datetime.UTC,
-                )
+            if occurred_at_str:
+                event_datetime = datetime.datetime.fromisoformat(occurred_at_str.replace("Z", "+00:00"))
+                if event_datetime.tzinfo is None or event_datetime.utcoffset() is None:
+                    raise ValueError("occurred_at must be timezone-aware")
             else:
-                event_datetime = datetime.datetime.combine(
-                    event_date, datetime.datetime.min.time(), tzinfo=datetime.UTC
-                )
+                event_date = datetime.datetime.strptime(event_date_str, "%Y-%m-%d").date()
+                if event_time_str:
+                    event_datetime = datetime.datetime.combine(
+                        event_date,
+                        datetime.datetime.strptime(event_time_str, "%H:%M").time(),
+                        tzinfo=datetime.UTC,
+                    )
+                else:
+                    event_datetime = datetime.datetime.combine(
+                        event_date, datetime.datetime.min.time(), tzinfo=datetime.UTC
+                    )
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date or time format")
 
-        # Map capture types to event types
-        type_mapping = {
-            "notice": "notice",
-            "conversation": "communication",
-            "phone_call": "communication",
-            "repair": "maintenance",
-            "harassment": "communication",
-            "payment": "payment",
-            "other": "other",
-        }
-        event_type = type_mapping.get(capture_type, "other")
-
         from app.core.user_context import build_context_for_user_id
-        from app.services.timeline_store import create_event
+        from app.modules.journal.service import create_capture_entry, normalize_quick_capture_type
 
+        canonical_capture_type = normalize_quick_capture_type(capture_type)
         user = await build_context_for_user_id(user_id)
         if user is None:
             raise HTTPException(status_code=503, detail="Storage not connected for this account")
-        event = await create_event(
-            user,
-            event_type=event_type,
-            title=f"{capture_type.replace('_', ' ').title()} Event",
-            description=description,
-            event_date=event_datetime,
-            urgency="high" if is_urgent else "normal",
-            who_involved=who_involved or None,
-            location=location or None,
-            is_evidence=False,
-            attached_document_ids=json.dumps(attached_ids) if attached_ids else None,
-        )
+        try:
+            capture = await create_capture_entry(
+                user,
+                capture_type=canonical_capture_type,
+                title=f"{canonical_capture_type.replace('_', ' ').title()} Event",
+                content=description,
+                occurred_at=event_datetime,
+                is_urgent=is_urgent,
+                involved_party=who_involved or None,
+                location=location or None,
+                attached_document_ids=attached_ids,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "We could not confirm this record in your vault. Check your journal before "
+                    "trying again so you do not create a duplicate. Any files that finished "
+                    "uploading remain in your vault."
+                ),
+            ) from exc
 
-        return {"success": True, "event_id": event.id}
+        return {
+            "success": True,
+            "timeline_event_id": capture.timeline_event_id,
+            "journal_entry_id": capture.journal_entry_id,
+            "attached_document_count": capture.attached_document_count,
+        }
 
     @fastapi_app.post("/api/media/capture")
     async def media_capture_post(

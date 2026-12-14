@@ -1,7 +1,17 @@
 {
   "module_name": "Journal",
-  "layout": "app/modules/journal/ — 6 registered function groups (journal_create, journal_list, journal_get, journal_update, journal_delete, journal_summary). Derived record: page layout not yet described.",
+  "layout": "app/modules/journal/ — 7 registered function groups (journal_create, journal_quick_capture, journal_list, journal_get, journal_update, journal_delete, journal_summary). Derived record: page layout not yet described.",
   "inputs": [
+    {
+      "name": "attached_document_ids",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "capture_type",
+      "type": "field",
+      "required": true
+    },
     {
       "name": "content",
       "type": "field",
@@ -38,6 +48,11 @@
       "required": false
     },
     {
+      "name": "location",
+      "type": "field",
+      "required": false
+    },
+    {
       "name": "occurred_at",
       "type": "field",
       "required": false
@@ -70,6 +85,16 @@
   ],
   "input_audit": [
     {
+      "input_name": "attached_document_ids",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "capture_type",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
       "input_name": "content",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
@@ -101,6 +126,11 @@
     },
     {
       "input_name": "limit",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "location",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     },
@@ -138,10 +168,10 @@
   "preview_state": null,
   "review_state": null,
   "output_type": "other",
-  "output_how": "Registered function groups return named outputs (deleted, entries, entry, entry_id, recent_entries, total, total_entries, urgent_entries) via the module's routes/services.",
+  "output_how": "Registered function groups return named outputs (attached_document_count, deleted, entries, entry, entry_id, journal_entry_id, recent_entries, timeline_event_id, total, total_entries, urgent_entries) via the module's routes/services.",
   "output_where": "app.modules.journal function outputs",
   "output_why": "Serves the Journal functions declared in its FunctionGroupContracts.",
-  "process_description": "CANONICAL create a free-form journal entry. Tenants log conversations, incidents, repair requests, and notes with a title, content, timestamp, and optional tags. CANONICAL list of journal entries for a user. Returns entries sorted by occurrence time, newest first, with optional filters and pagination. CANONICAL get a single journal entry by ID. Enforces ownership. CANONICAL update a journal entry. Enforces ownership. CANONICAL delete a journal entry. Enforces ownership. CANONICAL dashboard summary of journal entries. Returns total count, urgent count, and the most recent entries.",
+  "process_description": "CANONICAL create a free-form journal entry. Tenants log conversations, incidents, repair requests, and notes with a title, content, timestamp, and optional tags. CANONICAL quick-capture write. Normalizes legacy capture aliases, persists the tenant narrative as a journal entry and its timeline projection in one tenant-vault transaction, verifies referenced attachment ids exist in the same vault, and fails without partial journal/timeline rows. CANONICAL list of journal entries for a user. Returns entries sorted by occurrence time, newest first, with optional filters and pagination. CANONICAL get a single journal entry by ID. Enforces ownership. CANONICAL update a journal entry. Enforces ownership. CANONICAL delete a journal entry. Enforces ownership. CANONICAL dashboard summary of journal entries. Returns total count, urgent count, and the most recent entries.",
   "process_context": "Derived record. Invoked via the journal module's registered routes and dependencies.",
   "narrative_events": [
     {

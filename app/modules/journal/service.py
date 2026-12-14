@@ -24,16 +24,18 @@ working unchanged.
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
 from app.core.database import get_db_session
 from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.overlay_types import OverlayType
-from app.core.user_context import UserContext
 from app.core.utc import utc_now
 from app.core.vault_paths import VAULT_JOURNAL_FILE
 from app.models.models import JournalEntry as JournalEntryModel
@@ -45,7 +47,46 @@ from app.sdk.vault import (
 from app.services.storage import get_provider
 from app.services.unified_overlay_manager import get_unified_overlay_manager
 
+if TYPE_CHECKING:
+    from app.core.user_context import UserContext
+
 logger = logging.getLogger(__name__)
+
+QUICK_CAPTURE_TYPES = {
+    "notice",
+    "conversation",
+    "phone_call",
+    "repair",
+    "harassment",
+    "payment",
+    "other",
+}
+
+QUICK_CAPTURE_TIMELINE_TYPES = {
+    "notice": "notice",
+    "conversation": "communication",
+    "phone_call": "communication",
+    "repair": "maintenance",
+    "harassment": "communication",
+    "payment": "payment",
+    "other": "other",
+}
+
+# Legacy quick links used the timeline taxonomy in query strings. Accept those
+# aliases at the write boundary so an existing door cannot produce a type the
+# capture service rejects.
+QUICK_CAPTURE_TYPE_ALIASES = {
+    "maintenance": "repair",
+    "communication": "conversation",
+    "issue": "other",
+}
+
+
+def normalize_quick_capture_type(capture_type: str | None) -> str:
+    """Return the canonical quick-capture type for current or legacy aliases."""
+    normalized = (capture_type or "").strip().lower()
+    return QUICK_CAPTURE_TYPE_ALIASES.get(normalized, normalized)
+
 
 # Payload keys that map to journal_entries columns. Unknown update keys are
 # ignored — the overlay store accepted any payload key; the table cannot.
@@ -178,6 +219,117 @@ async def create_entry(
     return _view(row, effective_id)
 
 
+async def create_capture_entry(
+    user: UserContext,
+    *,
+    capture_type: str,
+    title: str,
+    content: str,
+    occurred_at: datetime,
+    is_urgent: bool,
+    involved_party: str | None,
+    location: str | None,
+    attached_document_ids: list[str] | None = None,
+) -> SimpleNamespace:
+    """Persist one quick capture as journal entry and timeline event atomically.
+
+    Quick capture is a journal input vessel, but timeline projections carry the
+    event type taxonomy used by tenant timelines. Both rows must therefore be
+    written in the same tenant-vault mutation: if either insert fails, neither
+    surface can claim a partial save.
+    """
+    capture_type = normalize_quick_capture_type(capture_type)
+    if capture_type not in QUICK_CAPTURE_TYPES:
+        raise ValueError(f"Unsupported quick capture type: {capture_type or 'blank'}")
+    if not content or not content.strip():
+        raise ValueError("Quick capture content is required")
+    if not isinstance(occurred_at, datetime) or occurred_at.tzinfo is None or occurred_at.utcoffset() is None:
+        raise ValueError("occurred_at must be a timezone-aware datetime")
+    content = content.strip()
+
+    title = (title or "").strip() or f"{capture_type.replace('_', ' ').title()} Event"
+    attachments = list(dict.fromkeys(str(doc_id) for doc_id in (attached_document_ids or []) if doc_id))
+    entry_id = make_id("jrn")
+    occurred_iso = occurred_at.isoformat()
+    storage = _get_storage(user)
+
+    from app.services.timeline_store import build_event_insert
+
+    timeline_event_type = QUICK_CAPTURE_TIMELINE_TYPES[capture_type]
+    timeline_event_id, event_values, now = build_event_insert(
+        timeline_event_type,
+        title,
+        occurred_at,
+        description=content,
+        urgency="high" if is_urgent else "normal",
+        who_involved=involved_party,
+        location=location,
+        attached_document_ids=json.dumps(attachments) if attachments else None,
+        tags=json.dumps(["quick_capture", capture_type]),
+        is_evidence=bool(attachments),
+    )
+    event_columns = list(event_values.keys())
+    event_placeholders = ",".join("?" for _ in event_columns)
+
+    def work(conn):
+        conn.row_factory = _dict_factory
+        if attachments:
+            attachment_placeholders = ",".join("?" for _ in attachments)
+            found_rows = conn.execute(
+                f"SELECT id FROM documents WHERE id IN ({attachment_placeholders})",  # noqa: S608  # nosec B608 — placeholders are generated `?` marks; ids parameterized
+                attachments,
+            ).fetchall()
+            found_ids = {row["id"] for row in found_rows}
+            if len(found_ids) != len(attachments):
+                raise ValueError(
+                    "One or more attached files were not found in your vault. "
+                    "Upload them again before saving this record."
+                )
+        conn.execute(
+            "INSERT INTO journal_entries "
+            "(id, entry_type, title, content, occurred_at, is_urgent,"
+            " involved_party, tags, document_link, source, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                entry_id,
+                capture_type,
+                title,
+                content,
+                occurred_iso,
+                int(is_urgent),
+                involved_party,
+                None,
+                attachments[0] if attachments else None,
+                "quick_capture",
+                now,
+                now,
+            ),
+        )
+        conn.execute(
+            f"INSERT INTO timeline_events (id, {', '.join(event_columns)}, created_at, updated_at)"  # noqa: S608  # nosec B608 — columns are whitelisted timeline _EVENT_COLUMNS keys; placeholders are generated `?` marks; values parameterized
+            f" VALUES (?, {event_placeholders}, ?, ?)",
+            (timeline_event_id, *[event_values[c] for c in event_columns], now, now),
+        )
+        return entry_id, timeline_event_id
+
+    try:
+        saved_entry_id, saved_event_id = await mutate_remote_ensured(storage, work)
+    except ValueError:
+        raise
+    except Exception as e:
+        logger.error(
+            "Failed to save quick capture for user %s: %s",
+            user.user_id[:8],
+            safe_exception_log_details(e),
+        )
+        raise RuntimeError("Could not confirm quick capture save") from e
+    return SimpleNamespace(
+        journal_entry_id=saved_entry_id,
+        timeline_event_id=saved_event_id,
+        attached_document_count=len(attachments),
+    )
+
+
 async def _context_for_user_id(user_id: str) -> UserContext | None:
     """Rebuild a minimal UserContext from a bare user_id — delegates to the
     canonical implementation in user_context (shared by all vault stores)."""
@@ -294,7 +446,7 @@ async def update_entry(user: UserContext, entry_id: str, fields: dict) -> Simple
     def work(conn):
         conn.row_factory = _dict_factory
         cur = conn.execute(
-            f"UPDATE journal_entries SET {', '.join(updates)} WHERE id = ?",  # nosec B608 — updates contain only whitelisted _ENTRY_COLUMNS keys as `key = ?`; values are parameterized
+            f"UPDATE journal_entries SET {', '.join(updates)} WHERE id = ?",  # noqa: S608  # nosec B608 — updates contain only whitelisted _ENTRY_COLUMNS keys as `key = ?`; values are parameterized
             params,
         )
         if cur.rowcount == 0:

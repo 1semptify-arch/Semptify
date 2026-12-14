@@ -40,7 +40,7 @@ from app.core.database import get_db_session
 from app.core.event_bus import EventType, event_bus
 from app.core.id_gen import make_id
 from app.core.security import StorageUser, green_access
-from app.core.utc import utc_now
+from app.core.utc import parse_iso, utc_now
 from app.core.vault_paths import VAULT_TIMELINE_EVENTS_FILE
 from app.models.models import VaultItem
 from app.services.unified_overlay_manager import UnifiedOverlayManager
@@ -127,7 +127,7 @@ class TimelineViewRequest(BaseModel):
 
     date_axis: DateAxis = Field(default=DateAxis.EVENT_TIME, description="Which date field to sort and display by")
     start_date: str | None = Field(None, description="ISO date or relative (e.g., '-30d', '-6m', '-1y')")
-    end_date: str | None = Field(None, description="ISO date or relative")
+    end_date: str | None = Field(None, description="ISO date or relative; date-only values include the whole UTC day")
     item_types: list[ItemType] = Field(
         default=[ItemType.DOCUMENT, ItemType.TIMELINE_EVENT, ItemType.CALENDAR_EVENT, ItemType.VAULT_ITEM],
         description="Which types of items to include",
@@ -210,7 +210,7 @@ class DateRangeInfo(BaseModel):
 # =============================================================================
 
 
-def _parse_relative_date(date_str: str, reference: datetime) -> datetime:
+def _parse_relative_date(date_str: str, reference: datetime, *, end_of_day: bool = False) -> datetime:
     """Parse a date string that might be relative (e.g., '-30d', '-6m')."""
     if not date_str:
         return reference
@@ -231,13 +231,14 @@ def _parse_relative_date(date_str: str, reference: datetime) -> datetime:
 
     # Handle ISO dates
     try:
-        return datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+        parsed = parse_iso(date_str)
     except ValueError:
-        # Try just date
-        try:
-            return datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
-        except ValueError:
-            raise HTTPException(status_code=422, detail=f"Invalid date format: {date_str}")
+        raise HTTPException(status_code=422, detail=f"Invalid date format: {date_str}") from None
+
+    is_date_only = len(date_str) == 10 and date_str[4] == "-" and date_str[7] == "-"
+    if end_of_day and is_date_only:
+        return parsed + timedelta(days=1) - timedelta(microseconds=1)
+    return parsed
 
 
 def _format_date(dt: datetime | None) -> str | None:
@@ -827,7 +828,7 @@ async def get_unified_timeline(
     # Parse date range
     now = utc_now()
     start_date = _parse_relative_date(request.start_date, now - timedelta(days=365))
-    end_date = _parse_relative_date(request.end_date, now)
+    end_date = _parse_relative_date(request.end_date, now, end_of_day=True)
 
     all_items: list[TimelineItem] = []
 

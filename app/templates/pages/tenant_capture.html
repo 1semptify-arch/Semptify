@@ -4,7 +4,7 @@
 {% block title %}Quick Capture - Semptify{% endblock %}
 
 {% block nav %}
-<li class="nav-item"><a class="nav-link" href="/tenant/start">Home</a></li>
+<li class="nav-item"><a class="nav-link" href="{{ navigation.get_stage('tenant_home').path }}">Home</a></li>
 {% endblock %}
 
 {% block styles %}
@@ -168,7 +168,6 @@
 .success-message {
     display: none;
     background: var(--color-success-50);
-    border: 1px solid var(--color-success);
     border-radius: var(--radius-block);
     padding: 1.5rem;
     text-align: center;
@@ -183,6 +182,18 @@
     font-size: 3rem;
     margin-bottom: 0.75rem;
     color: var(--color-success);
+}
+
+.success-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    justify-content: center;
+    margin-top: 1rem;
+}
+
+.success-actions [hidden] {
+    display: none;
 }
 
 /* Urgency Banner */
@@ -295,13 +306,14 @@
     </div>
 
     <!-- Success Message -->
-    <div class="success-message" id="successMsg">
+    <div class="success-message" id="successMsg" role="status" aria-live="polite">
         <div class="success-icon">✓</div>
-        <h3>Recorded successfully</h3>
-        <p>Your entry has been saved. What would you like to do next?</p>
-        <div style="margin-top: 1rem; display: flex; gap: 0.75rem; justify-content: center;">
-            <a href="/tenant/capture" class="btn btn--secondary">Record another</a>
-            <a href="/tenant/home" class="btn btn--primary">Go to Home</a>
+        <h3>Record saved</h3>
+        <p id="successDetail">Your entry is in your journal.</p>
+        <div class="success-actions">
+            <a href="{{ navigation.get_stage('tenant_journal').path }}" class="btn btn--primary">Open your journal</a>
+            <a href="{{ navigation.get_stage('document_center').path }}" class="btn btn--secondary" id="successDocumentsLink" hidden>Open your documents</a>
+            <button type="button" class="btn btn--secondary" id="recordAnotherBtn">Record another</button>
         </div>
     </div>
 
@@ -360,6 +372,7 @@
                     <input type="time" id="eventTime" name="event_time">
                 </div>
             </div>
+            <input type="hidden" id="occurredAt" name="occurred_at">
 
             <!-- Call details — shown only for Phone Call -->
             <div id="callFields" hidden>
@@ -502,27 +515,40 @@ document.getElementById('fileInput').addEventListener('change', (e) => {
     });
 });
 
+const pickedUploadIds = new WeakMap();
+
 async function uploadPickedFiles(form) {
     const files = document.getElementById('fileInput').files;
     const uid = (document.cookie.match(/(^|; )semptify_uid=([^;]+)/) || [,'',''])[2] || '';
+    form.querySelectorAll('input[name="attached_document_ids"][data-picked-upload]').forEach(input => input.remove());
     for (const file of files) {
-        const fd = new FormData();
-        fd.append('file', file);
-        fd.append('user_id', uid);
-        fd.append('username', 'tenant');
-        fd.append('storage_provider', 'local');
-        fd.append('description', 'Attached from quick capture');
-        const r = await fetch('/api/dc/intake/upload/auto', { method: 'POST', body: fd, credentials: 'include' });
-        if (!r.ok) throw new Error('Upload failed: ' + file.name);
-        const data = await r.json().catch(() => ({}));
-        const docId = data.vault_id || data.id;
-        if (docId) {
-            const input = document.createElement('input');
-            input.type = 'hidden';
-            input.name = 'attached_document_ids';
-            input.value = docId;
-            form.appendChild(input);
+        let docId = pickedUploadIds.get(file);
+        if (!docId) {
+            const fd = new FormData();
+            fd.append('file', file);
+            fd.append('user_id', uid);
+            fd.append('username', 'tenant');
+            fd.append('storage_provider', 'local');
+            fd.append('description', 'Attached from quick capture');
+            const r = await fetch('/api/dc/intake/upload/auto', { method: 'POST', body: fd, credentials: 'include' });
+            if (!r.ok) {
+                throw new Error(
+                    file.name + ' could not be uploaded. Files that finished uploading are already in your vault. Try again before saving this record.'
+                );
+            }
+            const data = await r.json().catch(() => ({}));
+            docId = data.vault_id;
+            if (!docId) {
+                throw new Error(file.name + ' did not return a vault document id. The record was not saved; try the upload again.');
+            }
+            pickedUploadIds.set(file, docId);
         }
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = 'attached_document_ids';
+        input.value = docId;
+        input.dataset.pickedUpload = 'true';
+        form.appendChild(input);
     }
 }
 
@@ -574,6 +600,8 @@ async function logCallInteraction() {
 // Set today's date
 document.getElementById('eventDate').valueAsDate = new Date();
 
+const UNCONFIRMED_SAVE_MESSAGE = 'We could not confirm this record in your vault. Check your journal before trying again so you do not create a duplicate. Any files that finished uploading remain in your vault.';
+
 // Form submission
 document.getElementById('captureForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -581,6 +609,7 @@ document.getElementById('captureForm').addEventListener('submit', async (e) => {
     const submitBtn = form.querySelector('.submit-btn');
     submitBtn.disabled = true;
     submitBtn.textContent = 'Saving…';
+    let captureRequestStarted = false;
 
     try {
         await uploadPickedFiles(form);
@@ -594,24 +623,60 @@ document.getElementById('captureForm').addEventListener('submit', async (e) => {
             try { await logCallInteraction(); } catch (err) { /* record still saves below */ }
         }
 
+        const occurredAtInput = document.getElementById('occurredAt');
+        occurredAtInput.value = '';
+        const captureDate = document.getElementById('eventDate').value;
+        const captureTime = document.getElementById('eventTime').value;
+        if (captureDate && captureTime) {
+            const localDateTime = new Date(`${captureDate}T${captureTime}`);
+            if (!Number.isNaN(localDateTime.getTime())) {
+                occurredAtInput.value = localDateTime.toISOString();
+            }
+        }
+
         const formData = new FormData(form);
-        const response = await fetchWithCSRF('/api/tenant/capture', {
+        const captureRequest = fetchWithCSRF('/api/tenant/capture', {
             method: 'POST',
             body: formData
         });
+        captureRequestStarted = true;
+        const response = await captureRequest;
+        const data = await response.json().catch(() => ({}));
 
-        if (response.ok) {
+        if (response.ok && data.success) {
+            const attachmentCount = Number(data.attached_document_count || 0);
+            const successDetail = document.getElementById('successDetail');
+            if (attachmentCount > 0) {
+                const noun = attachmentCount === 1 ? 'file' : 'files';
+                const verb = attachmentCount === 1 ? 'is' : 'are';
+                successDetail.textContent = `Saved to your journal. ${attachmentCount} ${noun} ${verb} in your vault.`;
+            } else {
+                successDetail.textContent = 'Saved to your journal.';
+            }
+            document.getElementById('successDocumentsLink').hidden = attachmentCount === 0;
             document.getElementById('successMsg').classList.add('show');
             form.style.display = 'none';
+            document.getElementById('successMsg').scrollIntoView({ block: 'start' });
         } else {
-            showFlash('Failed to save. Please try again.', 'error');
+            const message = typeof data.detail === 'string'
+                ? data.detail
+                : UNCONFIRMED_SAVE_MESSAGE;
+            showFlash(message, 'error');
         }
     } catch (err) {
-        showFlash('Something failed to save: ' + (err.message || 'network error'), 'error');
+        if (captureRequestStarted) {
+            showFlash(UNCONFIRMED_SAVE_MESSAGE, 'error');
+        } else {
+            showFlash('The record was not sent. ' + (err.message || 'Try again.'), 'error');
+        }
     } finally {
         submitBtn.disabled = false;
         submitBtn.textContent = 'Save This Record';
     }
+});
+
+document.getElementById('recordAnotherBtn').addEventListener('click', () => {
+    window.location.reload();
 });
 
 syncTypeUI();
