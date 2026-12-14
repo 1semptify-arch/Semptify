@@ -671,6 +671,9 @@ All checks passed.
 ## Session — 2026-12-11 — function access tokens made durable across instances (crew-backend, task-cb34af8a)
 
 ### Guardrail Engine Run — 2026-12-11T12:14:13+00:00
+## Session — 2026-12-12 — Admin ops endpoints pass storage requirement middleware (crew-backend, task task-f5723e05)
+
+### Guardrail Engine Run — 2026-12-12T10:23:58+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
