@@ -704,10 +704,12 @@ class DocumentRegistry:
         """Scope duplicate detection to the owning tenant."""
         return (user_id, content_hash)
 
+    # stub-detector: ignore -- zero-possession design never loads server-side registry files
     def _load_registry(self):
         """Server-side registry persistence is disabled; never load legacy files."""
         return
 
+    # stub-detector: ignore -- zero-possession design never writes server-side registry files
     def _save_registry(self):
         """Server-side registry persistence is disabled; never write registry files."""
         return

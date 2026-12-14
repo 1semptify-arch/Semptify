@@ -9,6 +9,15 @@
 **Pending:** Historical corrupted or nested guardrail entries already in `BUILD_STATE.md` were not rewritten in this task; new non-CI writes use the corrected boundary. If a lane intentionally reintroduces a file preamble, keep it before the first ledger heading.
 
 ---
+## Session — 2026-12-13 — Audited stub-detector exemptions for intentional no-ops (crew-ai / task-a79611d0)
+
+**Changed:** `tools/stub_detector.py` now requires a standalone `# stub-detector: ignore -- <reason>` immediately before a function definition; bare, malformed, or stale pragmas are findings; accepted exemptions are printed with their rationale; bare `return` and direct temporary-variable empty returns are treated as empty returns; `stub_check` reports the active audited-exemption count. Existing intentional test doubles, sandbox control fixtures, and zero-possession no-op boundary functions are explicitly annotated, and focused detector regression coverage was added.
+
+**Lock impact:** Shared guardrail contract moved: unaudited bare `# stub-detector: ignore` pragmas no longer pass, and branches relying on bare-`return` or temporary-empty-variable spelling to avoid `stub_check` must either implement the function or add a reasoned exemption. The detector docstring is the updated contract in this same commit. Checked the live queue for affected open/in-progress dependent work; none needed a note.
+
+**Verified:** `py_compile` passed on every touched Python file; targeted Ruff passed on `tools/stub_detector.py`, `tools/checks/stub_check.py`, and `tests/test_stub_detector.py`; focused pytest `tests/test_stub_detector.py --no-cov -q` passed 10/10; direct detector scan exited 0 with 0 stubs and 10 audited exemptions; `CI=true python tools/guardrail_engine.py` passed all 11 checks in 44.20s, including `stub_check: No stubs found; 10 audited intentional exemption(s) active.` Ancillary pytest `tests/test_rehome_endpoints.py tests/test_deep_ocr_zero_possession.py --no-cov -q` passed 21/22; the one Deep OCR reprocess failure is the already-tracked stale fake harness regression folded into task-de40f3c0, not caused by this comment-only annotation.
+
+**Pending:** Future intentional no-op implementations must carry a reasoned exemption pragma at the function site. The unrelated Deep OCR reprocess harness repair remains with task-de40f3c0.
 
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 

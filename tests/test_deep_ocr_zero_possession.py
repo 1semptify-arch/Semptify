@@ -252,6 +252,7 @@ async def test_reprocess_sanitizes_legacy_payload_before_requeue(monkeypatch):
         async def merge(self, obj):
             return obj
 
+        # stub-detector: ignore -- fake DB commit is intentionally a no-op
         async def commit(self):
             return
 
