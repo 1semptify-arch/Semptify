@@ -66,6 +66,15 @@ def test_first_time_provider_page_has_no_force_fresh_links():
     assert 'href="/onboarding/auth/onedrive"' in html
 
 
+def test_reconnect_provider_picker_propagates_same_site_return_to():
+    """The static reconnect picker must carry return context into provider OAuth links."""
+    html = (REPO_ROOT / "static" / "onboarding" / "providers-reconnect.html").read_text(encoding="utf-8")
+    assert "new URLSearchParams(window.location.search)" in html
+    assert 'params.get("return_to")' in html
+    assert 'searchParams.set("return_to", returnTo)' in html
+    assert 'returnTo.indexOf("//") === 0' in html
+
+
 def test_production_onboarding_surface_has_no_force_fresh_parameter():
     """There is no safe server-side meaning for force_fresh in onboarding identity."""
     production_sources = [

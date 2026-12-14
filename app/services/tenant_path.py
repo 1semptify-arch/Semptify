@@ -10,6 +10,15 @@ per D3.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
+from app.core.navigation import navigation
+
+
+def _reconnect_href(return_to: str) -> str:
+    """Canonical reconnect entry with the current page preserved."""
+    return f"{navigation.get_reconnect_flow()}?return_to={quote(return_to, safe='/')}"
+
 
 def build_tenant_path_steps(
     vault_connected: bool,
@@ -42,7 +51,7 @@ def build_tenant_path_steps(
                 if vault_connected
                 else "Link your storage so your documents have a safe home."
             ),
-            "href": "/storage/providers",
+            "href": _reconnect_href(navigation.get_role_home("tenant")),
             "cta": "Connect storage",
         },
         {
