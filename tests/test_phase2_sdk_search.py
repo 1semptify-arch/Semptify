@@ -2,6 +2,7 @@
 
 import ast
 import importlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -105,7 +106,7 @@ def _install_real_advanced_route(monkeypatch, docs):
     monkeypatch.setattr(httpx, "AsyncClient", client_factory)
 
 
-def test_sdk_filter_names_match_live_advanced_search_signature():
+def _advanced_search_parameter_defaults():
     router_path = Path(__file__).resolve().parents[1] / "app" / "modules" / "search" / "router.py"
     tree = ast.parse(router_path.read_text(encoding="utf-8"), filename=str(router_path))
     advanced_search = next(
@@ -113,11 +114,141 @@ def test_sdk_filter_names_match_live_advanced_search_signature():
         for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "advanced_search"
     )
-    server_parameters = {argument.arg for argument in advanced_search.args.args + advanced_search.args.kwonlyargs}
+
+    positional = advanced_search.args.args
+    defaults = [None] * (len(positional) - len(advanced_search.args.defaults)) + list(advanced_search.args.defaults)
+    parameters = {argument.arg: default for argument, default in zip(positional, defaults)}
+    parameters.update(
+        {
+            argument.arg: default
+            for argument, default in zip(advanced_search.args.kwonlyargs, advanced_search.args.kw_defaults)
+        }
+    )
+    return parameters
+
+
+def _call_name(node):
+    if not isinstance(node, ast.Call):
+        return ""
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    return ""
+
+
+def _advanced_search_contract():
+    import app.modules.search.register  # noqa: F401 — triggers registration
+    from app.core.module_contracts import contract_registry
+
+    contract = contract_registry.get("search", "search_advanced")
+    assert contract is not None, "search::search_advanced contract must be registered"
+    return contract
+
+
+def test_sdk_filter_names_match_live_advanced_search_signature():
+    server_parameters = set(_advanced_search_parameter_defaults())
 
     assert set(_ADVANCED_SEARCH_FILTER_KEYS) <= server_parameters
     assert "filters" not in server_parameters
     assert "sort_by" not in server_parameters
+
+
+def test_advanced_search_contract_inputs_match_live_route_surface():
+    parameters = _advanced_search_parameter_defaults()
+    query_parameters = {name for name, default in parameters.items() if _call_name(default) == "Query"}
+    dependency_parameters = {name for name, default in parameters.items() if _call_name(default) == "Depends"}
+    expected_query_parameters = {
+        "q",
+        "search_type",
+        "operator",
+        "file_types",
+        "tags",
+        "date_from",
+        "date_to",
+        "limit",
+        "offset",
+    }
+
+    assert query_parameters == expected_query_parameters
+    assert dependency_parameters == {"user"}
+
+    contract = _advanced_search_contract()
+    required_inputs = {raw for raw in contract.inputs if not raw.endswith("?")}
+    optional_inputs = {raw[:-1] for raw in contract.inputs if raw.endswith("?")}
+
+    assert required_inputs == {"q", "user_id"}
+    assert optional_inputs == expected_query_parameters - {"q"}
+
+
+def test_search_module_contract_derivation_policy_is_current():
+    contract = _advanced_search_contract()
+    import tools.derive_module_contracts as derive_tool
+    from app.core.module_contracts import contract_registry
+
+    contract_path = Path(__file__).resolve().parents[1] / "app" / "modules" / "search" / "module_contract.json"
+    data = json.loads(contract_path.read_text(encoding="utf-8"))
+    groups = [group for group in contract_registry.list_contracts() if group.module == "search"]
+
+    assert {group.group_name for group in groups} == {
+        "search_global",
+        "search_advanced",
+        "search_suggestions",
+        "search_quick",
+    }
+    assert derive_tool.assess_contract(data, contract_path.parent, groups) == []
+    assert contract.description in data["process_description"]
+    for output in contract.outputs:
+        assert output in data["output_how"]
+
+
+@pytest.mark.asyncio
+async def test_advanced_search_contract_outputs_match_live_payloads(monkeypatch):
+    docs = [_metadata_doc("lease-doc", filename="lease packet.pdf", tags=["lease"])]
+    _install_metadata_vault(monkeypatch, docs)
+    search_module = importlib.import_module("app.modules.search.router")
+    contract = _advanced_search_contract()
+
+    required_outputs = {raw for raw in contract.outputs if not raw.endswith("?")}
+    optional_outputs = {raw[:-1] for raw in contract.outputs if raw.endswith("?")}
+    assert required_outputs == {"results", "total", "query", "search_time", "metadata_only", "content_search"}
+    assert optional_outputs == {"error"}
+
+    user = SimpleNamespace(user_id="user-1", access_token=None)
+
+    async def run_search():
+        return await search_module.advanced_search(
+            q="lease",
+            search_type="metadata",
+            operator="and",
+            file_types=None,
+            tags=None,
+            date_from=None,
+            date_to=None,
+            limit=20,
+            offset=0,
+            user=user,
+        )
+
+    payload = await run_search()
+    assert set(payload) == required_outputs
+    assert payload["total"] == 1
+    assert payload["query"]["operator"] == "and"
+    assert payload["metadata_only"] is True
+    assert payload["content_search"] == "disabled_zero_possession"
+    assert isinstance(payload["search_time"], float)
+
+    class BrokenVaultService:
+        async def get_user_documents(self, *args, **kwargs):
+            raise RuntimeError("vault unavailable")
+
+    import app.services.vault_upload_service as vault_upload_service
+
+    monkeypatch.setattr(vault_upload_service, "get_vault_service", lambda: BrokenVaultService())
+    error_payload = await run_search()
+
+    assert set(error_payload) == {"error", "results", "total", "metadata_only"}
+    assert set(error_payload) <= required_outputs | optional_outputs
 
 
 @pytest.mark.asyncio

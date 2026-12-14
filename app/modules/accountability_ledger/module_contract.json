@@ -1,9 +1,19 @@
 {
   "module_name": "Accountability Ledger",
-  "layout": "app/modules/accountability_ledger/ — 3 registered function groups (accountability_subject_lookup, accountability_pattern_lookup, accountability_alignment_lookup). Derived record: page layout not yet described.",
+  "layout": "app/modules/accountability_ledger/ — 4 registered function groups (accountability_subject_lookup, accountability_pattern_lookup, accountability_alignment_lookup, accountability_record_requests). Derived record: page layout not yet described.",
   "inputs": [
     {
+      "name": "agency_target",
+      "type": "field",
+      "required": true
+    },
+    {
       "name": "alignment_type",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "deadline_date",
       "type": "field",
       "required": false
     },
@@ -18,6 +28,11 @@
       "required": false
     },
     {
+      "name": "records_requested",
+      "type": "field",
+      "required": true
+    },
+    {
       "name": "subject_id",
       "type": "field",
       "required": false
@@ -30,7 +45,17 @@
   ],
   "input_audit": [
     {
+      "input_name": "agency_target",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
       "input_name": "alignment_type",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "deadline_date",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     },
@@ -41,6 +66,11 @@
     },
     {
       "input_name": "pattern_type",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "records_requested",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     },
@@ -58,10 +88,10 @@
   "preview_state": null,
   "review_state": null,
   "output_type": "other",
-  "output_how": "Registered function groups return named outputs (alignments, patterns, subjects, total) via the module's routes/services.",
-  "output_where": "app.modules.accountability_ledger function outputs",
+  "output_how": "Registered function groups return named outputs (alignments, effective_status, patterns, requests, subjects, total) via the module's routes/services.",
+  "output_where": "/api/accountability-ledger/alignments, /api/accountability-ledger/patterns, /api/accountability-ledger/requests, /api/accountability-ledger/requests/{request_id}, /api/accountability-ledger/subjects, /api/accountability-ledger/subjects/{subject_id} (prefixes: /api/accountability-ledger)",
   "output_why": "Serves the Accountability Ledger functions declared in its FunctionGroupContracts.",
-  "process_description": "CANONICAL lookup of accountability subjects (landlords, LLCs, judges, politicians, agencies) by type, jurisdiction, or name. Returns the subject registry entries — public-record entity data only. CANONICAL lookup of documented, evidence-backed accountability patterns by subject, type, or jurisdiction. Every pattern ties to public-record references — no narrative, no accusations. CANONICAL lookup of political alignments (campaign donations, voting records, ruling patterns, public statements) for politicians and judges. Each entry ties to a public-record source.",
+  "process_description": "CANONICAL lookup of accountability subjects (landlords, LLCs, judges, politicians, agencies) by type, jurisdiction, or name. Returns the subject registry entries — public-record entity data only. CANONICAL lookup of documented, evidence-backed accountability patterns by subject, type, or jurisdiction. Every pattern ties to public-record references — no narrative, no accusations. CANONICAL lookup of political alignments (campaign donations, voting records, ruling patterns, public statements) for politicians and judges. Each entry ties to a public-record source. CANONICAL FOIA / Data Practices / Sunshine request tracker (workflow ported from app-pmas). File a request against an agency, record the statutory deadline, and track the lifecycle submitted -> acknowledged -> fulfilled/denied/withdrawn; overdue is computed on read, never stored. Operator workbench data — not tenant documents.",
   "process_context": "Derived record. Invoked via the accountability_ledger module's registered routes and dependencies.",
   "narrative_events": []
 }

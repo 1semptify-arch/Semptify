@@ -31,13 +31,22 @@ register_function_group(
         group_name="search_advanced",
         title="Search Advanced (SSOT)",
         description=(
-            "CANONICAL advanced metadata-only document search with operator, "
-            "file-type, tag, date, and pagination filters. Document content "
-            "search modes are disabled under the zero-possession boundary. "
-            "Used by the advanced search page."
+            "CANONICAL advanced metadata-only document search scoped by the "
+            "hidden user_id supplied through authenticated session context. "
+            "Public query inputs are q plus optional search_type, operator, "
+            "comma-separated file_types/tags, date_from/date_to, limit, and "
+            "offset. Dates must be provided together as YYYY-MM-DD inclusive "
+            "UTC calendar-day bounds. Only search_type=metadata and the "
+            "operators 'and', 'or', and 'phrase' are supported; content modes "
+            "and unsupported operators are rejected explicitly under the "
+            "zero-possession boundary. Successful searches return results, "
+            "total, query echo, search_time, metadata_only, and content_search. "
+            "Fallback failure responses return error with empty results, total, "
+            "and metadata_only. Used by the advanced search page."
         ),
         inputs=(
             "q",
+            "user_id",
             "search_type?",
             "operator?",
             "file_types?",
@@ -47,7 +56,15 @@ register_function_group(
             "limit?",
             "offset?",
         ),
-        outputs=("results", "total"),
+        outputs=(
+            "results",
+            "total",
+            "query",
+            "search_time",
+            "metadata_only",
+            "content_search",
+            "error?",
+        ),
         dependencies=("app.modules.search.router",),
         deterministic=True,
     )

@@ -698,7 +698,7 @@ system-supplied inputs are excluded from controls (never user-facing).
 | Function | Controls (bold=required, italic=option) | B-side output |
 |---|---|---|
 | `search_global` — Search Global (SSOT) | **q**, *limit* | results, total |
-| `search_advanced` — Search Advanced (SSOT) | **q**, *search_type*, *operator*, *file_types*, *tags*, *date_from*, *date_to*, *limit*, *offset* | results, total |
+| `search_advanced` — Search Advanced (SSOT) | **q**, *search_type*, *operator*, *file_types*, *tags*, *date_from*, *date_to*, *limit*, *offset* | results, total, query, search_time, metadata_only, content_search, error? |
 | `search_suggestions` — Search Suggestions (SSOT) | **q**, *limit* | suggestions, total |
 | `search_quick` — Search Quick (SSOT) | **q** | results |
 

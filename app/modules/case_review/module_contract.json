@@ -8,17 +8,12 @@
       "required": true
     },
     {
-      "name": "document_id",
-      "type": "field",
-      "required": true
-    },
-    {
       "name": "category",
       "type": "field",
       "required": true
     },
     {
-      "name": "evidence_type",
+      "name": "document_id",
       "type": "field",
       "required": true
     },
@@ -28,24 +23,29 @@
       "required": true
     },
     {
-      "name": "text",
+      "name": "evidence_type",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "legend_label",
       "type": "field",
       "required": true
     },
     {
       "name": "links",
       "type": "field",
-      "required": false
-    },
-    {
-      "name": "legend_label",
-      "type": "field",
-      "required": false
+      "required": true
     },
     {
       "name": "note_id",
       "type": "field",
-      "required": false
+      "required": true
+    },
+    {
+      "name": "text",
+      "type": "field",
+      "required": true
     },
     {
       "name": "user_id",
@@ -60,19 +60,14 @@
       "note": "Incident id — resolved against the tenant's own INCIDENT overlays; 404 if not theirs."
     },
     {
-      "input_name": "document_id",
-      "source": "auto_detect",
-      "note": "Vault document id; used as a pointer only — the module never writes to documents."
-    },
-    {
       "input_name": "category",
       "source": "dropdown",
       "note": "Enum: foundational | discovery | motion | evidence | misc (locked taxonomy, spec §2)."
     },
     {
-      "input_name": "evidence_type",
-      "source": "dropdown",
-      "note": "Enum: none | documentary | digital | physical | witness."
+      "input_name": "document_id",
+      "source": "auto_detect",
+      "note": "Vault document id; used as a pointer only — the module never writes to documents."
     },
     {
       "input_name": "entries",
@@ -80,14 +75,9 @@
       "note": "Legend entries [{label, color}] — per case, user-editable, purely visual."
     },
     {
-      "input_name": "text",
-      "source": "typed",
-      "note": "Evidence note body (tenant's own words)."
-    },
-    {
-      "input_name": "links",
+      "input_name": "evidence_type",
       "source": "dropdown",
-      "note": "[{document_id, vault_path?, name?, location?}] — one note can link several places across several documents."
+      "note": "Enum: none | documentary | digital | physical | witness."
     },
     {
       "input_name": "legend_label",
@@ -95,14 +85,24 @@
       "note": "Visual grouping label referencing a legend entry; no semantic meaning."
     },
     {
-      "input_name": "user_id",
-      "source": "auto_detect",
-      "note": "yellow_access cookie/session — all storage is in the tenant's own cloud vault."
+      "input_name": "links",
+      "source": "dropdown",
+      "note": "[{document_id, vault_path?, name?, location?}] — one note can link several places across several documents."
     },
     {
       "input_name": "note_id",
       "source": "auto_detect",
       "note": "Evidence note id — system-supplied when editing/deleting an existing note."
+    },
+    {
+      "input_name": "text",
+      "source": "typed",
+      "note": "Evidence note body (tenant's own words)."
+    },
+    {
+      "input_name": "user_id",
+      "source": "auto_detect",
+      "note": "yellow_access cookie/session — all storage is in the tenant's own cloud vault."
     }
   ],
   "preview_state": "Document viewer embeds the existing read-only DC stream (/api/dc/document/{id}/view) — a byte stream for display only.",
@@ -111,7 +111,7 @@
   "output_how": "EVIDENCE_INDEX overlays written via UnifiedOverlayManager into the tenant's own OAuth-connected cloud vault (anchor document_id='evidence-index:{case_id}', vault_path=VAULT_CASE_REVIEW_FILE). Export returns plain text.",
   "output_where": "Tenant's cloud vault — Semptify servers hold no documents and no index state.",
   "output_why": "Per-case evidence index for attorney/legal-reviewer sessions; survives reload because it lives in the tenant's vault.",
-  "process_description": "Tenant marks legal_share_initialized (self-declared — actual sharing happens outside Semptify) → module unlocks. Tenant tags vault documents into the locked category/evidence_type taxonomy (metadata only — cloud folders are never restructured), edits the case color legend, and writes evidence notes that link multiple document locations. Export produces a paste-ready plain-text index.",
+  "process_description": "CANONICAL unlock check. Returns {unlocked} — true when the tenant has marked legal_share_initialized (share_marker overlay in their vault) or holds the module capability. Ungated: a locked tenant needs this to render the lock state. CANONICAL flag setter. Tenant self-marks legal_share_initialized — declaring they have shared their case file with an attorney/legal reviewer (the share itself happens outside Semptify in the tenant's own storage provider). Writes a share_marker EVIDENCE_INDEX overlay (durable record, per case or global) and grants the app.modules.case_review.router capability with source=legal_share_initialized. Idempotent per anchor. Optional case_id validates the case exists first. CANONICAL case picker. Lists the tenant's INCIDENT overlay records (same source as Case Builder) — incident_id, title, status, incident_type, updated_at. Locked until legal_share_initialized. CANONICAL per-case document list. Returns every vault document merged with its case tag: {id, vault_id, name, document_type, uploaded_at, vault_path, category, evidence_type, tagged}. Untagged docs form the add-to-index pool — tagging is metadata only and never moves the tenant's actual cloud files. CANONICAL tag setter/remover. category in {foundational, discovery, motion, evidence, misc}; evidence_type in {none, documentary, digital, physical, witness}. Upserts a doc_tag EVIDENCE_INDEX overlay; DELETE removes it. Both are overlay writes only — the original document is never touched. CANONICAL color legend — one legend overlay per case, entries [{label, color}], editable by the user. Color is purely visual (highlight ↔ footnote matching) and carries no semantic meaning. Unset cases get the starter set (Key fact / Date or deadline / Disputed / Money amount). CANONICAL evidence-note CRUD. A note is free text plus links[] — [{document_id, vault_path?, name?, location?}] — so one entry can point at several places across several documents (multi-document linking, spec §4). certified is hardcoded False in the payload — nothing this module produces is ever certified. CANONICAL paste-ready plain-text evidence index (text/plain): case title, legend, documents grouped by category, then numbered notes with their document/location links. Labeled 'working notes, not certified records'. This is the attorney-meeting artifact — copy/paste, not filing.",
   "process_context": "Productionization of the case-review-tool.html stopgap per the locked build spec. No attorney/Legal-role vault access is built — tenant-side sharing only (Decision 1).",
   "narrative_events": [
     {
@@ -126,5 +126,10 @@
     "Evidence Index is per-case, not vault-wide.",
     "Color carries no semantic meaning — it only matches a highlight to its legend label.",
     "Module locked until the tenant self-marks legal_share_initialized."
-  ]
+  ],
+  "derivation_freeze": {
+    "layout": "Hand-authored page documentation (Document Center 3-pane pattern, read-only viewer). Derivation would destroy authored layout detail; the embedded group count and names are hand-maintained prose.",
+    "output_how": "Hand-authored output documentation (EVIDENCE_INDEX overlays written into the tenant's own cloud vault). The FGC carries no output-mechanism detail; derivation would destroy authored content.",
+    "output_where": "Hand-authored destination documentation (tenant's cloud vault, nothing server-side). Derivation would replace it with a bare route list."
+  }
 }
