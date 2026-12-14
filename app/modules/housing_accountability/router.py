@@ -905,6 +905,7 @@ async def _count_vault_documents(user_id: str) -> int:
 async def get_dashboard(current_user=Depends(get_current_user)):
     """Unified dashboard summary using tenant-owned vault metadata."""
     from app.services.timeline_store import list_events_for_user_id as _list_timeline_events
+    from app.services.vault_upload_service import get_vault_service
 
     user_id = current_user.user_id if current_user else "anonymous"
 
