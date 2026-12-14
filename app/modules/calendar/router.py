@@ -309,8 +309,8 @@ async def get_events_from_documents(
     Use POST /sync-documents to add them.
     """
     hub = get_document_hub()
-    doc_events = hub.get_calendar_events(user.user_id)
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
+    doc_events = await hub.get_calendar_events(user.user_id, case_data=case_data)
 
     # Convert to CalendarEventResponse format
     events = []
@@ -388,9 +388,10 @@ async def get_deadline_summary(
     - Urgency classification
     """
     hub = get_document_hub()
-    deadline_info = hub.get_deadline_info(user.user_id)
-    hearing_info = hub.get_hearing_info(user.user_id)
-    action_items = hub.get_action_items(user.user_id, urgent_only=True)
+    case_data = await hub.get_case_data(user.user_id)
+    deadline_info = await hub.get_deadline_info(user.user_id, case_data=case_data)
+    hearing_info = await hub.get_hearing_info(user.user_id, case_data=case_data)
+    action_items = await hub.get_action_items(user.user_id, urgent_only=True, case_data=case_data)
 
     # Get calendar deadlines
     now = utc_now()

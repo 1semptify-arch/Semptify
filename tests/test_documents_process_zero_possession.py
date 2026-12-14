@@ -224,6 +224,36 @@ async def test_documents_process_writes_no_server_side_tenant_content(godmode_cl
     assert payload["extraction_method"] == "documents_process_ephemeral"
     assert "UNIQUE_ZERO_POSSESSION_MARKER_78F344E4" in payload["text"]
     assert extraction["overlay_id"] in body["overlay_record_ids"]
+    # The durable extraction overlay stays inside the canonical descriptive
+    # read boundary; downstream urgency/legal/timeline views are rederived
+    # transiently rather than persisted as process- or overlay-resident analysis.
+    for non_descriptive_key in ("urgency_level", "action_items", "timeline_events", "law_references"):
+        assert non_descriptive_key not in extraction["payload"]
+
+    # Downstream module reads are rehydrated from that tenant-owned overlay,
+    # not from DocumentDistributor or DocumentHub process memory.
+    from app.core.document_hub import get_document_hub
+    from app.services.document_distributor import get_document_distributor
+
+    distributor = get_document_distributor()
+    distributed_docs = await distributor.get_user_documents(client.test_uid)
+    distributed = next((doc for doc in distributed_docs if doc.document_id == vault_id), None)
+    assert distributed is not None
+    assert distributed.summary == "Court summons requiring response."
+    assert distributed.document_id == vault_id
+    assert not hasattr(distributed, "full_text")
+    assert not hasattr(distributor, "_distributed_docs")
+    assert not hasattr(distributor, "_user_docs")
+
+    case_data = await get_document_hub().get_case_data(client.test_uid)
+    # The form-field hint is explicitly ephemeral to the processing pass, so
+    # only the case number rederived from the tenant-owned document text survives.
+    assert case_data.primary_case_number == "27-CV-26-78344"
+    assert "CASE-ZP-78" not in case_data.case_numbers
+    assert case_data.hearing_date == "2026-01-20"
+    assert case_data.tenant_name == "Tenant Example"
+    assert case_data.landlord_name == "Example Landlord LLC"
+    assert not hasattr(get_document_hub(), "_cache")
 
     from app.modules.document_center.public import DESCRIPTIVE_ALLOWLIST, read_summary
 

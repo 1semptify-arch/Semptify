@@ -2202,7 +2202,7 @@ async def get_case_from_documents(user: StorageUser = Depends(yellow_access)):
     Use this to auto-populate a new case or verify existing case data.
     """
     hub = get_document_hub()
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
 
     return {
         "source": "document_extraction",
@@ -2233,7 +2233,7 @@ async def auto_create_case_from_documents(
     The case is created with "auto-populated" flag set.
     """
     hub = get_document_hub()
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
 
     if case_data.document_count == 0:
         raise HTTPException(
@@ -2381,7 +2381,7 @@ async def populate_case_from_documents(
         raise HTTPException(status_code=404, detail="Case not found")
 
     hub = get_document_hub()
-    doc_data = hub.get_case_data(user_id)
+    doc_data = await hub.get_case_data(user_id)
 
     if doc_data.document_count == 0:
         raise HTTPException(status_code=400, detail="No documents found to extract data from.")
@@ -2518,7 +2518,7 @@ async def get_suggested_defenses(user: StorageUser = Depends(yellow_access)):
     based on document types and extracted content.
     """
     hub = get_document_hub()
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
 
     suggested = []
 
@@ -2581,7 +2581,7 @@ async def get_suggested_counterclaims(user: StorageUser = Depends(yellow_access)
     Analyzes uploaded documents and suggests relevant counterclaims.
     """
     hub = get_document_hub()
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
 
     suggested = []
     doc_types = case_data.documents_by_type

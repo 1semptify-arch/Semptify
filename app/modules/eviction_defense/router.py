@@ -1190,7 +1190,7 @@ async def get_document_based_defenses(user: StorageUser = Depends(yellow_access)
     based on document types, extracted content, and matched statutes.
     """
     hub = get_document_hub()
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
 
     recommendations = []
     doc_types = case_data.documents_by_type
@@ -1278,7 +1278,7 @@ async def get_document_based_counterclaims(user: StorageUser = Depends(yellow_ac
     you may be able to file against your landlord.
     """
     hub = get_document_hub()
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
 
     recommendations = []
     doc_types = case_data.documents_by_type
@@ -1346,7 +1346,7 @@ async def get_document_based_deadlines(user: StorageUser = Depends(yellow_access
     based on Minnesota eviction law.
     """
     hub = get_document_hub()
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
 
     deadlines = []
     today = date.today()
@@ -1430,7 +1430,7 @@ async def get_full_document_analysis(user: StorageUser = Depends(yellow_access))
     This combines all document-extracted information into a full defense analysis.
     """
     hub = get_document_hub()
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
     law_engine = get_law_engine()
 
     # Get violations and strategies from law engine

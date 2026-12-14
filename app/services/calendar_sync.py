@@ -68,9 +68,9 @@ async def _sync_document_events(
     from app.modules.calendar.service import create_event_for_user_id
 
     hub = get_document_hub()
-    # Force a refresh so newly-processed documents are included.
-    hub.get_case_data(user_id, force_refresh=True)
-    doc_events = hub.get_calendar_events(user_id)
+    # Every hub read is fresh; force_refresh remains only as a compatibility argument.
+    case_data = await hub.get_case_data(user_id, force_refresh=True)
+    doc_events = await hub.get_calendar_events(user_id, case_data=case_data)
     created_ids: list[str] = []
     skipped = 0
     for event in doc_events:
