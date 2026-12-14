@@ -391,24 +391,37 @@ class UserCloudSync:
         """Upload document to user's cloud storage."""
         try:
             # Upload file
-            path = f"{self.SEMPTIFY_FOLDER}/documents/{filename}"
-            file_id = await self.storage.upload_file(path, content)
+            destination_path = f"{self.SEMPTIFY_FOLDER}/documents"
+            if not await self.storage.create_folder(destination_path):
+                raise RuntimeError(f"Failed to create folder: {destination_path}")
+
+            storage_file = await self.storage.upload_file(
+                file_content=content,
+                destination_path=destination_path,
+                filename=filename,
+                mime_type=metadata.get("mime_type"),
+            )
+            if not storage_file or not storage_file.id or not storage_file.path or not storage_file.name:
+                raise RuntimeError("Storage provider returned an incomplete file identity")
 
             # Update index
             docs = await self.load_document_index()
             doc_entry = {
-                "id": file_id,
-                "filename": filename,
-                "path": path,
-                "size": len(content),
-                "uploaded_at": utc_now().isoformat(),
                 **metadata,
+                "id": storage_file.id,
+                "cloud_id": storage_file.id,
+                "filename": storage_file.name,
+                "path": storage_file.path,
+                "size": storage_file.size,
+                "mime_type": storage_file.mime_type,
+                "uploaded_at": utc_now().isoformat(),
             }
             docs.append(doc_entry)
-            await self.save_document_index(docs)
+            if not await self.save_document_index(docs):
+                raise RuntimeError("Failed to save document index")
 
             logger.info(f"📤 Document uploaded: {filename}")
-            return file_id
+            return storage_file.id
 
         except Exception as e:
             logger.error(f"Failed to upload document: {e}")
@@ -560,7 +573,7 @@ class UserCloudSync:
         """Read JSON file from cloud storage."""
         path = f"{self.SEMPTIFY_FOLDER}/{filename}"
         try:
-            content = await self.storage.read_file(path)
+            content = await self.storage.download_file(path)
             if content:
                 return json.loads(content.decode("utf-8"))
             return None
@@ -574,7 +587,15 @@ class UserCloudSync:
         """Write JSON file to cloud storage."""
         path = f"{self.SEMPTIFY_FOLDER}/{filename}"
         content = json.dumps(data, indent=2, default=str).encode("utf-8")
-        await self.storage.write_file(path, content)
+        destination_path, basename = path.rsplit("/", 1)
+        if not await self.storage.create_folder(destination_path):
+            raise RuntimeError(f"Failed to create folder: {destination_path}")
+        await self.storage.upload_file(
+            file_content=content,
+            destination_path=destination_path,
+            filename=basename,
+            mime_type="application/json",
+        )
 
     async def _update_sync_state(self) -> None:
         """Update sync state metadata."""
