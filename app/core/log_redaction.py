@@ -214,6 +214,27 @@ def _redact_logging_format_string(value: str) -> str:
     return "".join(pieces)
 
 
+def safe_exception_log_details(exc: Exception, *, error_id: str | None = None) -> str:
+    """Return class-only exception details safe to persist in application logs.
+
+    The returned string deliberately omits ``str(exc)``, exception arguments,
+    filenames, provider paths, URLs, host details, and tracebacks.  ``error_id``
+    correlates the failure across log lines without exposing user-visible or
+    provider-controlled data.
+    """
+    correlation_id = error_id or make_id("err")
+    cause = exc.__cause__ or exc.__context__
+    cause_type = type(cause).__name__ if cause else None
+    raw_status = getattr(exc, "status_code", None)
+    http_status = raw_status if isinstance(raw_status, int) else None
+    return (
+        f"error_id={correlation_id} "
+        f"exception_type={type(exc).__name__} "
+        f"cause_type={cause_type} "
+        f"http_status={http_status}"
+    )
+
+
 def redact_legal_share_tokens(value: str) -> str:
     """Backward-compatible wrapper for the original reviewer-token helper.
 
