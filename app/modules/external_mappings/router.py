@@ -240,8 +240,8 @@ async def create_court_case_mapping(case: CourtCaseCreate, current_user=Depends(
             trial_date=case.trial_date,
             case_portal_url=case.case_portal_url,
             document_filing_url=case.document_filing_url,
-            semptify_complaint_id=case.septify_complaint_id,
-            semptify_timeline_event_ids=case.septify_timeline_event_ids,
+            semptify_complaint_id=case.semptify_complaint_id,
+            semptify_timeline_event_ids=case.semptify_timeline_event_ids,
         )
 
         # Also create a general mapping
@@ -251,7 +251,7 @@ async def create_court_case_mapping(case: CourtCaseCreate, current_user=Depends(
             external_system=case.court_system,
             external_id=case.case_number,
             semptify_entity_type="complaint",
-            semptify_entity_id=case.septify_complaint_id,
+            semptify_entity_id=case.semptify_complaint_id,
             display_name=f"{case.case_type.title()} Case {case.case_number}",
             description=f"Case in {case.court_system.replace('_', ' ').title()}",
             external_url=case.case_portal_url,
