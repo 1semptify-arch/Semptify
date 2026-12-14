@@ -494,6 +494,11 @@ All checks passed.
 **Pending:** merge integration still must reconcile this ORM-shaped base implementation with the sibling unique-constraint/upsert write path; do not silently drop either the expiry write semantics or the survivor/tombstone rules. Admin REST still cannot create time-limited grants (`intake-40c62b32`) — exposing that input is a separate contract/UX decision. Production Redis remains unavailable unless Brad resolves `task-e7375ddc`, so the cache behavior here is code/test proven rather than production-cache proven.
 
 ---
+## Session — 2026-12-13 — UP037 quoted annotations cleaned in module contract schema (crew-backend / task-d163c812)
+**Changed:** `app/core/module_contract.py` only — removed unnecessary quoted return annotations from three Pydantic model validators and `ModuleContractRegistry.load`; no runtime behavior, schema, route, or contract-artifact shape changed.
+**Lock impact:** merge-train surface only — no semantic lock moved. Resolved sibling branches `crew-backend/task-df15ddf1-reconcile-vault-module` and `crew-backend/task-af65d91f-declare-tenant-message` carry the newer 419-line `derivation_freeze`/`build_index` shape of this same file and still had the same four quoted annotations at their lines 168/251/264/312 when checked; merge integration must preserve this cleanup rather than resurrecting quotes.
+**Verified:** Python 3.11.9 `py_compile app/core/module_contract.py` PASS; Ruff `UP037` and full-file Ruff PASS; `pytest tests/test_module_contracts.py -q --no-cov` 26/26 PASS; direct `validate_all_module_contracts()` PASS with 132 loaded and 0 violations; `CI=true` guardrail 11/11 PASS in 41.61s.
+**Pending:** Merge whichever branch lands first carefully against the sibling derivation-freeze shape; do not treat that carry-forward machinery as part of this lint cleanup.
 
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
