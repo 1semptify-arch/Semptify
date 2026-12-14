@@ -529,6 +529,15 @@ All checks passed.
 **Verified:** `py_compile` PASS on `app/services/module_registration.py` and `tests/services/test_module_registration_eviction.py`; targeted Ruff PASS; focused pytest `tests/services/test_module_registration_eviction.py tests/services/eviction/test_case_builder.py::test_get_case_builder tests/test_eviction_case_builder.py::test_get_case_builder -q --no-cov` -> 4/4 passed in 4.83s; direct runtime probe with the real async factory returned `{"handler_completed": true, "notification_actions": [{"label": "Calculate deadlines", "url": "/gui/act/eviction-defense/calculate-deadlines"}], "notification_events": 1, "notification_sources": ["eviction_defense"], "notification_titles": ["Eviction Document Detected"], "unawaited_runtime_warnings": []}`; final guardrail engine run passed all 11 checks in 78.43s. `docs/registry/module_contracts_index.json` was byte-restored from the exact HEAD blob after each guardrail side-effect rewrite and is not part of the commit.
 
 **Pending:** Durable initialization of pack-extracted case fields remains a separate vault-overlay/product design question (logged intake-7479cd27). The deadline-stage notification action is the best existing SSOT destination; a dedicated eviction-case review surface does not currently exist.
+## Session — 2026-12-13 — Calendar static document routes unshadowed (crew-backend / task-f26da2a6)
+
+**Changed:** `app/modules/calendar/router.py` now declares the static document routes before the dynamic event route: GET `/from-documents` and GET `/deadline-summary` dispatch to their own handlers, while GET/PATCH/DELETE `/{event_id}` remain registered at the end of the router. Handler logic, route paths, methods, auth dependencies, contracts, and payload schemas are unchanged; regression coverage was added in `app/modules/calendar/tests/test_calendar.py`.
+
+**Lock impact:** none — route/contract shape unchanged; no existing work invalidated.
+
+**Verified:** `py_compile` PASS on touched files; Ruff PASS on touched files; focused pytest `app/modules/calendar/tests/test_calendar.py app/modules/calendar/tests/test_calendar_vault.py -q --no-cov` -> 17 passed; guardrail engine 11/11 checks passed. Live uvicorn probe on registered ad-hoc port 8025 with router-module dependency overrides returned 200 for `/api/calendar/from-documents` (`source=document_extraction`), 200 for `/api/calendar/deadline-summary`, and preserved dynamic-route behavior with 404 `Event not found` for `/api/calendar/cal_missing` (IronBee trace ids `c5fe3b568f6f826cbec6c19e9f1d9b20`, `96183ff33576a628264ca0f6774b0387`, `549971d9c48d064b4740310976a15611`).
+
+**Pending:** none.
 
 ---
 
