@@ -280,7 +280,7 @@ def test_zero_possession_tables_are_not_create_all_owned() -> None:
     import app.models.models  # noqa: F401 — populate Base.metadata for this assertion
     from app.core.database import Base
 
-    assert "vault_items" in Base.metadata.tables, "ORM metadata did not load; absence assertions would be vacuous"
+    assert "users" in Base.metadata.tables, "ORM metadata did not load; absence assertions would be vacuous"
     for table in _EXPECTED_TEARDOWN_DROP_ORDER:
         assert table not in Base.metadata.tables
 
@@ -379,21 +379,14 @@ def test_fresh_postgresql_chain_reaches_head_when_scratch_database_provided() ->
         assert version_width >= 255
         assert "unified_timeline" not in inspector.get_view_names()
 
-        for table in ("documents", "vault_index", "vault_user_index", "vault_hash_index", "document_shares"):
+        for table in ("documents", "vault_index", "vault_user_index", "vault_hash_index", "document_shares", "vault_items", "vault_audit_logs"):
             assert not inspector.has_table(table), f"{table} must be dropped at the zero-possession head"
-        for table in ("vault_items", "incidents", "vault_audit_logs", "document_pipeline_index"):
+        for table in ("incidents", "document_pipeline_index"):
             assert inspector.has_table(table), f"{table} must survive the zero-possession head"
 
-        vault_columns = {column["name"]: column for column in inspector.get_columns("vault_items")}
         incident_columns = {column["name"]: column for column in inspector.get_columns("incidents")}
-        audit_columns = {column["name"]: column for column in inspector.get_columns("vault_audit_logs")}
-        assert "item_metadata" in vault_columns
-        assert "metadata" not in vault_columns
-        assert "search_vector" not in vault_columns
-        assert vault_columns["user_id"]["type"].length == 256
         assert "incident_metadata" in incident_columns
         assert incident_columns["user_id"]["type"].length == 256
-        assert audit_columns["user_id"]["type"].length == 256
 
         user_columns = {column["name"] for column in inspector.get_columns("users")}
         for column in _USER_PROFILE_DRIFT_COLUMNS:
