@@ -119,6 +119,15 @@ async def setup_test_database(tmp_path):
     await close_db()
 
 
+@pytest.fixture(scope="function", autouse=True)
+async def drain_event_bus_tasks(setup_test_database):
+    """Let fire-and-forget event subscribers finish before DB/loop teardown."""
+    yield
+    from app.core.event_bus import event_bus
+
+    await event_bus.drain_background_tasks(timeout=10.0)
+
+
 @pytest.fixture
 async def client() -> AsyncGenerator[AsyncClient, None]:
     """Create async test client."""

@@ -482,6 +482,11 @@ All checks passed.
 - SDK package import probe without `SECRET_KEY`/`TESTING`: `app.sdk.external` imports `OverlayClient` without pulling `app.core.config`, FastAPI, SQLAlchemy, storage, or the overlay service.
 
 **Pending:** none for this task. External-loader token injection and any out-of-repo external-module callers were not redesigned or independently tested.
+## Session — 2026-12-13 — Event subscriber lifecycle drained before DB/loop teardown (crew-backend / task-bedba5c7)
+**Changed:** `EventBus` now has an explicit `drain_background_tasks()` lifecycle operation; application shutdown drains tracked fire-and-forget subscriber tasks before closing the database, and the pytest autouse teardown drains them before test database disposal and loop teardown.
+**Lock impact:** none — internal lifecycle/harness cleanup; existing publish/subscribe signatures and request-time fire-and-forget semantics are unchanged, and no route, schema, contract, registry, deploy, or file-format lock moved.
+**Verified:** `py_compile` pass for `app/core/event_bus.py`, `app/main.py`, `tests/conftest.py`, and `tests/test_phase0_freeze.py`; captured `pytest tests/test_vault_upload_overlay.py -q --no-cov` 4/4 with zero `event loop is closed`, zero `PytestUnhandledThreadExceptionWarning`, and zero `_connection_worker_thread` occurrences, plus three repeat 4/4 runs; related pytest 27/27 across `test_phase0_freeze.py`, `test_red_access.py`, `test_narrator.py`, and websocket event-bus integration; `CI=true python tools/guardrail_engine.py` passed all 11 checks in 41.98s; `git diff --check` pass.
+**Pending:** none — this is focused verification, not a full-suite claim.
 
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 

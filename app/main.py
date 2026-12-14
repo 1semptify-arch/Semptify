@@ -877,6 +877,11 @@ async def lifespan(_app: FastAPI):
     await task_manager.wait_for_completion(timeout=10.0)
     lifespan_logger.info("   Background tasks completed")
 
+    from app.core.event_bus import event_bus
+
+    cancelled_event_tasks = await event_bus.drain_background_tasks(timeout=10.0)
+    lifespan_logger.info("   Event subscriber tasks drained (cancelled=%d)", cancelled_event_tasks)
+
     # Stop buffered-log flusher (Master Handoff Task 4)
     try:
         from app.core.logging_service import get_log_flusher
