@@ -19744,3 +19744,35 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - **Out of scope noticed:** six `test_dc_smoke.py` failures reflect stale
   list-state expectations against the post-vault.db implementation (not the
   owner-first call path); logged as `intake-0827b7ff`.
+## 2026-12-12 - Printf-safe credential log redaction (task-c255fd09, crew-backend)
+
+- **Root cause fixed:** credential redaction no longer rewrites printf
+  conversion tokens in logging format strings. `token=%s` remains a logging
+  placeholder, so the Document Center document-type success path cannot fail
+  with "not all arguments converted" when a real log consumer formats the
+  record eagerly. Positional, named, width/precision, and hardcoded literal
+  cases are covered; no-argument fully formatted messages still receive the
+  aggressive percent-encoding-aware credential redaction.
+- **Shared surface:** `app/core/log_redaction.py` now treats a bare
+  whole-value printf conversion token as logging syntax rather than credential
+  material, and `redact_log_record()` uses format-aware redaction only when
+  `record.args` is present. No routes, service signatures, response models,
+  schemas, or storage behavior changed.
+- **Lock impact:** future logging/privacy work must keep credential values in
+  logging args or extras where they are redacted independently; do not
+  reintroduce format-string rewriting that destroys printf arity. In-flight
+  tasks touching `app/core/log_redaction.py` must rebase rather than restore
+  the old unconditional `record.msg` assignment redaction.
+- **Regression coverage:** `tests/test_log_redaction.py` covers the exact
+  Document Center format string, positional/named/width placeholders,
+  hardcoded literal credentials, and percent-encoded no-argument messages.
+  `tests/test_dc_gaps_integration.py` exercises the real
+  `POST /api/dc/document/{vault_id}/type` path against the god-mode local-disk
+  vault with an eager-formatting log consumer and receives HTTP 200.
+- **Verified:** `py_compile` clean for every touched Python file; Ruff clean;
+  focused pytest `14 passed in 25.44s`; guardrail `CI=true` all 11 checks
+  passed in 45.24s with the known derived `module_contracts_index.json`
+  byte-restore guard applied. Adjacent `tests/test_vault_export_log_sanitization.py`
+  still fails 3 seam-setup tests before its redaction assertions; that
+  pre-existing post-merge regression is already tracked as `intake-e9d1cffe`
+  and `intake-962869de` and was not expanded into this task.
