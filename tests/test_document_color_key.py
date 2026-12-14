@@ -155,6 +155,28 @@ def test_color_key_default_palette(client):
     assert data["is_default"] is True
     assert data["overlay_id"] is None
     assert set(data["colors"]) == {"yellow", "red", "blue", "green", "orange", "purple"}
+    assert data["colors"]["yellow"] == "Key detail"
+    assert "evidence" not in data["colors"]["yellow"].lower()
+
+
+def test_color_key_document_center_round_trip_persists_precourt_default(client):
+    """The editor saves the values GET pre-filled; those must use ADR-0005 language."""
+    initial = client.get("/api/unified-overlays/annotations/color-key", params={"document_id": "doc-1"})
+    assert initial.status_code == 200
+    prefilled = initial.json()["colors"]
+
+    saved = client.put(
+        "/api/unified-overlays/annotations/color-key",
+        params={"document_id": "doc-1", "vault_path": "vault/doc-1"},
+        json={"colors": prefilled},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["colors"]["yellow"] == "Key detail"
+
+    req = client.fake_manager.created_requests[-1]
+    assert req.overlay_type == OverlayType.DOCUMENT_KEY
+    assert req.payload["colors"]["yellow"] == "Key detail"
+    assert "evidence" not in req.payload["colors"]["yellow"].lower()
 
 
 def test_color_key_put_creates_then_get_returns_stored(client):

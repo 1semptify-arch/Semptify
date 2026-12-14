@@ -375,7 +375,7 @@ async def add_footnote(
 # =============================================================================
 
 DEFAULT_COLOR_KEY: dict[str, str] = {
-    "yellow": "Key evidence",
+    "yellow": "Key detail",
     "red": "Contradiction",
     "blue": "Date or deadline",
     "green": "Money",
