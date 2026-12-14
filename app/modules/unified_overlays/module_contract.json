@@ -9,7 +9,7 @@
   "output_how": "Registered function groups return named outputs (result) via the module's routes/services.",
   "output_where": "app.modules.unified_overlays function outputs",
   "output_why": "Serves the Unified Overlays functions declared in its FunctionGroupContracts.",
-  "process_description": "Health check endpoint. POST /create GET /list GET /{overlay_id} PATCH /{overlay_id} DELETE /{overlay_id} POST /compose-view POST /annotations/highlight POST /annotations/note",
+  "process_description": "Health check endpoint. POST /create GET /list GET /{overlay_id} PATCH /{overlay_id} DELETE /{overlay_id} POST /compose-view. Canonical transport is a DocumentViewRequest JSON body. Legacy compatibility accepts a bare overlay-ID array body with document_id/apply_redactions query parameters; the two transports may not be mixed. watermark_text is rejected because watermark rendering is not implemented. POST /annotations/highlight POST /annotations/note POST /annotations/footnote GET/PUT /annotations/color-key — per-document legend mapping highlight colors to meanings",
   "process_context": "Derived record. Invoked via the unified_overlays module's registered routes and dependencies.",
   "narrative_events": []
 }

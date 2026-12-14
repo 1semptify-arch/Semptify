@@ -740,12 +740,13 @@ try:
             title="Document View Composition (SSOT)",
             description=(
                 "CANONICAL document view composer. Applies overlays to produce a render spec. "
-                "No file is created. Redactions applied last. Watermarks ephemeral. "
+                "No file is created. Redactions applied last. Watermark rendering is not part of this contract; "
+                "watermark_text is rejected at the API boundary rather than ignored. "
                 "Method signature: compose_document_view(document_id, overlay_ids, apply_redactions). "
                 "Failure responses use fixed client-safe messages; provider exception detail stays in operator logs "
                 "and is correlated by error_reference."
             ),
-            inputs=("document_id", "overlay_ids", "apply_redactions", "user_id"),
+            inputs=("document_id", "overlay_ids", "apply_redactions?", "user_id"),
             outputs=("view_spec", "applied_overlays", "success", "error_reference?"),
             dependencies=("app.services.unified_overlay_manager.UnifiedOverlayManager",),
             deterministic=True,

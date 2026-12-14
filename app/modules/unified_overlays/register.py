@@ -88,9 +88,14 @@ register_function_group(
         module="unified_overlays",
         group_name="unified_overlays_compose_document_view",
         title="Unified_Overlays Compose Document View (POST) (SSOT)",
-        description="POST /compose-view",
-        inputs=(),
-        outputs=("result",),
+        description=(
+            "POST /compose-view. Canonical transport is a DocumentViewRequest JSON body. Legacy compatibility "
+            "accepts a bare overlay-ID array body with document_id/apply_redactions query parameters; "
+            "the two transports may not be mixed. watermark_text is rejected because "
+            "watermark rendering is not implemented."
+        ),
+        inputs=("document_id", "overlay_ids", "apply_redactions?", "user_id"),
+        outputs=("view_spec", "applied_overlays", "success", "error_reference?"),
         dependencies=("app.modules.unified_overlays.router",),
         deterministic=False,
     )
