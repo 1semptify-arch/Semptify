@@ -8,9 +8,10 @@ from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
+import app.core.database as database_core
 from app.core.cookie_auth import sign_user_id
 from app.core.database import get_engine, get_session_factory
 from app.core.utc import utc_now
@@ -183,6 +184,44 @@ async def test_concurrent_session_updates_keep_token_pairs_coherent():
     async with factory() as verify_session:
         loaded = await storage_router.get_session_from_db(verify_session, user_id)
 
+    assert loaded is not None
+    assert (loaded["access_token"], loaded["refresh_token"]) in writes
+
+
+async def test_sqlite_engine_sets_bounded_busy_timeout():
+    engine = get_engine()
+    assert engine.dialect.name == "sqlite"
+
+    async with engine.connect() as connection:
+        result = await connection.execute(text("PRAGMA busy_timeout"))
+        busy_timeout_ms = result.scalar_one()
+
+    assert busy_timeout_ms == int(database_core.SQLITE_BUSY_TIMEOUT_SECONDS * 1000)
+
+
+async def test_sqlite_same_user_session_write_burst_serializes_without_lock_errors():
+    """Regression: 50 concurrent first writes for one user must serialize.
+
+    Before the bounded busy timeout this burst produced explicit
+    'database is locked' OperationalErrors in a scratch file-backed DB.
+    """
+    user_id = "GUburst50w"
+    factory = get_session_factory()
+    writes = [(f"access-token-{index}", f"refresh-token-{index}") for index in range(50)]
+
+    results = await asyncio.gather(
+        *(_save_numbered_session(factory, user_id, index) for index in range(50)),
+        return_exceptions=True,
+    )
+    errors = [result for result in results if isinstance(result, Exception)]
+    assert not errors, [str(error) for error in errors]
+
+    async with factory() as verify_session:
+        result = await verify_session.execute(select(SessionModel).where(SessionModel.user_id == user_id))
+        rows = result.scalars().all()
+        loaded = await storage_router.get_session_from_db(verify_session, user_id)
+
+    assert len(rows) == 1
     assert loaded is not None
     assert (loaded["access_token"], loaded["refresh_token"]) in writes
 
