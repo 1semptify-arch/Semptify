@@ -14,7 +14,7 @@ Provides unified search results with BM25 relevance scoring, highlights, and sug
 # All imports remain absolute since search is a CORE module.
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime, time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -224,6 +224,23 @@ def _search_law_library(query: str) -> list[SearchResult]:
 # =============================================================================
 
 
+def _parse_advanced_date_range(date_from: str | None, date_to: str | None) -> tuple[datetime, datetime] | None:
+    """Parse date-only filters as inclusive UTC day bounds."""
+    if not (date_from and date_to):
+        return None
+
+    try:
+        start_day = datetime.strptime(date_from, "%Y-%m-%d").date()
+        end_day = datetime.strptime(date_to, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+    return (
+        datetime.combine(start_day, time.min, tzinfo=UTC),
+        datetime.combine(end_day, time.max, tzinfo=UTC),
+    )
+
+
 @router.get("/", response_model=SearchResponse)
 async def global_search(
     q: str = Query(..., min_length=1, description="Search query"),
@@ -326,7 +343,7 @@ async def global_search(
     # =========================================================================
     # SEARCH TIMELINE (SQL fallback for events)
     # =========================================================================
-    async with get_db_session() as session:
+    async with get_db_session():
         try:
             from app.services.timeline_store import list_events_for_user_id
 
@@ -441,14 +458,7 @@ async def advanced_search(
         file_type_list = file_types.split(",") if file_types else None
         tag_list = tags.split(",") if tags else None
 
-        date_range = None
-        if date_from and date_to:
-            try:
-                start_date = datetime.strptime(date_from, "%Y-%m-%d")
-                end_date = datetime.strptime(date_to, "%Y-%m-%d")
-                date_range = (start_date, end_date)
-            except ValueError:
-                pass
+        date_range = _parse_advanced_date_range(date_from, date_to)
 
         # Perform advanced search
         search_engine = get_search_engine()
