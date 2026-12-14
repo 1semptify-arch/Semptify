@@ -238,6 +238,15 @@ All checks passed.
 **Verified:** Python 3.11.9 `py_compile` clean; Ruff clean; focused pytest 9/9 (`tests/test_audit_logger_privacy.py` plus `tests/test_coverage_core_services.py::test_audit_logger_event_helpers`); runtime JSONL probe in a scratch working directory: isolated writes left the default log unchanged, two same-path instances wrote exactly two total lines, and the runtime singleton wrote exactly one default-log line; guardrail engine all 11 checks passed.
 
 **Pending:** intake-e099c670 records the unrelated vault sidebar upload regression (2/5 adjacent tests fail on the mandated base); intake-37c22d0b records missing AuditLogger FunctionGroupContract registration as separate design work.
+## Session — 2026-12-13 — Vault export sanitization test seam repaired (crew-backend / task-3f80e056)
+
+**Changed:** `GET /api/vault/export` failure logging now uses `safe_exception_log_details()` at both the manifest-listing and per-document download boundaries; the export sanitization tests now drive the canonical `VaultUploadService` seam and explicitly forbid the removed certificate-provider seam.
+
+**Lock impact:** No existing work invalidated. Route path, method signature, success ZIP shape, manifest schema, and per-document `failed_to_download` semantics are unchanged; listing failures intentionally fail closed behind the generic 500 `Could not list vault documents.` response. This is a failure-path observability/contract tightening, not a schema or navigation change.
+
+**Verified:** Baseline reproduced 3 failed / 1 passed in `tests/test_vault_export_log_sanitization.py`; after repair that file passes 4/4. `py_compile` PASS on the scoped Python files; targeted Ruff PASS; `tests/test_log_redaction.py` 10/10; `tests/test_request_utils.py` 6/7 with the one failure already tracked as `task-86b0c6e7` (stale sidebar-upload seam, outside export scope). Live uvicorn probe on registered ad-hoc port 8025 returned HTTP 200 ZIP with `X-Export-Count: 2`; the manifest was total=2, included=1, failed=1. IronBee log-follow captured the sanitized warning with `exception_type=OSError` and `error_id=err_...`, while the synthetic tenant filename, provider host, storage path, raw secret markers, and traceback text were absent. `CI=true venv311/Scripts/python.exe tools/guardrail_engine.py` passed all 11 checks in 37.25s; its generated contract-index rewrite was byte-restored because the index was outside task scope.
+
+**Pending:** None for the export path. The stale sidebar-upload test seam remains owned by `task-86b0c6e7`; merge-train integrators should recognize that orphaned same-base commit `f92262d6` / `task-823a50f1` is intentionally carried forward here.
 
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
