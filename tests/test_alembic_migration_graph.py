@@ -28,6 +28,16 @@ _USER_PROFILE_DRIFT_REVISION = "20261213_drop_users_display_avatar_drift"
 _USER_PROFILE_DRIFT_PARENT = "20261212_merge_migration_heads"
 _USER_PROFILE_DRIFT_COLUMNS = ("display_name", "avatar_url")
 
+_PACKAGE_USER_ID_WIDTH_REVISION = "20261213_widen_package_user_ids"
+_PACKAGE_USER_ID_WIDTH_PARENT = "20261212_merge_migration_heads"
+_PACKAGE_USER_ID_TABLES = (
+    "mndes_exhibit_packages",
+    "mndes_exhibit_items",
+    "packages",
+    "package_attestations",
+    "package_attachments",
+)
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MIGRATIONS_DIR = _REPO_ROOT / "alembic" / "versions"
 _RETIRED_LEGACY_REVISIONS = (
@@ -149,6 +159,23 @@ def test_user_profile_drift_cleanup_is_forward_only_and_guarded() -> None:
     assert downgrade_body[0].value is None or (
         isinstance(downgrade_body[0].value, ast.Constant) and downgrade_body[0].value.value is None
     )
+
+def test_package_user_id_width_repair_is_forward_only_and_guarded() -> None:
+    """Branch-order width drift is repaired by a new forward migration."""
+    script = _script_directory()
+    revision = script.get_revision(_PACKAGE_USER_ID_WIDTH_REVISION)
+
+    assert revision.down_revision == _PACKAGE_USER_ID_WIDTH_PARENT
+
+    path = _migration_path(_PACKAGE_USER_ID_WIDTH_REVISION)
+    source = path.read_text(encoding="utf-8")
+
+    assert "inspect(bind)" in source
+    assert "sa.String(256)" in source
+    assert "op.alter_column(" in source
+    assert "batch_op.alter_column(" in source
+    for table in _PACKAGE_USER_ID_TABLES:
+        assert f'"{table}"' in source
 
 
 def test_baseline_snapshot_contains_pre_alembic_schema_boundary() -> None:
@@ -424,5 +451,12 @@ def test_fresh_postgresql_chain_reaches_head_when_scratch_database_provided() ->
         with engine.connect() as conn:
             version_after_drift_cleanup = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
         assert version_after_drift_cleanup == heads[0]
+
+        for table in _PACKAGE_USER_ID_TABLES:
+            assert inspector.has_table(table), f"{table} must survive at the canonical head"
+            package_columns = {column["name"]: column for column in inspector.get_columns(table)}
+            assert package_columns["user_id"]["type"].length == 256, (
+                f"{table}.user_id must use the widened VARCHAR(256) contract"
+            )
     finally:
         engine.dispose()
