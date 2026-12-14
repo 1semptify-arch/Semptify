@@ -1,5 +1,6 @@
 """Functional tests for eviction timeline overlays in the user vault."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -87,6 +88,20 @@ async def test_list_sorted_newest_first(store_env):
     assert [e.event_type for e in events] == ["newer", "older"]
 
 
+@pytest.mark.asyncio
+async def test_list_events_normalizes_legacy_naive_datetimes(store_env):
+    user = _FakeUser("user-naive-legacy")
+    naive = datetime(2026, 1, 2, 12, 0)
+    aware = datetime(2026, 1, 3, 12, 0, tzinfo=UTC)
+
+    await eviction_timeline_store.create_event(user, "legacy_naive", naive)
+    await eviction_timeline_store.create_event(user, "aware", aware)
+
+    events = await eviction_timeline_store.list_events(user)
+    assert [e.event_type for e in events] == ["aware", "legacy_naive"]
+    assert all(e.event_date.tzinfo is not None for e in events)
+
+
 class _FakeResult:
     def __init__(self, rows):
         self._rows = rows
@@ -113,11 +128,11 @@ class _FakeDB:
 
 
 def _legacy_row(row_id: str, **overrides):
-    base = dict(
-        id=row_id, subject_id=None, event_type="notice", event_date=utc_now(),
-        source="manual", source_document_id=None, content_overlay_id=None,
-        jurisdiction="MN", created_at=None, updated_at=None,
-    )
+    base = {
+        "id": row_id, "subject_id": None, "event_type": "notice", "event_date": utc_now(),
+        "source": "manual", "source_document_id": None, "content_overlay_id": None,
+        "jurisdiction": "MN", "created_at": None, "updated_at": None,
+    }
     base.update(overrides)
     return SimpleNamespace(**base)
 

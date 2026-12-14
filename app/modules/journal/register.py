@@ -41,6 +41,44 @@ register_function_group(
 register_function_group(
     FunctionGroupContract(
         module="journal",
+        group_name="journal_quick_capture",
+        title="Journal Quick Capture (SSOT)",
+        description=(
+            "CANONICAL quick-capture write. Normalizes legacy capture aliases, "
+            "persists the tenant narrative as a journal entry and its timeline "
+            "projection in one tenant-vault transaction, verifies referenced "
+            "attachment ids exist in the same vault, and fails without partial "
+            "journal/timeline rows."
+        ),
+        inputs=(
+            "user_id",
+            "capture_type",
+            "title",
+            "content",
+            "occurred_at",
+            "is_urgent?",
+            "involved_party?",
+            "location?",
+            "attached_document_ids?",
+        ),
+        outputs=("journal_entry_id", "timeline_event_id", "attached_document_count"),
+        dependencies=("app.modules.journal.service", "app.services.timeline_store"),
+        deterministic=False,
+        stages=(
+            ContractStage(
+                id="capture",
+                label="Record what happened",
+                action="Save this record",
+                requires=("capture_type", "content"),
+            ),
+        ),
+    )
+)
+
+
+register_function_group(
+    FunctionGroupContract(
+        module="journal",
         group_name="journal_list",
         title="Journal List Entries (SSOT)",
         description=(

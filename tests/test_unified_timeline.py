@@ -5,7 +5,7 @@ store reader with in-memory views and exercise the timeline mapping,
 filtering, and rendering end-to-end.
 """
 
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -20,19 +20,19 @@ _TEST_EVENTS: list[SimpleNamespace] = []
 def _make_event(user_id: str, **overrides) -> SimpleNamespace:
     """Build an eviction-timeline view with the store's attribute surface."""
     now = utc_now()
-    base = dict(
-        id=str(uuid4()),
-        user_id=user_id,
-        subject_id=None,
-        event_type="notice",
-        event_date=now,
-        source="manual",
-        source_document_id=None,
-        content_overlay_id=None,
-        jurisdiction="MN",
-        created_at=now,
-        updated_at=now,
-    )
+    base = {
+        "id": str(uuid4()),
+        "user_id": user_id,
+        "subject_id": None,
+        "event_type": "notice",
+        "event_date": now,
+        "source": "manual",
+        "source_document_id": None,
+        "content_overlay_id": None,
+        "jurisdiction": "MN",
+        "created_at": now,
+        "updated_at": now,
+    }
     base.update(overrides)
     return SimpleNamespace(**base)
 
@@ -150,6 +150,36 @@ async def test_eviction_timeline_evidence_filter(authenticated_client):
     subtypes = {i["item_subtype"] for i in data["items"]}
     assert "judgment" in subtypes
     assert "payment_plan" not in subtypes
+
+
+@pytest.mark.anyio
+async def test_unified_timeline_date_only_bounds_are_inclusive_and_timezone_safe(authenticated_client):
+    """HTML date inputs produce YYYY-MM-DD bounds; they must include that whole UTC day."""
+    user_id = "GUowner123"
+    day = utc_now().date()
+    event_date = datetime.combine(day, time(hour=12), tzinfo=UTC)
+    event = _make_event(
+        user_id,
+        event_type="notice",
+        event_date=event_date,
+        source="manual",
+    )
+    _TEST_EVENTS.append(event)
+
+    response = await authenticated_client.post(
+        "/api/timeline/unified",
+        json={
+            "item_types": ["timeline_event"],
+            "start_date": day.isoformat(),
+            "end_date": day.isoformat(),
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["date_range"]["start"] == datetime.combine(day, time.min, tzinfo=UTC).isoformat()
+    assert data["date_range"]["end"] == datetime.combine(day, time.max, tzinfo=UTC).isoformat()
+    assert event.id in {item["id"] for item in data["items"]}
 
 
 @pytest.mark.anyio
