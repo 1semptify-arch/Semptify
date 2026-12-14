@@ -213,8 +213,7 @@ async def test_tenant_timeline_renders_eviction_event(authenticated_client):
     assert response.status_code == 200
     text = response.text
     assert "Court Filing" in text
-    assert "▸" in text
-    assert "Record" in text  # evidence items render the "▸ Record" label (b74ed582 copy)
+    assert "▸ Record" in text  # evidence items render the exact pre-court record label (b74ed582 copy)
 
 
 @pytest.mark.anyio
