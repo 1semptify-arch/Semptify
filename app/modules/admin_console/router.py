@@ -71,7 +71,7 @@ async def _stealth_admin(request: Request) -> UserContext:
 
         # Check rate limit
         if len(cache.get(rate_limit_key, [])) >= 5:
-            logger.warning(f"Admin token rate limit exceeded for IP {client_ip}")
+            logger.warning("Admin token rate limit exceeded")
             raise HTTPException(status_code=404, detail="Not Found")
 
         # Record this attempt
