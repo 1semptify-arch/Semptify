@@ -1866,7 +1866,8 @@ async def oauth_callback(
         await _mark_gate(db, user_id, "storage_connected")
 
         # Seed capability defaults for this user if not already seeded.
-        # Safe to call on every login — only inserts missing rows.
+        # Safe to call on every login — only inserts missing rows and never
+        # reactivates an inactive revocation tombstone.
         # Use a nested transaction to prevent permission errors from affecting the main flow.
         try:
             from app.core.capabilities import seed_capability_defaults

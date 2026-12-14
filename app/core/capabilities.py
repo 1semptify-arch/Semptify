@@ -103,8 +103,11 @@ async def seed_capability_defaults(
     """
     Seed user_capabilities with role defaults on first login.
 
-    Only inserts rows that don't already exist — safe to call on every login.
-    Returns the number of new rows inserted.
+    Only inserts rows that don't already exist in any state — safe to call on
+    every login. An inactive row is an authoritative revocation tombstone:
+    seeding never reactivates it or inserts a replacement active row. Restoring
+    a revoked module requires an explicit grant. Returns the number of new rows
+    inserted.
     """
     from app.core.product_manifest import CAPABILITY_DEFAULTS, MANIFEST
     from app.models.models import UserCapability
@@ -114,10 +117,11 @@ async def seed_capability_defaults(
     if defaults == ["__all__"]:
         defaults = [e.module_path for e in MANIFEST.all()]
 
+    defaults = list(dict.fromkeys(defaults))
+
     existing_result = await session.execute(
         select(UserCapability.module_name).where(
             UserCapability.user_id == user_id,
-            UserCapability.is_active == True,
         )
     )
     existing = {row[0] for row in existing_result.fetchall()}
@@ -224,14 +228,17 @@ async def grant_capability(
     now = utc_now()
 
     result = await session.execute(
-        select(UserCapability).where(
+        select(UserCapability)
+        .where(
             UserCapability.user_id == user_id,
             UserCapability.module_name == module_name,
         )
+        .order_by(UserCapability.id)
     )
-    existing = result.scalar_one_or_none()
+    existing_rows = list(result.scalars().all())
 
-    if existing:
+    if existing_rows:
+        existing = existing_rows[0]
         existing.is_active = True
         existing.source = source
         existing.granted_by = granted_by
@@ -274,11 +281,13 @@ async def revoke_capability(
             UserCapability.module_name == module_name,
         )
     )
-    cap = result.scalar_one_or_none()
+    caps = list(result.scalars().all())
 
-    if cap:
-        cap.is_active = False
-        cap.updated_at = utc_now()
+    if caps:
+        revoked_at = utc_now()
+        for cap in caps:
+            cap.is_active = False
+            cap.updated_at = revoked_at
         await session.commit()
         await _cache_invalidate(user_id)
         logger.info("Capability revoked: user=%s module=%s by=%s", user_id, module_name, revoked_by)
@@ -312,8 +321,9 @@ def require_capability(module_name: str) -> Callable:
     - Capability rows are keyed to the authenticated principal, not an
       impersonated acting-as target; resource ownership stays downstream.
     - Admin role always passes — admins have __all__.
-    - If user has no capability rows yet (not seeded), falls back to ALLOW
-      so existing users are not locked out before their defaults are seeded.
+    - Authenticated non-admin users fail closed when the module is not active,
+      including when they have no rows yet or every row is inactive. First-login
+      provisioning is the OAuth/default-seeding path, not a gate bypass.
     - If the capability row exists and is_active=False, returns 403.
     """
 
@@ -348,10 +358,6 @@ def require_capability(module_name: str) -> Callable:
             return
 
         capabilities = await get_user_capabilities(user_id, db)
-
-        # No rows at all = not yet seeded = allow through (graceful degradation)
-        if not capabilities:
-            return
 
         if module_name not in capabilities:
             logger.warning("Capability gate blocked: user=%s module=%s", user_id[:6], module_name)
