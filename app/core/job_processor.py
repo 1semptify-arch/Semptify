@@ -19,6 +19,7 @@ from enum import Enum
 from typing import Any
 
 from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
@@ -716,12 +717,20 @@ def register_default_handlers(processor: JobProcessor):
                         else:
                             raise RuntimeError(f"Overlay creation failed: {overlay_resp.message}")
                 except Exception as exc:
-                    logger.exception("Deep OCR overlay creation failed for doc %s", doc_id)
+                    logger.error(
+                        "Deep OCR overlay creation failed for doc %s: %s",
+                        doc_id,
+                        safe_exception_log_details(exc),
+                    )
                     pass2_status = DeepOCRStatus.FAILED.value  # type: ignore[union-attr]
                     pass2_error = str(exc)
 
         except Exception as exc:
-            logger.exception("Deep OCR Pass 2 failed for doc %s", doc_id)
+            logger.error(
+                "Deep OCR Pass 2 failed for doc %s: %s",
+                doc_id,
+                safe_exception_log_details(exc),
+            )
             pass2_status = DeepOCRStatus.FAILED.value  # type: ignore[union-attr]
             pass2_error = str(exc)
 
