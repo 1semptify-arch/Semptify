@@ -44,6 +44,7 @@ from app.core.config import Settings, get_settings
 from app.core.context_envelope import EncounterContext
 from app.core.database import get_db
 from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.request_utils import raise_for_storage_error
 from app.core.security import (
     StorageUser,
