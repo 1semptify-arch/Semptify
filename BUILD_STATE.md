@@ -65,6 +65,9 @@
 ## Session — 2026-12-13 — Capture upload-zone multipart contract repaired (crew-backend, task task-849c1c86)
 
 ### Guardrail Engine Run — 2026-12-13T04:25:06+00:00
+## Session — 2026-12-13 — Eviction ModuleHub case-builder initialization (crew-backend / task-eade0e48)
+
+### Guardrail Engine Run — 2026-12-13T09:18:23+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
@@ -519,6 +522,15 @@ All checks passed.
 **Lock impact:** phase2-sdk-search-contract — external callers relying on silent acceptance of unsupported `filters` or non-relevance `sort_by` now get loud `ValueError`s; no server route, schema, registry contract, or storage format moved. No internal callers found; adjacent queued task-70730880 touches the same SDK file for unrelated batch examples.
 **Verified:** `py_compile` pass for `app/sdk/phase2_sdk.py` + `tests/test_phase2_sdk_search.py`; focused pytest 13/13 including a real ASGI round-trip through `/api/search/advanced`; Ruff check/format pass for the scoped files; full guardrail engine all checks passed.
 **Pending:** intake-558d0375 (advanced-search date filters hit aware/naive comparison) and intake-4847c7cf (`search_type`/`operator` semantics incomplete) remain untriaged server-search defects; task-70730880 still owns stale batch examples.
+**Changed:** `on_eviction_pack_received` now awaits the async eviction case-builder factory and no longer calls the non-existent legacy `get_or_create_case()` flat-case API or mutates a parallel process-memory case object. Eviction-related timeline update callbacks are explicit no-ops because case projections read the canonical timeline store. The user notification now honestly reports document detection instead of claiming a durable case was built, and its action uses the canonical `act_eviction_defense_calculate_deadlines` navigation stage rather than the dead hardcoded `/eviction/case` path. Added focused regression coverage for both eviction handler paths.
+
+**Lock impact:** none — internal
+
+**Verified:** `py_compile` PASS on `app/services/module_registration.py` and `tests/services/test_module_registration_eviction.py`; targeted Ruff PASS; focused pytest `tests/services/test_module_registration_eviction.py tests/services/eviction/test_case_builder.py::test_get_case_builder tests/test_eviction_case_builder.py::test_get_case_builder -q --no-cov` -> 4/4 passed in 4.83s; direct runtime probe with the real async factory returned `{"handler_completed": true, "notification_actions": [{"label": "Calculate deadlines", "url": "/gui/act/eviction-defense/calculate-deadlines"}], "notification_events": 1, "notification_sources": ["eviction_defense"], "notification_titles": ["Eviction Document Detected"], "unawaited_runtime_warnings": []}`; final guardrail engine run passed all 11 checks in 78.43s. `docs/registry/module_contracts_index.json` was byte-restored from the exact HEAD blob after each guardrail side-effect rewrite and is not part of the commit.
+
+**Pending:** Durable initialization of pack-extracted case fields remains a separate vault-overlay/product design question (logged intake-7479cd27). The deadline-stage notification action is the best existing SSOT destination; a dedicated eviction-case review surface does not currently exist.
+
+---
 
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
