@@ -12,6 +12,23 @@ from app.core.vault_paths import AUTH_FOLDER, SEMPTIFY_ROOT, TOKEN_FILE as _VAUL
 
 logger = logging.getLogger(__name__)
 
+FILE_ID_REFERENCE_PREFIX = "id:"
+
+
+def canonical_file_id_reference(provider_file_id: str) -> str:
+    """Return the internal direct-id reference without double-prefixing native ids.
+
+    Dropbox metadata ids already use the same ``id:`` shape as the internal
+    reference convention, while Google Drive and OneDrive ids do not. Normalizing
+    here keeps callers provider-agnostic without corrupting Dropbox ids.
+    """
+    file_id = str(provider_file_id or "").strip()
+    if not file_id:
+        return ""
+    if file_id.startswith(FILE_ID_REFERENCE_PREFIX):
+        return file_id
+    return f"{FILE_ID_REFERENCE_PREFIX}{file_id}"
+
 
 class StorageAuthError(Exception):
     """Provider rejected the session token (401/403) — user must reconnect."""
@@ -50,6 +67,7 @@ class StorageProvider(ABC):
 
     SEMPTIFY_FOLDER = SEMPTIFY_ROOT
     TOKEN_FILE = "token.enc"  # Matches vault_paths.TOKEN_FILE filename (Semptify5.0/auth/token.enc)
+    supports_file_id_download = False
 
     @property
     @abstractmethod
@@ -79,7 +97,11 @@ class StorageProvider(ABC):
 
     @abstractmethod
     async def download_file(self, file_path: str) -> bytes:
-        """Download a file from storage."""
+        """Download a file from storage.
+
+        Providers that set ``supports_file_id_download`` true must also accept
+        canonical direct-id references produced by ``canonical_file_id_reference``.
+        """
         pass
 
     @abstractmethod

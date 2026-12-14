@@ -51,7 +51,7 @@ from app.core.utc import utc_now
 from app.core.vault_paths import CANONICAL_VAULT_FOLDERS, VAULT_CERTIFICATES, VAULT_DOCUMENTS, VAULT_ROOT
 from app.models.unified_overlay_models import CreateOverlayRequest
 from app.sdk.vault.db import VaultDbError, mutate_remote_ensured, read_remote
-from app.services.storage import get_provider
+from app.services.storage import canonical_file_id_reference, get_provider
 from app.services.unified_overlay_manager import get_unified_overlay_manager
 
 logger = logging.getLogger(__name__)
@@ -1305,9 +1305,10 @@ class VaultUploadService:
 
         # Prefer provider file id if available — avoids fragile name-based lookups.
         attempts = []
-        if getattr(doc, "provider_file_id", None):
-            fid = doc.provider_file_id
-            attempts.append((f"id:{fid}", "by_id"))
+        if getattr(doc, "provider_file_id", None) and getattr(storage, "supports_file_id_download", False):
+            id_reference = canonical_file_id_reference(doc.provider_file_id)
+            if id_reference:
+                attempts.append((id_reference, "by_id"))
         attempts.append((doc.storage_path, "by_path"))
 
         for path, why in attempts:

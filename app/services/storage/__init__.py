@@ -1,7 +1,7 @@
 # Storage services - OAuth2 cloud storage providers
 import logging
 
-from app.services.storage.base import StorageFile, StorageProvider, StorageToken
+from app.services.storage.base import StorageFile, StorageProvider, StorageToken, canonical_file_id_reference
 from app.services.storage.dropbox import DropboxProvider
 from app.services.storage.google_drive import GoogleDriveProvider
 from app.services.storage.onedrive import OneDriveProvider
@@ -54,4 +54,5 @@ __all__ = [
     "OneDriveProvider",
     "R2Provider",
     "get_provider",
+    "canonical_file_id_reference",
 ]

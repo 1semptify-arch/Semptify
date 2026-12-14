@@ -12,7 +12,7 @@ import httpx
 
 from app.core.path_utils import normalize_cloud_path
 from app.core.utc import utc_now
-from app.services.storage.base import StorageAuthError, StorageFile, StorageProvider
+from app.services.storage.base import FILE_ID_REFERENCE_PREFIX, StorageAuthError, StorageFile, StorageProvider
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,7 @@ class GoogleDriveProvider(StorageProvider):
 
     BASE_URL = "https://www.googleapis.com/drive/v3"
     UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3"
+    supports_file_id_download = True
 
     def __init__(self, access_token: str, refresh_token: str | None = None):
         self.access_token = access_token
@@ -276,7 +277,7 @@ class GoogleDriveProvider(StorageProvider):
     async def download_file(self, file_path: str) -> bytes:
         """Download file from Google Drive."""
         # Support direct file-id downloads using the "id:<file_id>" convention.
-        if file_path.startswith("id:"):
+        if file_path.startswith(FILE_ID_REFERENCE_PREFIX):
             file_id = file_path.split(":", 1)[1]
             async with httpx.AsyncClient() as client:
                 download_response = await client.get(
