@@ -181,6 +181,9 @@ All checks passed.
 ## Session — 2026-12-12 — Unified overlay failure responses sanitized (crew-backend, task task-62e360f4)
 
 ### Guardrail Engine Run — 2026-12-12T08:12:45+00:00
+## Session — 2026-12-12 — Documents pipeline zero-possession boundary (crew-backend, task task-78f344e4)
+
+### Guardrail Engine Run — 2026-12-12T05:42:32+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
