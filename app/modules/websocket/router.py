@@ -14,8 +14,8 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from app.core.cookie_auth import verify_user_id
 from app.core.event_bus import EventType, event_bus
 from app.core.job_processor import get_job_processor
-from app.core.security import auth_gate, is_valid_user_storage
-from app.core.user_context import UserContext
+from app.core.security import auth_gate, is_valid_user_storage, require_role
+from app.core.user_context import UserContext, UserRole, get_role_from_user_id
 from app.core.utc import utc_now
 from app.core.websocket_manager import get_websocket_manager
 
@@ -30,6 +30,43 @@ def get_user_id_from_websocket(websocket: WebSocket) -> str | None:
     it like every HTTP cookie read does instead of trusting the raw value.
     """
     return verify_user_id(websocket.cookies.get("semptify_uid"))
+
+
+def _is_admin_user(user_id: str) -> bool:
+    return get_role_from_user_id(user_id) == UserRole.ADMIN
+
+
+def _can_subscribe(user_id: str, event_type: str) -> bool:
+    if event_type == "job_monitoring":
+        return _is_admin_user(user_id)
+    if event_type.startswith("user_jobs:"):
+        return event_type == f"user_jobs:{user_id}" or _is_admin_user(user_id)
+    return True
+
+
+def _job_status_for_requester(job_status: dict | None, user_id: str) -> dict | None:
+    if not job_status:
+        return None
+    if job_status.get("user_id") == user_id:
+        return job_status
+    if not _is_admin_user(user_id):
+        return None
+    return {
+        key: job_status.get(key)
+        for key in (
+            "id",
+            "type",
+            "status",
+            "progress",
+            "priority",
+            "user_id",
+            "created_at",
+            "started_at",
+            "completed_at",
+            "retry_count",
+            "max_retries",
+        )
+    }
 
 
 @router.websocket("/events")
@@ -92,16 +129,24 @@ async def websocket_events(websocket: WebSocket):
                 elif message.get("type") == "subscribe":
                     # Client can subscribe to specific event types
                     event_types = message.get("events", [])
-                    await websocket.send_json(
-                        {
-                            "type": "subscribed",
-                            "events": event_types,
-                        }
-                    )
+                    accepted_events = []
+                    rejected_events = []
 
                     # Subscribe to WebSocket manager topics
                     for event_type in event_types:
-                        await ws_manager.subscribe(connection_id, event_type)
+                        if _can_subscribe(user_id, event_type):
+                            await ws_manager.subscribe(connection_id, event_type)
+                            accepted_events.append(event_type)
+                        else:
+                            rejected_events.append(event_type)
+
+                    response = {
+                        "type": "subscribed",
+                        "events": accepted_events,
+                    }
+                    if rejected_events:
+                        response["rejected"] = rejected_events
+                    await websocket.send_json(response)
 
                 elif message.get("type") == "get_history":
                     # Client requests recent events
@@ -132,7 +177,7 @@ async def websocket_events(websocket: WebSocket):
                     # Client requests specific job status
                     job_id = message.get("job_id")
                     job_processor = get_job_processor()
-                    job_status = job_processor.get_job_status(job_id)
+                    job_status = _job_status_for_requester(job_processor.get_job_status(job_id), user_id)
 
                     await websocket.send_json({"type": "job_status", "job_id": job_id, "status": job_status})
 
@@ -219,7 +264,7 @@ async def send_notification_to_user(
 @router.post("/broadcast")
 async def broadcast_notification(
     notification: dict,
-    user: UserContext = Depends(auth_gate),
+    user: UserContext = Depends(require_role(UserRole.ADMIN)),
 ):
     """Broadcast a notification to all connected users"""
     ws_manager = get_websocket_manager()
