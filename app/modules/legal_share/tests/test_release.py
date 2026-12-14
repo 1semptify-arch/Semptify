@@ -151,11 +151,23 @@ async def db_session(tmp_path, monkeypatch):
     # DDL statements and aiosqlite pays a thread handoff per statement, which
     # starves to multi-minute wall time per test on a loaded machine (measured
     # 526s for one create_all under CPU contention). Plain sqlite DDL is
-    # single-threaded and seconds-or-less; identical schema, identical async
-    # data path — only the DDL mechanism differs.
+    # single-threaded, but durability still costs tens of seconds per test on
+    # E:\Temp because every statement pays fsync/journal-file work behind a
+    # contended disk. These throwaway per-test files never need crash recovery,
+    # so disable that durability work for schema creation only. The async
+    # runtime data path is unchanged — identical schema, identical isolation.
     from sqlalchemy import create_engine as create_sync_engine
+    from sqlalchemy import event as sa_event
 
     sync_engine = create_sync_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+
+    @sa_event.listens_for(sync_engine, "connect")
+    def _test_db_no_durability(dbapi_conn, _rec):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=MEMORY")
+        cur.execute("PRAGMA synchronous=OFF")
+        cur.close()
+
     try:
         Base.metadata.create_all(sync_engine)
     finally:
