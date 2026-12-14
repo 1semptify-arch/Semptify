@@ -465,7 +465,9 @@ async def process_document(
     4. ✅ VAULT OVERLAY WRITE - persist extraction only in user-owned storage
     5. ✅ DISTRIBUTE - Send to in-memory module integration surfaces
     6. ✅ EMIT EVENTS - Brain, event bus
-    7. ✅ INDEX FOR SEARCH - Add to process-local inverted index
+
+    Document bytes, extracted text, and summaries are not copied into any
+    server-side search index; search reads tenant-owned vault metadata on demand.
 
     Note: vault upload auto-registers documents with a SEM registry ID. There is
     no server-side case/IP enrichment step — privacy containment keeps case
@@ -784,45 +786,7 @@ async def process_document(
 
     # =========================================================================
 
-    # STEP 8: INDEX FOR SEARCH (Add to inverted index for fast full-text search)
-
-    # =========================================================================
-
-    try:
-        from app.core.search_engine import get_search_engine
-
-        search_engine = get_search_engine()
-        indexed = search_engine.index_document(
-            document_id=doc.id,
-            user_id=user_id,
-            title=doc.title or doc.filename,
-            content=doc.full_text or doc.summary or "",
-            metadata={
-                "filename": doc.filename,
-                "doc_type": doc.doc_type.value if doc.doc_type else "unknown",
-                "mime_type": mime_type,
-                "content_hash": content_hash,
-                "vault_id": vault_id,
-                "registry_id": registry_id,
-                "urgency_level": urgency_level,
-                "law_references": doc.law_references if hasattr(doc, "law_references") else [],
-                "is_duplicate": is_duplicate,
-            },
-            file_type=doc.doc_type.value if doc.doc_type else mime_type.split("/")[-1] if mime_type else "unknown",
-            tags=doc.key_terms if hasattr(doc, "key_terms") and doc.key_terms else [],
-        )
-
-        if indexed:
-            logger.info(f"🔍 Document indexed for search: {doc.id}")
-        else:
-            logger.warning("Search indexing returned false for %s", doc.id)
-
-    except Exception as e:
-        logger.warning("Search indexing failed (non-critical): %s", e)
-
-    # =========================================================================
-
-    # STEP 9: FILEDORED POST-PROCESSING (Virtual Organization)
+    # STEP 8: FILEDORED POST-PROCESSING (Virtual Organization)
 
     # =========================================================================
 
