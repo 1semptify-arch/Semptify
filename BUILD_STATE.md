@@ -704,6 +704,9 @@ All checks passed.
 ## Session — 2026-12-11 — Tenant-only vault deletion enforced for professional roles (crew-backend, task task-2ccac0f5)
 
 ### Guardrail Engine Run — 2026-12-11T23:47:35+00:00
+## Session — 2026-12-12 — Pretend-success batch delete contained (crew-backend, task task-017870c7)
+
+### Guardrail Engine Run — 2026-12-12T10:55:37+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
