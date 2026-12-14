@@ -933,6 +933,21 @@ class DocumentRegistry:
         _ = (case_number, ip_address, vault_metadata)
         return document_id in self._documents
 
+    def enrich_document(
+        self,
+        document_id: str,
+        case_number: str | None = None,
+        ip_address: str | None = None,
+        vault_metadata: dict | None = None,
+    ) -> bool:
+        """Compatibility no-op for legacy enrichment callers.
+
+        Case numbers, network metadata, and vault metadata are tenant/vault
+        data and must not be copied into server-side registry records.
+        """
+        _ = (case_number, ip_address, vault_metadata)
+        return document_id in self._documents
+
     def get_documents_by_case(self, case_number: str) -> list[RegisteredDocument]:
         """Server-side case indexes are disabled; always return empty."""
         _ = case_number
