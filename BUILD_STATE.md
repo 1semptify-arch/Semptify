@@ -190,6 +190,9 @@ All checks passed.
 ## Session — 2026-12-12 — Phase 0 freeze: mesh/positronic/telemetry frozen in production profiles, event bus is receipt-only (crew-backend, task module-arch-phase0-backend-freeze-20261211)
 
 ### Guardrail Engine Run — 2026-12-12T08:01:53+00:00
+## Session — 2026-12-12 — dead no-account deletion scaffold removed (crew-backend, task remove-dead-account-scaffold-20261212)
+
+### Guardrail Engine Run — 2026-12-12T11:45:08+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
