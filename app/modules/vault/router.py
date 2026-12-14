@@ -801,6 +801,9 @@ async def delete_document(
         # delete is verified; surface that as a retryable storage failure.
         raise HTTPException(status_code=502, detail="Document storage delete could not be verified")
 
+    if HAS_VAULT_SERVICE:
+        get_vault_service().index.delete(document_id)
+
 
 # =============================================================================
 # Vault Service Endpoints - For modules to access documents
