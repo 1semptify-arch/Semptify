@@ -1,6 +1,7 @@
 """Vault SQLite datastore — schema v1, pragmas, embedded migrations, remote sync."""
 
 import asyncio
+import logging
 import sqlite3
 
 import pytest
@@ -31,6 +32,34 @@ EXPECTED_TABLES = {
     "dispute_packets",
     "resource_directory",
 }
+
+SENSITIVE_TENANT_PATH = "/private/tenant/secret lease.pdf"
+SENSITIVE_ENDPOINT = "https://storage-provider.invalid/upload?access_token=RAW-PROVIDER-SECRET"
+SENSITIVE_HOST = "storage-provider.invalid"
+SENSITIVE_CREDENTIAL = "access_token=RAW-PROVIDER-SECRET"
+SENSITIVE_PROVIDER_MESSAGE = (
+    "provider failure "
+    f"path={SENSITIVE_TENANT_PATH} "
+    f"endpoint={SENSITIVE_ENDPOINT} "
+    f"host={SENSITIVE_HOST} "
+    f"{SENSITIVE_CREDENTIAL}"
+)
+SENSITIVE_MARKERS = (
+    SENSITIVE_TENANT_PATH,
+    SENSITIVE_ENDPOINT,
+    SENSITIVE_HOST,
+    SENSITIVE_CREDENTIAL,
+    "RAW-PROVIDER-SECRET",
+    SENSITIVE_PROVIDER_MESSAGE,
+)
+
+
+class SensitiveProviderError(RuntimeError):
+    """Provider-style failure whose message is deliberately sensitive."""
+
+    def __init__(self, message: str = SENSITIVE_PROVIDER_MESSAGE):
+        super().__init__(message)
+        self.status_code = 503
 
 
 class FakeStorageProvider:
@@ -104,6 +133,20 @@ def _meta_write_work(key: str, value: str):
     return work
 
 
+def _assert_sensitive_provider_material_absent(log_text: str) -> None:
+    for marker in SENSITIVE_MARKERS:
+        assert marker not in log_text
+    assert "Traceback" not in log_text
+    assert "traceback" not in log_text
+
+
+def _assert_actionable_sensitive_warning(log_text: str, message_fragment: str) -> None:
+    assert message_fragment in log_text
+    assert "error_id=err_" in log_text
+    assert "exception_type=SensitiveProviderError" in log_text
+    assert "http_status=503" in log_text
+
+
 class SwapOnDownloadStorage(FakeStorageProvider):
     """Replace vault.db when a numbered download begins (contention simulator)."""
 
@@ -124,32 +167,60 @@ class SwapOnDownloadStorage(FakeStorageProvider):
 class FailOnDownloadStorage(FakeStorageProvider):
     """Raise a transport-style error on one numbered vault.db download."""
 
-    def __init__(self, on_download: int):
+    def __init__(self, on_download: int, error_factory=None):
         super().__init__()
         self.on_download = on_download
         self.downloads = 0
+        self.error_factory = error_factory or (lambda: RuntimeError("simulated provider read failure"))
 
     async def download_file(self, path: str) -> bytes:
         if path == VAULT_DB_FILE:
             self.downloads += 1
             if self.downloads == self.on_download:
-                raise RuntimeError("simulated provider read failure")
+                raise self.error_factory()
         return self.files[path]
 
 
 class WriteThenFailUploadStorage(FakeStorageProvider):
     """Write the uploaded bytes, then simulate a provider response/transport error."""
 
-    def __init__(self, on_upload: int):
+    def __init__(self, on_upload: int, error_factory=None):
         super().__init__()
         self.on_upload = on_upload
+        self.error_factory = error_factory or (
+            lambda: RuntimeError("simulated provider response failure after write")
+        )
 
     async def upload_file(self, file_content, destination_path, filename, mime_type=None):
         if self.uploads + 1 == self.on_upload:
             self.files[f"{destination_path}/{filename}"] = file_content
             self.uploads += 1
-            raise RuntimeError("simulated provider response failure after write")
+            raise self.error_factory()
         return await super().upload_file(file_content, destination_path, filename, mime_type)
+
+
+class FailUploadAndDownloadStorage(FakeStorageProvider):
+    """Fail one numbered upload before writing and one numbered download."""
+
+    def __init__(self, on_upload: int, on_download: int, error_factory=None):
+        super().__init__()
+        self.on_upload = on_upload
+        self.on_download = on_download
+        self.downloads = 0
+        self.error_factory = error_factory or (lambda: RuntimeError("simulated provider failure"))
+
+    async def upload_file(self, file_content, destination_path, filename, mime_type=None):
+        if self.uploads + 1 == self.on_upload:
+            self.uploads += 1
+            raise self.error_factory()
+        return await super().upload_file(file_content, destination_path, filename, mime_type)
+
+    async def download_file(self, path: str) -> bytes:
+        if path == VAULT_DB_FILE:
+            self.downloads += 1
+            if self.downloads == self.on_download:
+                raise self.error_factory()
+        return self.files[path]
 
 
 class AppearOnSecondExistsStorage(FakeStorageProvider):
@@ -532,3 +603,152 @@ async def test_ensure_remote_migration_conflicts_instead_of_clobbering(tmp_path,
 
     assert storage.uploads == uploads_after_create
     assert storage.files[VAULT_DB_FILE] == storage.replacement
+
+
+@pytest.mark.anyio
+async def test_ensure_remote_creation_upload_inspection_failure_log_is_sanitized(caplog):
+    storage = FailUploadAndDownloadStorage(
+        on_upload=1,
+        on_download=1,
+        error_factory=SensitiveProviderError,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app.sdk.vault.db"):
+        with pytest.raises(SensitiveProviderError):
+            await vault_db.ensure_remote(storage)
+
+    log_text = caplog.text
+    _assert_sensitive_provider_material_absent(log_text)
+    _assert_actionable_sensitive_warning(
+        log_text,
+        "vault.db creation upload failed and remote state could not be inspected",
+    )
+
+
+@pytest.mark.anyio
+async def test_ensure_remote_creation_ambiguous_upload_log_is_sanitized(caplog):
+    storage = WriteThenFailUploadStorage(on_upload=1, error_factory=SensitiveProviderError)
+
+    with caplog.at_level(logging.WARNING, logger="app.sdk.vault.db"):
+        result = await vault_db.ensure_remote(storage)
+
+    assert result["state"] == "created"
+    log_text = caplog.text
+    _assert_sensitive_provider_material_absent(log_text)
+    _assert_actionable_sensitive_warning(
+        log_text,
+        "vault.db creation upload raised after the bytes landed; treating it as committed",
+    )
+
+
+@pytest.mark.anyio
+async def test_ensure_remote_creation_post_write_verification_failure_log_is_sanitized(caplog):
+    storage = FailOnDownloadStorage(on_download=1, error_factory=SensitiveProviderError)
+
+    with caplog.at_level(logging.WARNING, logger="app.sdk.vault.db"):
+        result = await vault_db.ensure_remote(storage)
+
+    assert result["state"] == "created"
+    log_text = caplog.text
+    _assert_sensitive_provider_material_absent(log_text)
+    _assert_actionable_sensitive_warning(
+        log_text,
+        "vault.db creation was acknowledged but post-write verification failed",
+    )
+
+
+@pytest.mark.anyio
+async def test_mutate_remote_upload_inspection_failure_log_is_sanitized(caplog):
+    storage = FailUploadAndDownloadStorage(
+        on_upload=2,
+        on_download=3,
+        error_factory=SensitiveProviderError,
+    )
+    await vault_db.ensure_remote(storage)
+    storage.downloads = 0
+
+    with caplog.at_level(logging.WARNING, logger="app.sdk.vault.db"):
+        with pytest.raises(SensitiveProviderError):
+            await vault_db.mutate_remote(storage, _meta_write_work("rejected_write", "rejected"))
+
+    log_text = caplog.text
+    _assert_sensitive_provider_material_absent(log_text)
+    _assert_actionable_sensitive_warning(
+        log_text,
+        "vault.db mutation upload failed and remote state could not be inspected",
+    )
+
+
+@pytest.mark.anyio
+async def test_mutate_remote_ambiguous_upload_log_is_sanitized(caplog):
+    storage = WriteThenFailUploadStorage(on_upload=2, error_factory=SensitiveProviderError)
+    await vault_db.ensure_remote(storage)
+
+    with caplog.at_level(logging.WARNING, logger="app.sdk.vault.db"):
+        result = await vault_db.mutate_remote(storage, _meta_write_work("ambiguous_write", "committed"))
+
+    assert result == "committed"
+    log_text = caplog.text
+    _assert_sensitive_provider_material_absent(log_text)
+    _assert_actionable_sensitive_warning(
+        log_text,
+        "vault.db mutation upload raised after the bytes landed; treating it as committed",
+    )
+
+
+@pytest.mark.anyio
+async def test_mutate_remote_post_write_verification_failure_log_is_sanitized(caplog):
+    storage = FailOnDownloadStorage(on_download=3, error_factory=SensitiveProviderError)
+    await vault_db.ensure_remote(storage)
+    storage.downloads = 0
+
+    with caplog.at_level(logging.WARNING, logger="app.sdk.vault.db"):
+        result = await vault_db.mutate_remote(storage, _meta_write_work("verified_write", "committed"))
+
+    assert result == "committed"
+    log_text = caplog.text
+    _assert_sensitive_provider_material_absent(log_text)
+    _assert_actionable_sensitive_warning(
+        log_text,
+        "vault.db mutation was acknowledged but post-write verification failed",
+    )
+
+
+@pytest.mark.anyio
+async def test_ensure_remote_migration_post_write_verification_failure_log_is_sanitized(
+    tmp_path,
+    monkeypatch,
+    caplog,
+):
+    storage = FailOnDownloadStorage(on_download=3, error_factory=SensitiveProviderError)
+    await vault_db.ensure_remote(storage)
+
+    real_dir = vault_db.MIGRATIONS_DIR
+    migdir = tmp_path / "migrations"
+    migdir.mkdir()
+    for migration_file in real_dir.glob("*.sql"):
+        (migdir / migration_file.name).write_text(
+            migration_file.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+    next_migration = max(
+        int(migration_file.name.split("_", 1)[0])
+        for migration_file in real_dir.glob("*.sql")
+    ) + 1
+    (migdir / f"{next_migration:04d}_extra.sql").write_text(
+        "CREATE TABLE extra_t (id TEXT PRIMARY KEY);",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(vault_db, "MIGRATIONS_DIR", migdir)
+    storage.downloads = 0
+
+    with caplog.at_level(logging.WARNING, logger="app.sdk.vault.db"):
+        result = await vault_db.ensure_remote(storage)
+
+    assert result["state"] == "migrated"
+    log_text = caplog.text
+    _assert_sensitive_provider_material_absent(log_text)
+    _assert_actionable_sensitive_warning(
+        log_text,
+        "vault.db migration was acknowledged but post-write verification failed",
+    )
