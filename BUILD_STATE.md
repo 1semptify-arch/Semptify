@@ -273,6 +273,19 @@ All checks passed.
 **Pending:** the separate duplicated hub implementation inside `app/core/semptify_internal_sdk.py` still has its legacy retention shape and remains follow-on scope, as do the broader memory-backed ModuleHub/document readers owned by `task-e62c96ca`. The eviction pack handler's pre-existing unawaited async `get_case_builder()` call was logged out-of-scope as `intake-793871a9`. This entry does not claim a full-suite pass.
 
 ---
+## Session — 2026-12-12 — Token refresh exception logging redacted (crew-backend, task task-48ecde70)
+
+**Context:** Silent token refresh and decrypt failures could persist raw provider exception text and tracebacks. Those strings can carry OAuth endpoint details, tenant/session context, provider response bodies, or credential material when export/download paths fall back to automatic token refresh.
+
+**Done:**
+- `app/core/auto_refresh.py` decrypt failure, provider-refresh exception, and outer silent-refresh exception logs now use the established `safe_exception_log_details()` class-only correlation format; `exc_info=True` and raw exception interpolation are removed.
+- `app/modules/storage/router.py::refresh_access_token` no longer logs provider response bodies on non-200 responses; it logs a generated `err_` correlation ID and integer HTTP status only. Transport/DB exceptions use the same class-only correlation helper.
+- Added `tests/test_token_refresh_log_sanitization.py` with non-credential-shaped synthetic tenant/session/endpoint sentinels covering decrypt failure, provider non-200 response bodies, provider transport exceptions, inner auto-refresh exceptions, and outer silent-refresh exceptions.
+- Adjacent out-of-scope raw logging surfaces were intake-logged rather than absorbed: `intake-5b93adb6` (stateless OAuth/token manager/security refresh fallbacks), `intake-4c598e70` (OAuth callback/initiation raw exception and redirect reflection), and `intake-e9d1cffe` (post-merge vault-export sanitization regression remains observable).
+
+**Verified:** Python 3.11.9. `py_compile` PASS on `app/core/auto_refresh.py`, `app/modules/storage/router.py`, and `tests/test_token_refresh_log_sanitization.py`; targeted Ruff PASS on the same files; `pytest tests/test_token_refresh_log_sanitization.py tests/test_log_redaction.py --no-cov -q` -> 15/15 passed in 13.89s; direct runtime log capture through the real `_try_decrypt()` and `refresh_access_token()` paths emitted class-only `err_` records with `exception_type=RuntimeError` and zero occurrences of the synthetic tenant/session/endpoint sentinel or traceback; `CI=true tools/guardrail_engine.py` passed all checks. The module-contract registry index was byte-restored after the guardrail's known rewrite behavior and is not part of the diff.
+
+**Caveat:** focused verification only — no full-suite claim and no live provider OAuth transaction. `tests/test_vault_export_log_sanitization.py` remains 1/4 on this base because three endpoint tests fail before their redaction assertions against the stale pre-teardown storage seam; observed as pre-existing and logged as `intake-e9d1cffe`, not caused or fixed by this task.
 
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
