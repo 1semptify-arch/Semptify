@@ -1,6 +1,7 @@
 """Tests for app.core.module_contracts — Function-group contract registry."""
 
 import pytest
+from pydantic import ValidationError
 
 from app.core.module_contracts import (
     ContractStage,
@@ -284,7 +285,10 @@ class TestModuleContractFlow:
 
         data = self._base()
         data["flow"] = [{"step": 1, "id": "x", "subject": "user", "verb": "", "object": "o"}]
-        with pytest.raises(Exception):
+        with pytest.raises(
+            ValidationError,
+            match=r"flow\.0\.verb\s+String should have at least 1 character",
+        ):
             ModuleContract.model_validate(data)
 
 
@@ -344,7 +348,10 @@ class TestMinimumSurface:
         surface = self._surface()
         del surface["goal"]
         data["minimum_surface"] = surface
-        with pytest.raises(Exception):
+        with pytest.raises(
+            ValidationError,
+            match=r"minimum_surface\.goal\s+Field required",
+        ):
             ModuleContract.model_validate(data)
 
     def test_empty_surface_rejected(self):
@@ -366,7 +373,10 @@ class TestMinimumSurface:
         surface = self._surface()
         del surface["extras"][0]["justification"]
         data["minimum_surface"] = surface
-        with pytest.raises(Exception):
+        with pytest.raises(
+            ValidationError,
+            match=r"minimum_surface\.extras\.0\.justification\s+Field required",
+        ):
             ModuleContract.model_validate(data)
 
     def test_extra_kind_enum(self):
