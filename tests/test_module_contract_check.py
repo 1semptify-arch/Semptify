@@ -157,3 +157,143 @@ def test_module_contract_check_detects_staleness_without_mutating_repo(monkeypat
     assert not missing_index.exists()
     assert list(missing_repo.rglob("*")) == []
     _assert_no_repo_write_target(generate_calls, missing_repo)
+
+
+# ---------------------------------------------------------------------------
+# Derivation drift enforcement (task-25d3a341)
+# ---------------------------------------------------------------------------
+
+
+def _demo_group():
+    from app.core.module_contracts import FunctionGroupContract
+
+    return FunctionGroupContract(
+        module="demo",
+        group_name="demo_group",
+        title="Demo",
+        description="Demo canonical description.",
+        inputs=("alpha_input",),
+        outputs=("result",),
+        dependencies=(),
+    )
+
+
+def _demo_contract_payload(**overrides) -> dict:
+    payload = {
+        "module_name": "Demo",
+        "layout": (
+            "app/modules/demo/ — 1 registered function groups (demo_group). "
+            "Derived record: page layout not yet described."
+        ),
+        "inputs": [{"name": "alpha_input", "type": "field", "required": True}],
+        "input_audit": [
+            {
+                "input_name": "alpha_input",
+                "source": "other",
+                "note": "Derived from FunctionGroupContract; real input source not yet recorded.",
+            }
+        ],
+        "preview_state": None,
+        "review_state": None,
+        "output_type": "other",
+        "output_how": "Registered function groups return named outputs (result) via the module's routes/services.",
+        "output_where": "app.modules.demo function outputs",
+        "output_why": "Serves the Demo functions declared in its FunctionGroupContracts.",
+        "process_description": "Demo canonical description.",
+        "process_context": "Derived record. Invoked via the demo module's registered routes and dependencies.",
+        "narrative_events": [],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _wire_demo_registry(monkeypatch, module_contract_payload: dict):
+    """Monkeypatch the schema registry/index path and the live FGC registry so
+    the check runs against exactly one demo module."""
+    contract = ModuleContract.model_validate(module_contract_payload)
+    registry = ModuleContractRegistry(modules_root=None)
+    registry.contracts["app.modules.demo"] = contract
+    registry.load = lambda: registry
+
+    monkeypatch.setattr(
+        module_contract,
+        "validate_all_module_contracts",
+        lambda: {"status": "pass", "loaded": ["app.modules.demo"], "violations": []},
+    )
+    monkeypatch.setattr(module_contract, "ModuleContractRegistry", lambda: registry)
+
+    import app.core.contract_loader as contract_loader
+    from app.core.module_contracts import contract_registry as fgc_registry
+
+    monkeypatch.setattr(contract_loader, "load_all_contracts", lambda *a, **k: {"loaded": 1, "failed": 0})
+    monkeypatch.setattr(fgc_registry, "list_contracts", lambda: [_demo_group()])
+
+    return registry
+
+
+def _write_demo_module(repo: Path, payload: dict) -> None:
+    module_dir = repo / "app" / "modules" / "demo"
+    module_dir.mkdir(parents=True)
+    (module_dir / "module_contract.json").write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_drift_check_fails_on_stale_inputs_and_unfrozen_prose(monkeypatch, tmp_path):
+    payload = _demo_contract_payload(
+        inputs=[],  # alpha_input missing — machine-owned drift
+        input_audit=[],
+        layout="Hand-authored prose with no freeze recorded.",
+    )
+    _wire_demo_registry(monkeypatch, payload)
+    check = _load_module_contract_check()
+
+    repo = tmp_path / "drift-repo"
+    _write_demo_module(repo, payload)
+    entries = ModuleContractRegistry(modules_root=None)
+    contract = ModuleContract.model_validate(_demo_contract_payload())
+    entries.contracts["app.modules.demo"] = contract
+    _write_index(repo / "docs" / "registry" / "module_contracts_index.json", entries.build_index())
+
+    result = check.run(repo_root=repo)
+
+    assert not result.passed
+    assert "derivation drift" in result.summary.lower()
+    assert "demo" in result.details
+    assert "inputs" in result.details
+    assert "unfrozen-hand-authored" in result.details
+
+
+def test_drift_check_passes_current_contract_and_honors_freeze(monkeypatch, tmp_path):
+    check = _load_module_contract_check()
+
+    # Compliant exactly-derived contract passes.
+    payload = _demo_contract_payload()
+    _wire_demo_registry(monkeypatch, payload)
+    repo = tmp_path / "current-repo"
+    _write_demo_module(repo, payload)
+    entries = ModuleContractRegistry(modules_root=None)
+    entries.contracts["app.modules.demo"] = ModuleContract.model_validate(_demo_contract_payload())
+    _write_index(repo / "docs" / "registry" / "module_contracts_index.json", entries.build_index())
+
+    result = check.run(repo_root=repo)
+    assert result.passed, result.details or result.summary
+
+    # The same hand-authored layout passes once the freeze is recorded.
+    frozen_payload = _demo_contract_payload(
+        layout="Hand-authored prose, intentionally curated.",
+        derivation_freeze={"layout": "Curated page documentation; derivation would destroy it."},
+    )
+    _wire_demo_registry(monkeypatch, frozen_payload)
+    frozen_repo = tmp_path / "frozen-repo"
+    _write_demo_module(frozen_repo, frozen_payload)
+    frozen_entries = ModuleContractRegistry(modules_root=None)
+    frozen_entries.contracts["app.modules.demo"] = ModuleContract.model_validate(frozen_payload)
+    _write_index(
+        frozen_repo / "docs" / "registry" / "module_contracts_index.json",
+        frozen_entries.build_index(),
+    )
+
+    frozen_result = check.run(repo_root=frozen_repo)
+    assert frozen_result.passed, frozen_result.details or frozen_result.summary

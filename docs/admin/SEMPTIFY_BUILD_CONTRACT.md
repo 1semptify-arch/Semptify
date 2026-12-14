@@ -26,6 +26,16 @@ Every module/function must ship with this record completed **at build time**, as
 
 Where the two overlap (`inputs`, `outputs`, dependencies), `module_contract.json` must be **generated or derived from the registered contract**, not hand-written as a divergent copy. Hand-authoring the same fields in both places is the documented staleness pattern this contract exists to prevent.
 
+**Derivation policy for existing contracts [AMENDED 2026-12-13]:** Derivation is not one-time — machine-owned fields are continuously refreshed from the live registry by `tools/derive_module_contracts.py --write`. Ownership per field:
+
+- **Machine-owned, always refreshed:** `process_description` (concatenated group descriptions); `inputs` (names + `required` flags — human annotations the registry cannot know, such as `type`/`expected_size`/`note`, are preserved per surviving input name); `input_audit` (exactly one entry per input — authored `source`/`note` preserved per surviving name); `flow` (via `--sync-flow`).
+- **Machine-owned while in generated form, human-owned once polished:** `layout`, `output_how`, `output_where`. These start as derived placeholder prose meant for human polish. Once hand-authored they must not be overwritten — but the divergence must be recorded in the contract's optional `derivation_freeze` map (field → reason). A hand-authored version of these fields with no freeze record fails the build: either restore the derived form or record the intentional freeze.
+- **Human-owned, never overwritten:** `module_name`, `output_type`, `output_why`, `process_context`, `preview_state`, `review_state`, `narrative_events`, `minimum_surface`.
+
+**Enforcement scope [AMENDED 2026-12-13]:** `module_contract_check` in `tools/guardrail_engine.py` currently enforces the non-description fields — `inputs`, `input_audit` coverage, and generated-form `layout`/`output_how`/`output_where` — against the live registry, honoring recorded freezes. `process_description` and `flow` are machine-owned and refreshed by the tool, but are not yet guard-enforced: description enforcement belongs to the description-refresh lineage (task-23ebc30b) and flow to the `--sync-flow` machinery (task-bef46767); wiring either into the guard before those lineages land would fail the build on pre-existing staleness this policy did not create.
+
+A freeze is a recorded exception, not a loophole: the reason must say why the hand-authored version is intentionally divergent (e.g. module-concept inputs that the FGC parameter list cannot express). Where the freeze records an FGC coverage gap, the correct long-term fix is in `register.py`, not in the JSON. The guardrail comparison logic lives in exactly one place — `tools/derive_module_contracts.py::assess_contract` — so enforcement can never drift from the refresh tool.
+
 **Retroactivity:** Applies forward-only, to modules built after this contract is approved. Existing modules are flagged for a Part 1 record opportunistically during the standing documentation reconciliation pass — not a dedicated backfill project.
 
 | Field | Description | Required |

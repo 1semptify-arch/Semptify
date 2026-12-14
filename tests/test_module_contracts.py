@@ -398,3 +398,82 @@ class TestMinimumSurface:
         data["minimum_surface"] = surface
         with pytest.raises(Exception, match="duplicate declared minimum"):
             ModuleContract.model_validate(data)
+
+
+# ---------------------------------------------------------------------------
+# derivation_freeze schema (task-25d3a341)
+# ---------------------------------------------------------------------------
+class TestDerivationFreeze:
+    def _base(self):
+        return {
+            "module_name": "M",
+            "layout": "L",
+            "output_type": "other",
+            "output_how": "h",
+            "output_where": "w",
+            "output_why": "y",
+            "process_description": "p",
+            "process_context": "c",
+        }
+
+    def test_optional_absent(self):
+        from app.core.module_contract import ModuleContract
+
+        c = ModuleContract.model_validate(self._base())
+        assert c.derivation_freeze is None
+
+    def test_valid_freeze_accepted(self):
+        from app.core.module_contract import ModuleContract
+
+        data = self._base()
+        data["derivation_freeze"] = {
+            "layout": "Hand-authored page documentation; derivation would destroy it.",
+            "inputs": "Conceptual module-level inputs documented instead of FGC parameters.",
+        }
+        c = ModuleContract.model_validate(data)
+        assert c.derivation_freeze["layout"].startswith("Hand-authored")
+
+    def test_unknown_field_rejected(self):
+        from app.core.module_contract import ModuleContract
+
+        data = self._base()
+        data["derivation_freeze"] = {"output_why": "not a derivable field"}
+        with pytest.raises(Exception, match="derivable fields"):
+            ModuleContract.model_validate(data)
+
+    def test_empty_reason_rejected(self):
+        from app.core.module_contract import ModuleContract
+
+        data = self._base()
+        data["derivation_freeze"] = {"layout": "   "}
+        with pytest.raises(Exception, match="non-empty reason"):
+            ModuleContract.model_validate(data)
+
+
+# ---------------------------------------------------------------------------
+# Canonical vault-root contract copy
+# ---------------------------------------------------------------------------
+class TestVaultInitContractDescription:
+    def test_vault_init_names_no_leading_dot_root_and_derived_record_matches(self):
+        import importlib.util
+        import json
+        import sys
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[1]
+        register_path = repo_root / "app" / "modules" / "vault" / "register.py"
+        spec = importlib.util.spec_from_file_location("vault_register_under_test", register_path)
+        assert spec is not None and spec.loader is not None
+        register_module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = register_module
+        spec.loader.exec_module(register_module)
+
+        contract = contract_registry.get("vault", "vault_init")
+        assert contract is not None
+        assert ".Semptify5.0" not in contract.description
+        assert "Semptify5.0/ root" in contract.description
+
+        contract_path = repo_root / "app" / "modules" / "vault" / "module_contract.json"
+        data = json.loads(contract_path.read_text(encoding="utf-8"))
+        assert contract.description in data["process_description"]
+        assert ".Semptify5.0/ root" not in data["process_description"]
