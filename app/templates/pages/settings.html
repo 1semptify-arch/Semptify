@@ -176,8 +176,9 @@
     });
 
     // Change storage
+    var storageSetupPath = {{ navigation.get_stage('storage_setup').path | tojson }};
     document.getElementById('change-storage-btn').addEventListener('click', function () {
-      window.location.href = '/storage-setup';
+      window.location.assign(storageSetupPath);
     });
 
     // Reset settings

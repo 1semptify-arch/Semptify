@@ -117,6 +117,13 @@ class NavigationRegistry:
             next_stage="vault_setup",
             requires_checkpoint=True,
         ),
+        "storage_setup": FlowStage(
+            id="storage_setup",
+            name="Storage Setup",
+            path="/storage-setup",
+            next_stage=None,
+            requires_checkpoint=False,
+        ),
         "reconnect": FlowStage(
             id="reconnect",
             name="Token Reconnect",
