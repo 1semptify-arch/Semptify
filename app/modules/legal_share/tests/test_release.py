@@ -248,7 +248,7 @@ async def test_gather_legend_defaults_when_no_key(storage, vault, db_session):
     ref = await release_service.resolve_document(_ctx(), VAULT_ID, db_session)
     legend = await release_service.gather_legend(_ctx(), ref)
     assert legend["is_default"] is True
-    assert legend["colors"]["yellow"] == "Key evidence"
+    assert legend["colors"]["yellow"] == "Key detail"
 
 
 # =============================================================================
@@ -300,7 +300,8 @@ async def test_release_creates_new_artifact_original_untouched(storage, vault, d
         manifest = json.loads(zf.read("release.json"))
         assert manifest["document"]["canonical_id"] == VAULT_ID
         legend = json.loads(zf.read("legend.json"))
-        assert legend["colors"]["yellow"]
+        assert legend["colors"]["yellow"] == "Key detail"
+        assert "evidence" not in legend["colors"]["yellow"].lower()
 
 
 @pytest.mark.anyio

@@ -58,7 +58,7 @@ ANNOTATION_TYPES = {
 # offline reader can decode highlight colors even when no DOCUMENT_KEY
 # overlay was ever set.
 DEFAULT_COLOR_KEY: dict[str, str] = {
-    "yellow": "Key evidence",
+    "yellow": "Key detail",
     "red": "Contradiction",
     "blue": "Date or deadline",
     "green": "Money",
