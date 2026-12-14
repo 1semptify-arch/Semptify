@@ -102,9 +102,6 @@ Dependencies: Tailwind CSS, Lucide Icons
           <button data-type="calendar_event" class="type-chip active px-2 py-1 text-xs font-medium rounded-full bg-amber-100 text-amber-700 border border-amber-200">
             Court Dates
           </button>
-          <button data-type="vault_item" class="type-chip active px-2 py-1 text-xs font-medium rounded-full bg-purple-100 text-purple-700 border border-purple-200">
-            Vault
-          </button>
         </div>
         
         <!-- Search -->
@@ -177,7 +174,7 @@ class InteractiveTimeline extends HTMLElement {
       datePreset: 'all',
       startDate: null,
       endDate: null,
-      itemTypes: ['document', 'timeline_event', 'calendar_event', 'vault_item'],
+      itemTypes: ['document', 'timeline_event', 'calendar_event'],
       evidenceOnly: false,
       searchQuery: '',
     };
@@ -547,14 +544,12 @@ class InteractiveTimeline extends HTMLElement {
       document: 'Documents',
       timeline_event: 'Events',
       calendar_event: 'Court',
-      vault_item: 'Vault',
     };
     
     const typeColors = {
       document: 'bg-blue-100 text-blue-700',
       timeline_event: 'bg-green-100 text-green-700',
       calendar_event: 'bg-amber-100 text-amber-700',
-      vault_item: 'bg-purple-100 text-purple-700',
     };
     
     const html = Object.entries(facets.by_type)
