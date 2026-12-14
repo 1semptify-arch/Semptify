@@ -9,7 +9,7 @@ Enhanced with advanced WebSocket management and job notifications.
 import json
 import logging
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 
 from app.core.cookie_auth import verify_user_id
 from app.core.event_bus import EventType, event_bus
@@ -34,6 +34,11 @@ def get_user_id_from_websocket(websocket: WebSocket) -> str | None:
 
 def _is_admin_user(user_id: str) -> bool:
     return get_role_from_user_id(user_id) == UserRole.ADMIN
+
+
+def _can_access_user_websocket_surface(requester_user_id: str, target_user_id: str) -> bool:
+    """Owner-or-admin authorization for user-targeted websocket HTTP surfaces."""
+    return target_user_id == requester_user_id or _is_admin_user(requester_user_id)
 
 
 def _can_subscribe(user_id: str, event_type: str) -> bool:
@@ -229,7 +234,10 @@ async def get_user_connections(
     user_id: str,
     user: UserContext = Depends(auth_gate),
 ):
-    """Get WebSocket connections for a specific user"""
+    """Get WebSocket connections for the requesting user, or any user as admin."""
+    if not _can_access_user_websocket_surface(user.user_id, user_id):
+        raise HTTPException(status_code=403, detail={"error": "websocket_user_forbidden"})
+
     ws_manager = get_websocket_manager()
     connections = ws_manager.get_user_connections(user_id)
 
@@ -242,7 +250,10 @@ async def send_notification_to_user(
     notification: dict,
     user: UserContext = Depends(auth_gate),
 ):
-    """Send a notification to a specific user via WebSocket"""
+    """Send a notification to the requesting user, or any user as admin."""
+    if not _can_access_user_websocket_surface(user.user_id, user_id):
+        raise HTTPException(status_code=403, detail={"error": "websocket_user_forbidden"})
+
     ws_manager = get_websocket_manager()
 
     message_type = notification.get("type", "notification")
