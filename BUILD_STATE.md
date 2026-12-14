@@ -229,6 +229,15 @@ All checks passed.
 **Pending:** Adjacent raw-logging surfaces remain owned elsewhere: token-refresh fallback logging is sibling branch task-07ae8e5b, storage router response-body logging is task-48ecde70, and `initiate_oauth` debug exception logging is intake-4c598e70.
 
 ---
+## Session — 2026-12-13 — AuditLogger handler isolation (crew-backend / task-3efef3ac)
+
+**Changed:** `app/core/audit_logger.py` now keeps default construction on the canonical `semptify.audit` logger while reusing an existing matching FileHandler; explicit-path instances use non-propagating instance child loggers so tests/custom sinks cannot emit through runtime audit handlers. `tests/test_audit_logger_privacy.py` adds regression coverage and closes test file handlers.
+
+**Lock impact:** none — internal. Constructor and helper signatures are unchanged; `get_audit_logger()`, `log_event`, `get_user_events`, event serialization, JSONL format, and the runtime singleton's `semptify.audit` logger name are preserved. No open/in-progress task overlaps `app/core/audit_logger.py`.
+
+**Verified:** Python 3.11.9 `py_compile` clean; Ruff clean; focused pytest 9/9 (`tests/test_audit_logger_privacy.py` plus `tests/test_coverage_core_services.py::test_audit_logger_event_helpers`); runtime JSONL probe in a scratch working directory: isolated writes left the default log unchanged, two same-path instances wrote exactly two total lines, and the runtime singleton wrote exactly one default-log line; guardrail engine all 11 checks passed.
+
+**Pending:** intake-e099c670 records the unrelated vault sidebar upload regression (2/5 adjacent tests fail on the mandated base); intake-37c22d0b records missing AuditLogger FunctionGroupContract registration as separate design work.
 
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
