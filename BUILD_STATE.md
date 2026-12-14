@@ -19208,3 +19208,15 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - **Out of scope noticed:** vault export raw logging logged as
   `intake-9ca5051f`; raw exception text in overlay service response messages
   logged as `intake-fb75fb97`.
+
+## 2026-12-14 - OmniRoute setup workbook removal (PR #390, devin)
+
+- **Removed:** `tools/omniroute_setup_workbook.html`, an obsolete interactive
+  setup guide for OmniRoute. OmniRoute has been permanently removed from the
+  workstation; keeping the workbook would direct users to reinstall removed
+  software.
+- **Verified:** `venv311` Python compile check passed for `app/main.py`,
+  `app/core/navigation.py`, the vault/onboarding/documents routers, and
+  `app/services/vault_upload_service.py`. No application Python code changed.
+- **Pending:** PR #390 requires normal review/merge before the removal reaches
+  `main` and deploys.
