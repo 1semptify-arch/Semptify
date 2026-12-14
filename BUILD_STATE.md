@@ -1,3 +1,16 @@
+## Session — 2026-12-14 — Alembic merge-head fix for failed Render deploy (fix/alembic-merge-heads-20261214)
+
+**Context:** Manual deploy `dep-dcg5p0utlv9c73cuc7r0` (af562f5 — PR #387 merge train + BUILD_STATE) failed `update_failed` ~21:18 UTC at Stage 3/7 Database Migrations; uvicorn exit status 3 = STARTUP_FAILURE. Root cause: the merge train landed three migrations all parented on `20261110_voice_post_flags` → three alembic heads → `command.upgrade(cfg, "head")` raises "Multiple head revisions are present" inside lifespan startup. Render kept the previous deploy (f9844b4) live; prod stayed up on Dec-11 code.
+
+**Done:**
+- Added merge revision `3cc65ccd788b` joining `20261211_function_access_tokens` + `20261212_drop_vault_manifest` + `20261212_scrub_deep_ocr_payload` — the sequencing note inside the scrub migration prescribes exactly this ("add the normal Alembic merge revision rather than rewriting either migration"). Empty upgrade/downgrade.
+- Verified on a scratch DB stamped at `20261110_voice_post_flags`: `alembic upgrade head` applied all three branches + merge — vault manifest tables dropped, `function_access_tokens` created, Deep OCR payload scrubbed to `{"vault_id": ...}`; `alembic heads` now reports a single head.
+
+**Known broken/pending:**
+- The destructive migrations (vault manifest drop, Deep OCR scrub) have never run against prod data — they execute for real on the next successful deploy. Scope was Brad-approved 2026-12-12; the deploy itself is the remaining verification.
+- `merge-train/2026-12-14` branch already contains TWO duplicate merge revisions over these same three heads plus four more sibling heads (`drop_vault_items_fts`, `unique_user_capability_rows`, `drop_users_display_avatar_drift`, `widen_package_user_ids`) — it needs its own head cleanup before it can land.
+- Process gap: nothing in CI/pre-ship checks `alembic heads` count — this is the second multi-head incident class (see also dep-daju6q0jo6nc73fa859g / dep-dajucd95efls73acoplg exit-3 note in app/main.py).
+
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
 **Context:** ~115 local branches had accumulated unmerged against origin/main — completed privacy/security work (vault.db rewrite, tenant isolation, log redaction, cookie-proof gates, zero-possession teardown) existed only on branches while dispatch workers kept building on stale main.
