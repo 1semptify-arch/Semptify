@@ -19864,3 +19864,33 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - **Out of scope noticed:** broader external SDK auth/API drift logged as
   `intake-05fa2bad`; stale vault-router header examples logged as
   `intake-4fb91a9b`.
+## 2026-12-12 - Document export download route unshadowed (task-f6589c67, crew-backend)
+
+- **Routing fix:** GET `/api/documents/export/download` is now registered
+  before GET `/api/documents/{doc_id}/download`, so Starlette/FastAPI no
+  longer treats the literal `export` path segment as a document id. No
+  endpoint signature, auth tier, response model, export format, or document
+  read path changed.
+- **Lock impact:** route precedence only — the documents export contract and
+  endpoint shapes are unchanged. In-flight document-router work must preserve
+  literal multi-segment routes ahead of parameterized routes that can match
+  the same path; rebase rather than reintroducing `/export/download` after
+  `/{doc_id}/download`.
+- **Regression coverage:** `tests/test_documents_process_zero_possession.py::test_export_download_route_is_not_shadowed_by_doc_id_download`
+  proves the first full Starlette match for `/api/documents/export/download`
+  is the export route and that it is registered before the parameterized
+  download route.
+- **Verified:** Python 3.11.9 `py_compile` clean for the touched router and
+  test; focused route regression `1 passed`; ruff clean; guardrail engine all
+  checks passed (the guardrail's CRLF-only registry-index rewrite was
+  byte-restored as outside scope). A loopback uvicorn test-auth harness
+  verified live HTTP routing through IronBee: `/api/documents/export/download`
+  returned the export endpoint's distinct `No documents found to export` 404,
+  while `/api/documents/doc_route_probe/download` returned the parameterized
+  endpoint's `Document not found` 404.
+- **Known unrelated failure:** the pre-existing zero-possession end-to-end
+  test in the same file still fails on this dispatcher base because
+  `overlay_record_ids` is empty after processing (`1 failed, 4 passed` for the
+  full file; reproducible in isolation). The route-order diff has zero
+  intersection with that processing/overlay path; logged as `intake-e42fdd08`
+  rather than expanding scope.

@@ -1274,22 +1274,6 @@ async def thumbnail_document(
     )
 
 
-@router.get("/{doc_id}/download")
-async def download_document(
-    doc_id: str, user: StorageUser = Depends(yellow_access), db: AsyncSession = Depends(get_db)
-):
-    """Download the original document bytes from the user's vault."""
-
-    from fastapi.responses import Response
-
-    vault_doc, content = await _read_owned_vault_content(doc_id, user, db)
-    return Response(
-        content=content,
-        media_type=_safe_media_type(vault_doc.mime_type),
-        headers={"Content-Disposition": _content_disposition("attachment", vault_doc.filename)},
-    )
-
-
 @router.get("/export/download")
 async def export_documents(
     doc_type: str | None = Query(None, description="Filter by document type"),
@@ -1452,6 +1436,22 @@ async def export_documents(
             media_type="application/zip",
             headers={"Content-Disposition": f"attachment; filename=semptify_documents_{timestamp}.zip"},
         )
+
+
+@router.get("/{doc_id}/download")
+async def download_document(
+    doc_id: str, user: StorageUser = Depends(yellow_access), db: AsyncSession = Depends(get_db)
+):
+    """Download the original document bytes from the user's vault."""
+
+    from fastapi.responses import Response
+
+    vault_doc, content = await _read_owned_vault_content(doc_id, user, db)
+    return Response(
+        content=content,
+        media_type=_safe_media_type(vault_doc.mime_type),
+        headers={"Content-Disposition": _content_disposition("attachment", vault_doc.filename)},
+    )
 
 
 @router.get("/timeline/", response_model=list[TimelineEvent])

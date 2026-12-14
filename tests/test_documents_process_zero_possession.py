@@ -254,6 +254,33 @@ async def test_documents_process_writes_no_server_side_tenant_content(godmode_cl
     assert set(summary["read"]) <= set(DESCRIPTIVE_ALLOWLIST)
 
 
+def test_export_download_route_is_not_shadowed_by_doc_id_download():
+    """The literal export route must win before the parameterized download route."""
+    from starlette.routing import Match
+
+    from app.modules.documents.router import router
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/documents/export/download",
+        "root_path": "",
+        "headers": [],
+        "query_string": b"",
+    }
+    full_matches = []
+    for route in router.routes:
+        match, _ = route.matches(scope)
+        if match == Match.FULL:
+            full_matches.append(route)
+
+    assert full_matches
+    assert full_matches[0].path == "/api/documents/export/download"
+
+    route_paths = [route.path for route in router.routes]
+    assert route_paths.index("/api/documents/export/download") < route_paths.index("/api/documents/{doc_id}/download")
+
+
 def test_content_disposition_escapes_header_unsafe_filename():
     """Vault filenames must not be interpolated raw into response headers."""
     from app.modules.documents.router import _content_disposition
