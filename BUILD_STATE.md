@@ -454,6 +454,22 @@ All checks passed.
 **Verified:** Pre-fix reproduction: `tests/test_documents_process_zero_possession.py::test_documents_process_writes_no_server_side_tenant_content` failed with empty `overlay_record_ids` and the no-readable-overlay warning. Post-fix: `py_compile` PASS on `app/modules/documents/router.py`; targeted Ruff PASS; `git diff --check` PASS; focused/neighboring pytest `tests/test_documents_process_zero_possession.py tests/test_vault_upload_overlay.py tests/test_lane_one_first_read.py tests/test_document_pipeline_zero_possession.py -q --no-cov` **14/14 PASS** (two pre-existing aiosqlite closed-loop thread warnings); `tests/module_health/test_documents.py tests/test_log_redaction.py -q --no-cov` **11/11 PASS**. `CI=true tools/guardrail_engine.py` PASS, all 11 checks in 28.03s; its CRLF-only `docs/registry/module_contracts_index.json` mutation was byte-restored as outside scope. Live uvicorn verification on registered ad-hoc port 8025 used an isolated SQLite DB, signed test-auth cookie, render_mvp deferred-router warmup, synthetic analysis/TSA doubles, and the dev local-disk provider as tenant-owned storage: IronBee multipart upload returned **201** (`doc_ohzBxOhgplalOa62`, trace `a8666489edd3558baf0002c01a62fe49`); IronBee `POST /api/documents/process` returned **200** with `overlay_record_ids=["ovl_NWFKMOncGYbQ83tC"]` (trace `ca2dba94ddd3bf542bffff93503d12e0`); the tenant-local overlay file existed with `overlay_type=document_extraction`, `created_by=GUliveovr1`, and `extraction_method=documents_process_ephemeral`; server logs contained the overlay creation line and no `no readable extraction overlay` or overlay-write-failure warning. Port 8025 had no listener after shutdown.
 
 **Pending/caveats:** This is not proof against real Google/Dropbox/OneDrive accounts; the live provider was the canonical dev local-disk tenant-storage simulation. Full-repo pytest was not run. `document_center` intake has the same ownerless-call regression class tracked separately as `intake-344eeea9`. Legacy document detail/reprocess/intelligence rehydration after process restart remains the pre-existing follow-up already noted by task-78f344e4, not part of this repair.
+## Session — 2026-12-12 — External OverlayClient contract repair (crew-backend, task task-a0c7851c)
+
+**Done:**
+- Rewired all four external SDK overlay methods away from hallucinated module-level service functions and onto the registered `UnifiedOverlayManager` contract: `get_overlays()`, `create_overlay(CreateOverlayRequest(...))`, `update_overlay()`, and `delete_overlay()`.
+- Mirrored the external VaultClient dependency-injection pattern: the host supplies `provider` + `access_token`, the SDK lazily builds the real storage provider and user-bound overlay manager, and no database/OAuth token-resolution path was added.
+- Added focused regression coverage for create/list/update/delete, permission denial before storage access, and a static guard that the four nonexistent module-level imports cannot return.
+
+**Verified:**
+- `venv311/Scripts/python.exe -m py_compile app/sdk/external/overlay_client.py tests/test_external_overlay_client.py` — pass.
+- `venv311/Scripts/python.exe -m pytest tests/test_external_overlay_client.py -q --no-cov` — 6 passed. A coverage-enabled focused run also had 6 passed but exited 1 only because the repo-global focused-surface coverage artifact measured 24.40% against the fixed 30% threshold.
+- `venv311/Scripts/python.exe -m ruff check app/sdk/external/overlay_client.py tests/test_external_overlay_client.py` — pass.
+- Full guardrail engine — all 11 checks passed (context fact, contract route, fees policy, manifest sync, module contract, phase0 freeze, resource intake, route audit, stub, toolbox truth, wing theme).
+- Runtime probe against the real `UnifiedOverlayManager` on an isolated dev-only LocalDiskProvider tree: create returned an `ovl_...` id, list returned the stored payload, update changed the payload, delete returned true, and a final list was empty.
+- SDK package import probe without `SECRET_KEY`/`TESTING`: `app.sdk.external` imports `OverlayClient` without pulling `app.core.config`, FastAPI, SQLAlchemy, storage, or the overlay service.
+
+**Pending:** none for this task. External-loader token injection and any out-of-repo external-module callers were not redesigned or independently tested.
 
 ## Session — 2026-12-12 — Semptify merge train: 116 unmerged branches consolidated (merge-train/2026-12-12)
 
