@@ -1,6 +1,6 @@
 {
   "module_name": "Intake",
-  "layout": "app/modules/intake/ — 19 registered function groups (intake_upload, intake_upload_auto, intake_upload_batch, intake_process_vault, intake_process, intake_status, intake_list_documents, intake_get_document, intake_get_issues, intake_get_dates, intake_get_amounts, intake_get_parties, intake_get_text, intake_critical_issues, intake_upcoming_deadlines, intake_summary, intake_verify_notarization, intake_chain_of_custody, intake_enums). Derived record: page layout not yet described.",
+  "layout": "app/modules/intake/ — legacy non-MVP disk-backed intake compatibility surface; not mounted in render_mvp. 19 registered function groups (intake_upload, intake_upload_auto, intake_upload_batch, intake_process_vault, intake_process, intake_status, intake_list_documents, intake_get_document, intake_get_issues, intake_get_dates, intake_get_amounts, intake_get_parties, intake_get_text, intake_critical_issues, intake_upcoming_deadlines, intake_summary, intake_verify_notarization, intake_chain_of_custody, intake_enums). Derived record: page layout not yet described.",
   "inputs": [
     {
       "name": "days",

@@ -151,6 +151,9 @@ All checks passed.
 ## Session — 2026-12-11 — function access tokens made durable across instances (crew-backend, task-cb34af8a)
 
 ### Guardrail Engine Run — 2026-12-11T12:14:13+00:00
+## Session — 2026-12-12 — Legacy intake routes unmounted in render_mvp; vault-first intake is the production door (crew-backend, task plan-20261210-legacy-intake-routes-still-mounted-in-pr-6150)
+
+### Guardrail Engine Run — 2026-12-12T02:58:24+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
