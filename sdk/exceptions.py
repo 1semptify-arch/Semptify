@@ -41,8 +41,23 @@ class AuthenticationError(SemptifyError):
         redirect_url: str | None = None,
         **kwargs,
     ):
+        kwargs.setdefault("status_code", 401)
         super().__init__(message, **kwargs)
         self.redirect_url = redirect_url
+
+
+class SemptifyPermissionError(SemptifyError):
+    """Raised when the authenticated user lacks required permissions."""
+
+    def __init__(
+        self,
+        message: str = "Permission denied",
+        required_role: str | None = None,
+        **kwargs,
+    ):
+        kwargs.setdefault("status_code", 403)
+        super().__init__(message, **kwargs)
+        self.required_role = required_role
 
 
 class NotFoundError(SemptifyError):
@@ -52,12 +67,15 @@ class NotFoundError(SemptifyError):
         self,
         resource_type: str = "Resource",
         resource_id: str | None = None,
+        message: str | None = None,
         **kwargs,
     ):
-        message = f"{resource_type} not found"
-        if resource_id:
-            message = f"{resource_type} '{resource_id}' not found"
-        super().__init__(message, status_code=404, **kwargs)
+        if message is None:
+            message = f"{resource_type} not found"
+            if resource_id:
+                message = f"{resource_type} '{resource_id}' not found"
+        kwargs.setdefault("status_code", 404)
+        super().__init__(message, **kwargs)
         self.resource_type = resource_type
         self.resource_id = resource_id
 
@@ -71,7 +89,8 @@ class ValidationError(SemptifyError):
         errors: list | None = None,
         **kwargs,
     ):
-        super().__init__(message, status_code=422, **kwargs)
+        kwargs.setdefault("status_code", 422)
+        super().__init__(message, **kwargs)
         self.errors = errors or []
 
 
@@ -84,7 +103,8 @@ class RateLimitError(SemptifyError):
         retry_after: int | None = None,
         **kwargs,
     ):
-        super().__init__(message, status_code=429, **kwargs)
+        kwargs.setdefault("status_code", 429)
+        super().__init__(message, **kwargs)
         self.retry_after = retry_after
 
 
@@ -96,7 +116,8 @@ class ServerError(SemptifyError):
         message: str = "Internal server error",
         **kwargs,
     ):
-        super().__init__(message, status_code=500, **kwargs)
+        kwargs.setdefault("status_code", 500)
+        super().__init__(message, **kwargs)
 
 
 class StorageRequiredError(AuthenticationError):
@@ -108,17 +129,12 @@ class StorageRequiredError(AuthenticationError):
         redirect_url: str = "/storage/providers",
         **kwargs,
     ):
-        super().__init__(message, redirect_url=redirect_url, status_code=401, **kwargs)
+        kwargs.setdefault("status_code", 401)
+        super().__init__(message, redirect_url=redirect_url, **kwargs)
 
 
-class SemptifyPermissionError(SemptifyError):
-    """Raised when user lacks required permissions."""
+class UnsupportedOperationError(SemptifyError):
+    """Raised when an SDK operation has no supported server-side equivalent."""
 
-    def __init__(
-        self,
-        message: str = "Permission denied",
-        required_role: str | None = None,
-        **kwargs,
-    ):
-        super().__init__(message, status_code=403, **kwargs)
-        self.required_role = required_role
+    def __init__(self, message: str, **kwargs):
+        super().__init__(message, **kwargs)
