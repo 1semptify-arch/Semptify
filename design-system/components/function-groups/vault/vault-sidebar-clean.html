@@ -727,6 +727,50 @@
   gap: 12px;
 }
 
+.file-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--surface-secondary);
+  color: var(--text-primary);
+  text-align: center;
+  cursor: pointer;
+}
+
+.file-item:hover {
+  background: var(--surface-tertiary);
+}
+
+.file-icon {
+  width: 32px;
+  height: 32px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.file-icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.file-name {
+  max-width: 100%;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.file-size {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+
 .vault-footer {
   padding: 16px;
   border-top: 1px solid var(--border-primary);
@@ -1267,10 +1311,10 @@ function getFileIcon(file) {
   const category = getFileCategory(file);
   
   const icons = {
-    documents: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2v16a2 2 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+    documents: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
     images: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
-    audio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v10a3 3 0 0 3-3H12z"/><path d="M12 4v16"/></svg>',
-    video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 7 23 7 16 12 23 7"/><rect x="2" y="5" width="15" height="14" rx="2" ry="2"/></svg>'
+    audio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+    video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="2" y="5" width="15" height="14" rx="2" ry="2"/></svg>'
   };
   
   return icons[category] || icons.documents;
@@ -1296,14 +1340,28 @@ function toggleVaultCompact() {
   localStorage.setItem('vault_compact_mode', vaultState.compactMode);
 }
 
+function uploadProblemSummary(uploadErrors, selectedFiles) {
+  if (!uploadErrors.length) {
+    return 'Some files did not report an outcome. Check the vault before trying again.';
+  }
+
+  const firstError = uploadErrors[0];
+  const selectedFile = Number.isInteger(firstError.file_index) ? selectedFiles[firstError.file_index] : null;
+  const fileName = selectedFile ? selectedFile.name : 'One file';
+  const reason = firstError.error_message || firstError.error || 'could not be uploaded';
+  const reasonText = /[.!?]$/.test(reason) ? reason : `${reason}.`;
+  const action = firstError.recommended_action ? ` ${firstError.recommended_action}` : '';
+  return `${fileName}: ${reasonText}${action}`;
+}
+
 function handleVaultUpload(event) {
-  const files = event.target.files;
+  const files = Array.from(event.target.files);
   if (files.length === 0) return;
   
   const formData = new FormData();
   const fileMetadata = [];
   
-  Array.from(files).forEach((file) => {
+  files.forEach((file) => {
     formData.append('files', file);
     fileMetadata.push({
       name: file.name,
@@ -1326,23 +1384,40 @@ function handleVaultUpload(event) {
   })
   .then(response => response.json())
   .then(data => {
-    if (data.success) {
-      // Add files to vault state
-      vaultState.files.push(...data.files);
+    const uploadedFiles = Array.isArray(data.files) ? data.files : [];
+    const uploadErrors = Array.isArray(data.errors) ? data.errors : [];
+    const uploadedCount = uploadedFiles.length;
+    const errorCount = uploadErrors.length;
+    const unreportedCount = Math.max(files.length - uploadedCount - errorCount, 0);
+    const failedCount = errorCount + unreportedCount;
+
+    if (uploadedCount > 0) {
+      vaultState.files.push(...uploadedFiles);
       updateVaultUI();
-      
-      // Show success message
-      showVaultMessage('Upload successful!', 'success');
-      
-      // Emit event for other components
+    }
+
+    if (data.needs_reconnect) {
+      showVaultMessage(`${data.message || 'Storage connection expired.'} Reconnect storage and try again.`, 'error');
+      return;
+    }
+
+    if (uploadedCount > 0 && failedCount === 0) {
+      showVaultMessage(uploadedCount === 1 ? '1 file uploaded.' : `${uploadedCount} files uploaded.`, 'success');
       emitVaultEvent('vault-upload-success', data);
+      return;
+    }
+
+    const problemSummary = uploadProblemSummary(uploadErrors, files);
+    if (uploadedCount > 0) {
+      const failureLabel = failedCount === 1 ? '1 file could not be uploaded' : `${failedCount} files could not be uploaded`;
+      showVaultMessage(`${uploadedCount} of ${files.length} files uploaded. ${failureLabel}. ${problemSummary}`, 'warning');
     } else {
-      showVaultMessage(data.message || 'Upload failed', 'error');
+      showVaultMessage(`No files were uploaded. ${problemSummary}`, 'error');
     }
   })
   .catch(error => {
     console.error('Upload error:', error);
-    showVaultMessage('Upload failed', 'error');
+    showVaultMessage('Upload failed. Check your connection and try again.', 'error');
   })
   .finally(() => {
     hideUploadProgress();
@@ -1414,15 +1489,16 @@ function showVaultMessage(message, type) {
   const messageDiv = document.createElement('div');
   messageDiv.className = `vault-message vault-message-${type}`;
   messageDiv.textContent = message;
+  messageDiv.setAttribute('role', type === 'success' ? 'status' : 'alert');
   
   // Add to vault
   const vault = document.getElementById('{{ component_id }}');
   vault.appendChild(messageDiv);
   
-  // Auto-remove after 3 seconds
+  // Auto-remove after a short success confirmation or a readable failure interval
   setTimeout(() => {
     messageDiv.remove();
-  }, 3000);
+  }, type === 'success' ? 3000 : 7000);
 }
 
 function showLoadingState(elementId, message = 'Loading...') {

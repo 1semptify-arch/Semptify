@@ -213,23 +213,18 @@ def test_vault_upload_http_response_classifies_access_denied_as_permission(monke
 def test_vault_sidebar_upload_error_response_never_contains_raw_provider_text(monkeypatch):
     vault_router = importlib.import_module("app.modules.vault.router")
 
-    class FailingStorage:
+    class FailingVaultService:
         def __init__(self):
             self.upload_calls = []
 
-        async def upload_file(self, **kwargs):
+        async def upload(self, **kwargs):
             self.upload_calls.append(kwargs)
             raise RuntimeError("provider timeout: " + PROVIDER_SECRET)
 
-    failing_storage = FailingStorage()
-    folder_calls = []
-
-    async def fake_ensure_vault_folders(storage, provider):
-        folder_calls.append((storage, provider))
+    failing_service = FailingVaultService()
 
     monkeypatch.setattr(vault_router, "HAS_VAULT_SERVICE", True)
-    monkeypatch.setattr(vault_router, "get_provider", lambda provider, access_token: failing_storage)
-    monkeypatch.setattr(vault_router, "ensure_vault_folders", fake_ensure_vault_folders)
+    monkeypatch.setattr(vault_router, "get_vault_service", lambda: failing_service)
 
     import app.core.file_validator as file_validator
 
@@ -248,9 +243,10 @@ def test_vault_sidebar_upload_error_response_never_contains_raw_provider_text(mo
         )
 
     assert response.status_code == 200
-    assert len(folder_calls) == 1
-    assert len(failing_storage.upload_calls) == 1
+    assert len(failing_service.upload_calls) == 1
     body = response.json()
+    assert body["success"] is False
+    assert body["message"] == "No files were uploaded"
     assert body["errors"]
-    assert body["errors"][0]["error_type"] == "HTTPException"
+    assert body["errors"][0]["error_type"] == "upload_failed"
     _assert_no_provider_secret(json.dumps(body))
