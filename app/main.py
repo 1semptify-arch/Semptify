@@ -92,11 +92,6 @@ def get_base_path() -> Path:
 
 BASE_PATH = get_base_path()
 
-# OAuth re-auth initiation URL (has query param — cannot be a FlowStage path).
-# Registered as escape hatch at startup below.  Used only when the providers
-# static page is missing and we need to force a fresh Google Drive auth.
-_GOOGLE_DRIVE_FORCE_AUTH = "/onboarding/auth/google_drive?force_fresh=true"
-
 # Jinja2 templates for frontend UI pages
 templates = Jinja2Templates(directory=str(BASE_PATH / "app" / "templates"))
 # Expose SSOT navigation to all Jinja2 templates so templates use navigation.get_stage(...).path
@@ -423,14 +418,6 @@ async def lifespan(_app: FastAPI):
         "xhtml2pdf": "Advanced PDF (xhtml2pdf)",
         "asyncpg": "PostgreSQL Driver",
     }
-
-    # Register OAuth re-auth URL as escape hatch (has query param; cannot be a FlowStage path).
-    # TTL 0 = permanent — this is a stable OAuth initiation endpoint, not experimental.
-    navigation.add_escape_hatch(
-        _GOOGLE_DRIVE_FORCE_AUTH,
-        reason="Google Drive OAuth initiation URL — has ?force_fresh=true query param, intentionally excluded from FlowStage registry",
-        ttl_days=365,
-    )
 
     lifespan_logger.info("=" * 60)
     lifespan_logger.info("ðŸš€ STARTING %s v%s", lifespan_settings.app_name, lifespan_settings.app_version)
@@ -2364,15 +2351,12 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
         role_path = role_stage.path if role_stage else "/onboarding/select-role.html"
         return ssot_redirect(role_path, context="role_select legacy duplicate")
 
-    @fastapi_app.get("/storage/providers", response_class=HTMLResponse)
     @fastapi_app.get("/storage/providers.html", response_class=HTMLResponse)
-    async def storage_providers_page():
-        """Serve storage providers selection page."""
-        page_path = BASE_PATH / "static" / "onboarding" / "providers.html"
-        if page_path.exists():
-            return FileResponse(page_path)
-        # Fallback to OAuth if providers page doesn't exist
-        return ssot_redirect(_GOOGLE_DRIVE_FORCE_AUTH, context="providers fallback")
+    async def storage_providers_html_legacy():
+        """Redirect the retired static providers URL to the canonical reconnect route."""
+        providers_stage = navigation.get_stage("providers")
+        providers_path = providers_stage.path if providers_stage else "/storage/providers"
+        return ssot_redirect(providers_path, context="storage providers legacy html")
 
     # Register page redirect - Semptify uses OAuth-based auth, no username/password registration
     @fastapi_app.get("/register", response_class=HTMLResponse)
