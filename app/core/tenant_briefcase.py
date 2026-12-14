@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from app.core.utc import utc_now
+from app.core.utc import parse_iso, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -504,7 +504,7 @@ async def get_tenant_briefcase(user_id: str, user_name: str | None = None) -> Te
 
     try:
         # Load journal (captures/entries)
-        journal_data = await _load_journal_summary(user_id, briefcase.vault)
+        journal_data = await _load_journal_summary(user_id)
         briefcase.journal = journal_data
     except Exception as e:
         logger.warning(f"Failed to load journal for {user_id}: {e}")
@@ -540,43 +540,57 @@ async def get_tenant_briefcase(user_id: str, user_name: str | None = None) -> Te
 # =============================================================================
 
 
-async def _load_vault_summary(user_id: str) -> VaultSummary:
-    """Load vault documents and compute summary."""
+def _parse_iso_or_none(value: Any) -> datetime | None:
+    """Parse an ISO date/datetime value without letting one bad row empty the summary."""
+    if not value:
+        return None
     try:
-        from app.services.document_pipeline import get_document_pipeline
+        return parse_iso(str(value))
+    except (TypeError, ValueError):
+        return None
 
-        # Try pipeline first (has rich metadata)
-        pipeline = get_document_pipeline()
-        docs = pipeline.get_user_documents(user_id)
-        summary = pipeline.get_summary(user_id) if hasattr(pipeline, "get_summary") else {}
 
-        # Format last 10 documents
+async def _load_vault_summary(user_id: str) -> VaultSummary:
+    """Load the tenant-owned vault document manifest and compute summary."""
+    try:
+        from app.services.vault_upload_service import get_vault_service
+
+        docs = await get_vault_service().get_user_documents(user_id)
+
         doc_list = []
-        for doc in docs[-10:]:
+        for doc in docs[:10]:
             doc_list.append(
                 {
-                    "id": doc.id,
-                    "title": doc.title or doc.filename,
+                    "id": doc.vault_id,
+                    "title": doc.filename,
                     "filename": doc.filename,
-                    "doc_type": doc.doc_type.value if doc.doc_type else "unknown",
-                    "status": doc.status.value if doc.status else "unknown",
-                    "uploaded_at": doc.uploaded_at.isoformat() if doc.uploaded_at else None,
-                    "has_timeline": bool(doc.key_dates),
-                    "is_certified": getattr(doc, "registry_id", None) is not None,
+                    "doc_type": doc.document_type or "unknown",
+                    "status": doc.verification_state or "unknown",
+                    "uploaded_at": str(doc.uploaded_at) if doc.uploaded_at else None,
+                    "has_timeline": bool(doc.event_date or doc.received_date),
+                    "is_certified": doc.is_certified,
                 }
             )
 
-        # Count recent (this month)
         now = utc_now()
-        recent = len([d for d in docs if d.uploaded_at and (now - d.uploaded_at).days < 30])
+        recent = 0
+        by_type: dict[str, int] = {}
+        storage_used_bytes = 0
+        for doc in docs:
+            doc_type = doc.document_type or "unknown"
+            by_type[doc_type] = by_type.get(doc_type, 0) + 1
+            storage_used_bytes += doc.file_size or 0
+            uploaded_at = _parse_iso_or_none(doc.uploaded_at)
+            if uploaded_at and (now - uploaded_at).days < 30:
+                recent += 1
 
         return VaultSummary(
             total_documents=len(docs),
             recent_documents=recent,
             has_documents=len(docs) > 0,
-            by_type=summary.get("by_type", {}),
+            by_type=by_type,
             documents=doc_list,
-            storage_used_mb=sum(d.file_size for d in docs if hasattr(d, "file_size")) / (1024 * 1024),
+            storage_used_mb=storage_used_bytes / (1024 * 1024),
         )
     except Exception as e:
         logger.warning(f"Vault summary load failed: {e}")
@@ -668,15 +682,17 @@ def _journal_icon(entry_type: str) -> str:
     }.get(entry_type, "?")
 
 
-async def _load_journal_summary(user_id: str, vault: VaultSummary) -> JournalSummary:
-    """Load journal entries from the Journal module and from vault documents."""
+async def _load_journal_summary(user_id: str) -> JournalSummary:
+    """Load journal entries from the tenant-owned canonical journal store only."""
     entries: list[JournalEntry] = []
+    total_entries = 0
+    entries_this_month = 0
 
-    # Free-form journal entries (vault-overlay backed)
     try:
         from app.modules.journal.service import list_entries_for_user_id
 
-        overlays, _total = await list_entries_for_user_id(user_id, limit=200)
+        overlays, total_entries = await list_entries_for_user_id(user_id, limit=500)
+        now = utc_now()
         for overlay in overlays:
             payload = overlay.payload
             description = payload.get("title") or "Journal entry"
@@ -684,12 +700,16 @@ async def _load_journal_summary(user_id: str, vault: VaultSummary) -> JournalSum
             if content:
                 description = f"{description}: {content[:100]}{'…' if len(content) > 100 else ''}"
             has_attachments = bool(payload.get("document_link"))
+            occurred_at = payload.get("occurred_at") or ""
+            occurred_dt = _parse_iso_or_none(occurred_at)
+            if occurred_dt and occurred_dt.month == now.month and occurred_dt.year == now.year:
+                entries_this_month += 1
             entries.append(
                 JournalEntry(
                     id=overlay.overlay_id,
                     entry_type=payload.get("entry_type") or "note",
                     description=description,
-                    created_at=payload.get("occurred_at") or "",
+                    created_at=occurred_at,
                     is_urgent=bool(payload.get("is_urgent")),
                     has_attachments=has_attachments,
                     attachment_count=1 if has_attachments else 0,
@@ -699,59 +719,14 @@ async def _load_journal_summary(user_id: str, vault: VaultSummary) -> JournalSum
     except Exception as _e:
         logger.warning("Journal vault load failed: %s", _e)
 
-    # Also include recent vault uploads as journal-style activity
-    try:
-        from app.services.vault_upload_service import get_vault_service
-
-        vault_service = get_vault_service()
-        docs = await vault_service.get_user_documents(user_id)
-        for doc in docs[:50]:
-            is_urgent = (doc.document_type or "") in (
-                "eviction_notice",
-                "court_order",
-                "lease_termination",
-                "court_summons",
-                "court_complaint",
-            )
-            entries.append(
-                JournalEntry(
-                    id=str(doc.vault_id),
-                    entry_type="document_upload",
-                    description=f"Document: {doc.filename}",
-                    created_at=str(doc.uploaded_at) if doc.uploaded_at else "",
-                    is_urgent=is_urgent,
-                    has_attachments=True,
-                    attachment_count=1,
-                    icon="●",
-                )
-            )
-    except Exception as _e:
-        logger.warning("Journal vault load failed: %s", _e)
-
-    if not entries:
-        for doc in vault.documents:
-            is_urgent = doc.get("doc_type") in ["eviction_notice", "court_order", "lease_termination"]
-            entries.append(
-                JournalEntry(
-                    id=doc["id"],
-                    entry_type="document_upload",
-                    description=f"Document: {doc['title']}",
-                    created_at=doc.get("uploaded_at", ""),
-                    is_urgent=is_urgent,
-                    has_attachments=True,
-                    attachment_count=1,
-                    icon="●",
-                )
-            )
-
     urgent_count = len([e for e in entries if e.is_urgent])
 
     return JournalSummary(
-        total_entries=len(entries),
-        entries_this_month=vault.recent_documents,
-        has_journal=len(entries) > 0,
+        total_entries=total_entries,
+        entries_this_month=entries_this_month,
+        has_journal=total_entries > 0,
         urgent_entries=urgent_count,
-        recent_entries=sorted(entries, key=lambda x: x.created_at, reverse=True)[:5],
+        recent_entries=entries[:5],
     )
 
 
