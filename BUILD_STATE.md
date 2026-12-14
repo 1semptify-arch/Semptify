@@ -187,6 +187,9 @@ All checks passed.
 ## Session — 2026-12-12 — Vault deletion invalidates VaultDocumentIndex memory cache (crew-backend, task task-a82f4a52)
 
 ### Guardrail Engine Run — 2026-12-12T03:20:08+00:00
+## Session — 2026-12-11 — Document registry metadata authorization gates (crew-backend, task task-e372d43c)
+
+### Guardrail Engine Run — 2026-12-11T23:05:39+00:00
 
 - **context_fact_check**: PASS — Part 3B context_fact schema, consumer filter, and gatherer attestation verified
 - **contract_route_check**: PASS — FunctionGroupContract allowed_routes/prefixes/tiers match actual routes.
