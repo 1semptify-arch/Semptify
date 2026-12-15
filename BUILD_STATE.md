@@ -19248,3 +19248,56 @@ sessions); embedded images are dropped from edited exports (noted to user).
   no new markdown file was created; no runtime code changed. `venv311` is
   Python 3.11.9 and `python -m py_compile app/main.py app/core/navigation.py`
   passed after the doctrine edit.
+
+## 2026-12-15 - Tenant welcome page rebuilt for backstage simplicity (welcome-backstage-simplicity-20261215, devin)
+
+- **Scoped slice:** rebuilt only `static/public/welcome.html`; onboarding flow,
+  preamble routing, vault behavior, provider choice, storage behavior, and all
+  runtime Python were intentionally unchanged. Exact public copy remains subject
+  to Brad approval before ship.
+- **What changed:** removed user-facing RECORD/KNOW/ACT pillar teaching, bordered
+  action-card composition, generic "Get Started" framing, duplicated explanatory
+  sections, dead navigation JavaScript, and the low-contrast/busy visual shape.
+  The page now leads with one stressed-tenant goal — keep one important notice,
+  photo, or message findable — then three plain steps, one primary action
+  (`Connect storage to begin` → existing `/preamble` route), a visible `/help`
+  escape at the top, and a compact not-a-law-firm/legal-aid clarification.
+- **Backstage doctrine applied:** pillars remain implementation structure, not
+  user language. The user is not asked to learn Semptify before use. Negative
+  phrasing is limited to facts needed for use or safety (`No separate username
+  or password`; files remain in user storage), not self-praise.
+- **Zen pass:** GOAL — a stressed tenant can understand the first useful step
+  and either enter the existing setup path or reach urgent help. MINIMUM SET —
+  purpose line, urgent-help route, short step list, one primary action,
+  safety/storage fact, legal boundary, canonical footer. JUSTIFIED EXTRAS —
+  skip link for accessibility; checkpoint cookie because the existing preamble
+  route requires it. SUBTRACTIONS — pillar labels/cards, redundant outcome
+  section, dead JS, duplicate explanation, unused mono font load. VERDICT —
+  ship for Brad copy review, not public release without that approval.
+- **Eye-path audit:** mobile and desktop both move brand/purpose → urgent-help
+  escape → first action context → chronological steps 1/2/3 → one primary CTA →
+  legal boundary → canonical footer. No earlier-step control sits below a
+  later-step control; there is only one primary action.
+- **Live verification:** exercised at `http://127.0.0.1:8039/welcome.html`
+  with cache-busting URLs. Mobile 375px and desktop 1280px screenshots captured
+  (`E:\Temp\semptify-welcome-mobile-final-verified2-20261214-230425.png`,
+  `E:\Temp\semptify-welcome-desktop-final-verified2-20261214-230126.png`).
+  No horizontal overflow (`scrollWidth == innerWidth` at both widths); primary
+  CTA fully visible in the first 375x800 viewport; click-through reached
+  `/onboarding/providers` with `semptify_checkpoint=acknowledged`; browser
+  console error list empty. CTA/step-number measured contrast 6.87:1; help link
+  measured 10.80:1 against its actual zone background.
+- **Failure-as-data fix during verification:** hover over the CTA initially
+  exposed a real contrast bug — the global `a:hover` rule out-specified the
+  local `.cta-button` color and turned the label dark-on-dark. The fix is a
+  root-cause CSS state fix (`.cta-button:hover` now preserves inverse text),
+  verified live with computed styles (`rgb(253,253,252)` text on hover).
+- **Automated checks:** static copy/token checks PASS (no pillar labels, no
+  card class, no promotional cost/account framing, one CTA); `git diff --check`
+  PASS; `python -m pytest tests/test_ssot_architecture.py -q --no-cov`
+  8/8 PASS. No Python files changed, so no Python compile artifact was
+  applicable beyond the already verified app runtime.
+- **Known limitation / next slice:** the injected universal footer still carries
+  dense repeated legal/AI notice copy and dominates the lower page. It was not
+  changed because this task was scoped to `static/public/welcome.html` only;
+  it should be audited as its own canonical-footer slice.
