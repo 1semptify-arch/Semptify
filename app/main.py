@@ -79,6 +79,7 @@ from app.core.ssot_guard import ssot_redirect
 from app.core.tenant_briefcase import get_tenant_briefcase
 from app.core.role_surfacing import get_role_surfacing
 from app.modules.case_builder.fca_guard import require_fca_readiness
+from app.modules.portal.pages import portal_pages
 
 
 # PyInstaller frozen executable detection
@@ -102,6 +103,7 @@ templates = Jinja2Templates(directory=str(BASE_PATH / "app" / "templates"))
 # Expose SSOT navigation to all Jinja2 templates so templates use navigation.get_stage(...).path
 # instead of hardcoded URL strings (Known Failure #9).
 templates.env.globals["navigation"] = navigation
+templates.env.globals["portal_pages"] = portal_pages
 
 # Expose concrete subject starters for AI-assist surfaces (Task 3 content pass).
 from app.core.subject_starters import get_subject_starters as _get_subject_starters
@@ -6802,6 +6804,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
 # Create the app instance
 app = create_app()
 fastapi_app = app
+templates.env.globals["url_path_for"] = fastapi_app.url_path_for
 
 
 # =============================================================================
