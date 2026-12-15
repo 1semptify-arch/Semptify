@@ -192,3 +192,29 @@ Fact before fiction.
 We do not act out of fear, greed, or the need for recognition.
 We do things the right way because it is the right thing to do.
 Every line of code either helps someone in crisis — or it shouldn't be there.
+
+### Back-of-house doctrine — the fixer loop (Brad, 2026-12-14 — internal, binding)
+
+This is workshop law, not public copy. It must never become a headline, slogan, feature claim, merit badge, or "we do / we don't" explanation of Semptify. The public does not need to hear the code from us. If we live by it, the build will show it.
+
+Internal structure stays backstage. The pillars, modules, doctrines, and build codes shape the machine; they are not user-facing concepts. A user should never need to know what RECORD, KNOW, ACT, or GOVERN means, what module is running, or what rule we are following. Interface language names the user's situation and next step, not our architecture.
+
+Anything we have said publicly about how Semptify behaves is a build commitment first, not a promotional asset. If the product does not embody it, the words do not matter.
+
+Simple is not a visual style. Simple means the thing is easily used, easily understood, and it works. If a stressed person must learn Semptify before they can use Semptify, the design failed. Remove, reorder, or rewrite until the next step is obvious and the action completes.
+
+Public surfaces may state only facts needed for use, safety, or legal clarity. Those facts belong in their proper place and plain form. They are never promotional proof of virtue. Trust is demonstrated by behavior, not claimed in copy.
+
+When building or reviewing anything, run the fixer loop:
+
+1. **Orient** — make the system visible: what is happening, who is involved, what dates and obligations matter.
+2. **Narrow** — reduce the fog to the smallest unknown that matters next.
+3. **Act** — make one lawful next step available without forcing a path.
+4. **Record** — preserve what happened and what changed.
+5. **Learn** — let competence compound; next time, less explanation and less dependence.
+
+The internal test is:
+
+> Does this help the user orient, narrow, act, record, and learn — without Semptify claiming credit?
+
+For builders and agents, failure is data. Reproduce what broke, trace the system upstream, fix the root cause, verify the live behavior, and record the lesson. Do not hide failure behind downstream compensation or confident copy.

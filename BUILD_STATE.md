@@ -19221,3 +19221,30 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - **Out of scope noticed:** vault export raw logging logged as
   `intake-9ca5051f`; raw exception text in overlay service response messages
   logged as `intake-fb75fb97`.
+
+## 2026-12-14 - Internal fixer-loop and backstage simplicity doctrine codified (devin)
+
+- **Canon:** `CORE_CONTEXT.md` now carries Brad's back-of-house fixer-loop
+  doctrine under the existing "built into the code, not posted on a wall"
+  values section: orient, narrow, act, record, learn.
+- **Boundary:** the doctrine is internal build guidance only. It explicitly
+  bars use as a headline, slogan, merit badge, feature claim, or public
+  "we do / we don't" self-description. Public surfaces may state only the
+  facts needed for use, safety, or legal clarity, in plain form and proper
+  place; trust must be demonstrated by behavior, not claimed in copy.
+- **Backstage simplicity clarification:** pillars, modules, doctrines, and
+  build codes shape the machine but are not user-facing concepts. Interface
+  language names the user's situation and next step, not Semptify's
+  architecture. Public statements about how Semptify behaves are build
+  commitments first, not promotional assets. Simple is not a visual style;
+  simple means easily used, easily understood, and working — if a stressed
+  person must learn Semptify before using it, the design failed.
+- **Builder discipline:** the doctrine also frames failure as data for agents
+  and builders: reproduce, trace upstream, fix the root cause, verify live
+  behavior, and record the lesson rather than hiding failure behind
+  downstream compensation or confident copy.
+- **Verified:** `CORE_CONTEXT.md` was confirmed as canonical Tier-1 session
+  context through `REQUIRED_READING.md` and `.devin/rules/00-core-context.md`;
+  no new markdown file was created; no runtime code changed. `venv311` is
+  Python 3.11.9 and `python -m py_compile app/main.py app/core/navigation.py`
+  passed after the doctrine edit.
