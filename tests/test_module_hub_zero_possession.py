@@ -4,7 +4,7 @@ import pytest
 
 from app.core.module_hub import ModuleHub, ModuleType, PackType
 from app.core.utc import utc_now
-from app.services.azure_ai import DocumentType, ExtractedDocument
+from app.services.azure_ai import AzureAIService, DocumentType, ExtractedDocument
 
 
 def _fresh_hub(monkeypatch) -> ModuleHub:
@@ -163,7 +163,7 @@ async def test_document_pipeline_injection_leaves_no_extracted_fields_in_module_
     monkeypatch.setattr(pipeline_module, "HAS_CONTEXT_LOOP", False)
     pipeline = pipeline_module.DocumentPipeline(data_dir=str(tmp_path / "data" / "documents"))
 
-    async def fake_analyze(content: bytes, filename: str, mime_type: str):
+    async def fake_analyze(self, content: bytes, filename: str, mime_type: str):
         return ExtractedDocument(
             doc_type=DocumentType.LEASE,
             confidence=0.95,
@@ -187,7 +187,7 @@ async def test_document_pipeline_injection_leaves_no_extracted_fields_in_module_
             analyzed_at=utc_now(),
         )
 
-    monkeypatch.setattr(pipeline.azure_ai, "analyze_document", fake_analyze)
+    monkeypatch.setattr(AzureAIService, "analyze_document", fake_analyze)
 
     text = "FULL_TEXT_MARKER_4782215A_PIPELINE"
     doc = await pipeline.ingest_and_process(

@@ -193,11 +193,15 @@ async def test_get_current_user_still_accepts_bearer_session(make_capability_app
 
 @pytest.mark.asyncio
 async def test_function_token_is_not_bearer_login_identity(make_capability_app):
+    from app.core.database import get_db_session
+    from app.core.security import _function_token_hash
+    from app.models.models import FunctionAccessToken
+
     app = make_capability_app({USER_ID: {CAPABILITY_MODULE}})
-    issued = security_module.issue_function_access_token(USER_ID)
+    issued = await security_module.issue_function_access_token(USER_ID)
 
     try:
-        validation = security_module.verify_function_access_token(USER_ID, issued["token"])
+        validation = await security_module.verify_function_access_token(USER_ID, issued["token"])
         assert validation["valid"] is True
 
         response = await _get_whoami(app, headers={"Authorization": f"Bearer {issued['token']}"})
@@ -205,8 +209,11 @@ async def test_function_token_is_not_bearer_login_identity(make_capability_app):
         assert response.status_code == 200
         assert response.json() == {"user_id": None, "access_token": None}
     finally:
-        security_module.FUNCTION_ACCESS_TOKENS.pop(issued["token"], None)
-        security_module.FUNCTION_REVOKED_ACCESS_TOKENS.pop(issued["token"], None)
+        async with get_db_session() as session:
+            row = await session.get(FunctionAccessToken, _function_token_hash(issued["token"]))
+            if row is not None:
+                await session.delete(row)
+                await session.commit()
 
 
 @pytest.mark.asyncio

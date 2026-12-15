@@ -172,7 +172,6 @@ def test_legacy_case_number_form_field_is_ignored_and_not_distributed(monkeypatc
     monkeypatch.setattr(documents_router, "get_vault_service", lambda: FakeVaultService())
     monkeypatch.setattr(documents_router, "get_document_pipeline", lambda: FakePipeline())
     monkeypatch.setattr(documents_router, "get_law_engine", lambda: FakeLawEngine())
-    monkeypatch.setattr(documents_router, "HAS_INTELLIGENCE", True)
     monkeypatch.setattr(documents_router, "get_document_intelligence", lambda: FakeIntelligenceService(), raising=False)
     monkeypatch.setattr(documents_router, "HAS_DISTRIBUTOR", True)
     monkeypatch.setattr(documents_router, "get_document_distributor", lambda: FakeDistributor())
@@ -210,5 +209,9 @@ def test_legacy_case_number_form_field_is_ignored_and_not_distributed(monkeypatc
     extraction_payload = captured["mark_processed"]["extracted_data"]
     assert extraction_payload["text"] == document_text
     assert hint not in json.dumps(extraction_payload)
-    assert captured["distribution"]["case_numbers"] == ["27-CV-26-78344"]
+    # Distribution is metadata-only by design (transient vault reads): no
+    # extraction content — including document-derived case numbers — leaves
+    # the tenant-owned overlay channel, so the distributor receipt carries
+    # neither the hint nor extracted case_numbers.
+    assert "case_numbers" not in captured["distribution"]
     assert hint not in json.dumps(captured["distribution"])

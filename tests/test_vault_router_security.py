@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select
 
 import app.services.storage as storage_services
+from app.core.capabilities import seed_capability_defaults
 from app.core.cookie_auth import sign_user_id
 from app.core.key_derivation import encrypt_value as _encrypt_string
 from app.core.oauth_token_manager import OAuthToken, token_manager
@@ -165,6 +166,7 @@ async def _seed_connected_identity(db_session, *, user_id: str, role: str, acces
             connected_providers="google_drive",
         )
     )
+    await seed_capability_defaults(user_id, role, db_session)
     await db_session.commit()
     token_manager.store_token(
         user_id,

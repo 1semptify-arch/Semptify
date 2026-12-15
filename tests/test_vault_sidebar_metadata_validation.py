@@ -103,7 +103,9 @@ def test_valid_object_metadata_still_reaches_file_validation(monkeypatch):
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["success"] is True
+    # Honest outcome contract: the only file failed validation, so nothing
+    # uploaded and success is False; the per-file error is still reported.
+    assert payload["success"] is False
     assert payload["files"] == []
     assert len(payload["errors"]) == 1
     assert payload["errors"][0]["error"] == "File type is not supported"

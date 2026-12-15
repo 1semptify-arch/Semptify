@@ -2090,7 +2090,7 @@ async def oauth_callback(
             type(exc.detail).__name__,
             provider_status,
         )
-        error_url = _oauth_error_url(provider, message, state_return_to)
+        error_url = _oauth_error_url(_oauth_provider_label(provider), _oauth_callback_public_message(exc), state_return_to)
 
         # Use JavaScript redirect to avoid cross-origin blocking
         html_content = f"""
@@ -2119,7 +2119,29 @@ async def oauth_callback(
             _oauth_provider_label(provider),
             safe_exception_log_details(exc),
         )
-        error_url = _oauth_error_url(provider, f"Error: {error_msg}", state_return_to)
+        error_url = _oauth_error_url(_oauth_provider_label(provider), OAUTH_CALLBACK_ERROR_MESSAGE, state_return_to)
+
+        # Use JavaScript redirect to avoid cross-origin blocking
+        html_content = f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="UTF-8">
+            <title>Redirecting...</title>
+        </head>
+        <body>
+            <script>
+                if (window.top !== window.self) {{
+                    window.top.location.href = '{error_url}';
+                }} else {{
+                    window.location.href = '{error_url}';
+                }}
+            </script>
+            <p>Redirecting...</p>
+        </body>
+        </html>
+        """
+        return HTMLResponse(content=html_content)
 
 
 # ============================================================================

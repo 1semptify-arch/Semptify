@@ -42,20 +42,6 @@ def _is_hidden_system_path(path: str) -> bool:
     return HIDDEN_SYSTEM_SEGMENT in _path_segments(normalize_cloud_path(path))
 
 
-def _split_vault_file_path(file_path: str) -> tuple[str, str]:
-    """Map an external vault file path to the internal (subfolder, filename) contract."""
-    normalized = normalize_cloud_path(file_path)
-    if normalized.startswith(f"{VAULT_ROOT}/"):
-        normalized = normalized[len(f"{VAULT_ROOT}/") :]
-    elif normalized == SEMPTIFY_ROOT or normalized.startswith(f"{SEMPTIFY_ROOT}/"):
-        raise ValueError("vault file path must stay inside the vault document root")
-
-    parts = normalized.split("/") if normalized else []
-    if len(parts) < 2 or any(part in ("", ".", "..") for part in parts):
-        raise ValueError("vault file path must be '<subfolder>/<filename>' inside the vault document root")
-    return "/".join(parts[:-1]), parts[-1]
-
-
 class VaultClient:
     """External module vault access — enforces least privilege."""
 
@@ -170,7 +156,7 @@ class VaultClient:
         (``documents/file.txt``) or a canonical absolute vault path.
         """
         self._ctx.require_permission(Permission.VAULT_READ.value, "read_file")
-        subfolder, filename = _split_vault_file_path(file_path)
+        subfolder, filename = self._split_file_path(file_path, "read_file")
         logger.info(
             "ExternalVault: module=%s read_file path=%s",
             self._ctx.module_name,
@@ -185,7 +171,7 @@ class VaultClient:
         (``documents/file.txt``) or a canonical absolute vault path.
         """
         self._ctx.require_permission(Permission.VAULT_WRITE.value, "upload_file")
-        subfolder, filename = _split_vault_file_path(file_path)
+        subfolder, filename = self._split_file_path(file_path, "upload_file")
         logger.info(
             "ExternalVault: module=%s upload_file path=%s size=%d",
             self._ctx.module_name,
@@ -201,7 +187,7 @@ class VaultClient:
         (``documents/file.txt``) or a canonical absolute vault path.
         """
         self._ctx.require_permission(Permission.VAULT_WRITE.value, "delete_file")
-        subfolder, filename = _split_vault_file_path(file_path)
+        subfolder, filename = self._split_file_path(file_path, "delete_file")
         logger.info(
             "ExternalVault: module=%s delete_file path=%s",
             self._ctx.module_name,

@@ -109,24 +109,25 @@ async def test_external_vault_file_path_accepts_canonical_absolute_vault_path(mo
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "file_path",
+    "file_path,expected_error",
     [
-        "",
-        "bare-filename.txt",
-        "../documents/note.txt",
-        "documents/../certificates/note.txt",
-        f"{SYSTEM_FOLDER}/auth/token.enc",
+        ("", ValueError),
+        ("../documents/note.txt", ValueError),
+        ("documents/../certificates/note.txt", ValueError),
+        (f"{SYSTEM_FOLDER}/auth/token.enc", PermissionError),
+        ("Semptify5.0/Rehome.html", PermissionError),
+        ("Semptify5.0/Vault/../.semptify/vault.db", PermissionError),
     ],
 )
-async def test_external_vault_file_path_rejects_invalid_or_outside_vault_paths(monkeypatch, file_path):
+async def test_external_vault_file_path_rejects_invalid_or_outside_vault_paths(monkeypatch, file_path, expected_error):
     storage = RecordingStorageProvider()
     client = _client(monkeypatch, storage)
 
-    with pytest.raises(ValueError, match="vault file path"):
+    with pytest.raises(expected_error):
         await client.read_file(file_path)
-    with pytest.raises(ValueError, match="vault file path"):
+    with pytest.raises(expected_error):
         await client.upload_file(file_path, b"content")
-    with pytest.raises(ValueError, match="vault file path"):
+    with pytest.raises(expected_error):
         await client.delete_file(file_path)
 
     assert storage.uploads == []

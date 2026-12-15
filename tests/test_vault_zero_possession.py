@@ -87,6 +87,9 @@ async def _seed_user_token(user_id: str) -> None:
                 connected_providers="google_drive",
             )
         )
+        from app.core.capabilities import seed_capability_defaults
+
+        await seed_capability_defaults(user_id, "user", session)
         await session.commit()
 
     token_manager.store_token(
@@ -157,6 +160,7 @@ async def test_cloud_provider_download_prefers_opaque_id_then_falls_back_to_path
 
     class OpaqueIdStorage:
         provider_name = "google_drive"
+        supports_file_id_download = True
 
         def __init__(self):
             self.downloads = []

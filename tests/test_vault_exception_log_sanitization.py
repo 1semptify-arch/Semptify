@@ -12,6 +12,7 @@ os.environ.setdefault("SECURITY_MODE", "open")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 import pytest
+from fastapi import HTTPException
 
 vault_service_module = importlib.import_module("app.services.vault_upload_service")
 vault_router = importlib.import_module("app.modules.vault.router")
@@ -145,6 +146,45 @@ class FailingOverlayManager:
         raise ValueError(RAW_OVERLAY_ERROR)
 
 
+def _local_cloud_storage(tmp_path):
+    """Real LocalDiskProvider rooted at an isolated tmp tree.
+
+    The zero-possession vault resolves the tenant's vault.db through whatever
+    storage provider ``get_provider`` returns, so tests inject a working
+    local-disk provider in place of the cloud one.
+    """
+    from app.services.storage.local_disk import LocalDiskProvider
+
+    storage = LocalDiskProvider()
+    storage.root = tmp_path / "tenant-cloud"
+    storage.root.mkdir(parents=True, exist_ok=True)
+    return storage
+
+
+class CertFailingStorage:
+    """Delegates everything to a LocalDiskProvider except certificate writes."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    @property
+    def provider_name(self):
+        return "google_drive"
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    async def upload_file(self, file_content, destination_path, filename, mime_type=None):
+        if destination_path == vault_router.VAULT_CERTIFICATES:
+            raise RuntimeError(RAW_CERT_ERROR)
+        return await self._inner.upload_file(
+            file_content=file_content,
+            destination_path=destination_path,
+            filename=filename,
+            mime_type=mime_type,
+        )
+
+
 class FailingOverlayUploadStorage:
     async def create_folder(self, path):
         return True
@@ -171,15 +211,14 @@ def _copy_sync_settings():
 def _patch_copy_sync_harness(monkeypatch, storage):
     monkeypatch.setattr(vault_router, "ensure_vault_folders", _noop_ensure_vault_folders)
     monkeypatch.setattr(vault_router, "get_provider", lambda provider, access_token: storage)
-    monkeypatch.setattr(
-        vault_router,
-        "issue_function_access_token",
-        lambda user_id, context: {
+    async def fake_issue_function_access_token(user_id, context, **kwargs):
+        return {
             "token": "function-token",
             "expires_at": "2026-01-01T00:00:00+00:00",
             "reverify_in_seconds": 3600,
-        },
-    )
+        }
+
+    monkeypatch.setattr(vault_router, "issue_function_access_token", fake_issue_function_access_token)
 
 
 async def _run_copy_from_sync():
@@ -220,46 +259,61 @@ async def test_unified_overlay_create_failure_is_sanitized_in_logs_without_chang
 
 
 @pytest.mark.asyncio
-async def test_copy_from_sync_certificate_and_timeline_warnings_are_sanitized(monkeypatch, caplog):
+async def test_copy_from_sync_certificate_failure_surfaces_sanitized_error(tmp_path, monkeypatch, caplog):
+    """Post-teardown, certification is fatal inside ``VaultUploadService.upload``:
+    a certificate-storage failure must surface as a sanitized HTTP error, never
+    the raw provider exception (which can carry paths, filenames, and tokens)."""
     _patch_copy_sync_harness(monkeypatch, CopySyncStorage())
+    _patch_timestamping(monkeypatch)
+    monkeypatch.setattr(vault_router, "get_vault_service", lambda: VaultUploadService())
+
+    inner = _local_cloud_storage(tmp_path)
     monkeypatch.setattr(
-        "app.services.unified_overlay_manager.UnifiedOverlayManager",
-        SuccessfulOverlayManager,
+        vault_service_module,
+        "get_provider",
+        lambda provider, access_token=None, **kwargs: CertFailingStorage(inner),
     )
 
-    async def fail_timeline(**kwargs):
-        raise TimeoutError(RAW_TIMELINE_ERROR)
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(HTTPException) as exc_info:
+            await _run_copy_from_sync()
 
-    monkeypatch.setattr("app.services.timeline_extraction.extract_timeline_from_upload", fail_timeline)
-
-    with caplog.at_level(logging.WARNING, logger="app.modules.vault.router"):
-        response = await _run_copy_from_sync()
-
-    log_text = caplog.text
-
-    assert response.id.startswith("doc_")
-    _assert_no_sensitive_log_material(log_text, RAW_CERT_ERROR, RAW_TIMELINE_ERROR)
-    assert "exception_type=RuntimeError" in log_text
-    assert "exception_type=TimeoutError" in log_text
-    assert "error_id=err_" in log_text
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.detail == "Vault copy failed"
+    _assert_no_sensitive_log_material(caplog.text, RAW_CERT_ERROR)
+    assert RAW_CERT_ERROR not in str(exc_info.value.detail)
 
 
 @pytest.mark.asyncio
-async def test_copy_from_sync_overlay_warning_is_sanitized(monkeypatch, caplog):
+async def test_copy_from_sync_overlay_failure_is_sanitized_and_upload_continues(
+    tmp_path, monkeypatch, caplog
+):
+    """Overlay creation is best-effort inside ``service.upload``: a failing
+    overlay manager must not fail the upload, and the logged exception details
+    must be sanitized."""
     _patch_copy_sync_harness(monkeypatch, CopySyncStorage())
+    _patch_timestamping(monkeypatch)
+    monkeypatch.setattr(vault_router, "get_vault_service", lambda: VaultUploadService())
+
+    inner = _local_cloud_storage(tmp_path)
     monkeypatch.setattr(
-        "app.services.unified_overlay_manager.UnifiedOverlayManager",
-        FailingOverlayManager,
+        vault_service_module,
+        "get_provider",
+        lambda provider, access_token=None, **kwargs: inner,
     )
 
-    with caplog.at_level(logging.WARNING, logger="app.modules.vault.router"):
+    async def fake_get_manager(storage, user_id):
+        return FailingOverlayManager(storage, user_id)
+
+    monkeypatch.setattr(vault_service_module, "get_unified_overlay_manager", fake_get_manager)
+
+    with caplog.at_level(logging.DEBUG, logger="app.services.vault_upload_service"):
         response = await _run_copy_from_sync()
 
     log_text = caplog.text
 
     assert response.id.startswith("doc_")
-    _assert_no_sensitive_log_material(log_text, RAW_CERT_ERROR, RAW_OVERLAY_ERROR)
-    assert "exception_type=RuntimeError" in log_text
+    _assert_no_sensitive_log_material(log_text, RAW_OVERLAY_ERROR)
     assert "exception_type=ValueError" in log_text
     assert "error_id=err_" in log_text
 
@@ -279,4 +333,6 @@ def test_scoped_vault_logging_source_does_not_interpolate_raw_exceptions():
         assert not raw_fstring_log.search(source)
         assert not raw_log_arg.search(source)
 
-    assert copy_source.count("safe_exception_log_details") >= 3
+    # copy_from_sync_to_vault delegates all post-upload work to
+    # VaultUploadService.upload; the sanitized logging lives in the service.
+    assert service_source.count("safe_exception_log_details") >= 3

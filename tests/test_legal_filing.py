@@ -1,5 +1,10 @@
 import pytest
 
+from app.core.cookie_auth import sign_user_id
+
+GU_COOKIE = {"semptify_uid": sign_user_id("GUtest1234")}
+GV_COOKIE = {"semptify_uid": sign_user_id("GVtest1234")}
+
 
 @pytest.mark.skip(
     reason="No seed mechanism exists: legal_filing service reads cases from "
@@ -31,7 +36,7 @@ async def test_get_case_by_id(client):
 
 @pytest.mark.anyio
 async def test_get_nonexistent_case(client):
-    response = await client.get("/api/legal-filing/cases/NOPE")
+    response = await client.get("/api/legal-filing/cases/NOPE", cookies=GU_COOKIE)
     assert response.status_code == 404
 
 
@@ -48,21 +53,23 @@ async def test_create_new_case_roundtrip(client):
     create_resp = await client.post(
         "/api/legal-filing/cases",
         json=new_case,
-        cookies={"semptify_uid": "GVtest1234"},  # advocate role
+        cookies=GV_COOKIE,  # advocate role
     )
     assert create_resp.status_code == 200
     body = create_resp.json()
     assert body["status"] == "created"
     assert body["case"]["case_id"] == "C003"
 
-    get_resp = await client.get("/api/legal-filing/cases/C003")
+    get_resp = await client.get("/api/legal-filing/cases/C003", cookies=GU_COOKIE)
     assert get_resp.status_code == 200
     assert get_resp.json()["tenant_name"] == "New Tenant"
 
 
 @pytest.mark.anyio
-async def test_create_case_denied_for_user_role(client):
-    # default cookie from setup is GUtest1234 => user role
+async def test_create_case_denied_without_auth(client):
+    # Roles no longer gate this module (ONBOARDING SOLO design): any signed-in
+    # user may create a case. What is still enforced is authentication itself —
+    # an unauthenticated request must be rejected.
     new_case = {
         "case_id": "C004",
         "tenant_name": "Denied Tenant",
@@ -72,7 +79,7 @@ async def test_create_case_denied_for_user_role(client):
     }
 
     create_resp = await client.post("/api/legal-filing/cases", json=new_case)
-    assert create_resp.status_code == 403
+    assert create_resp.status_code == 401
 
 
 @pytest.mark.anyio
@@ -88,7 +95,7 @@ async def test_create_case_ok_for_advocate_role(client):
     create_resp = await client.post(
         "/api/legal-filing/cases",
         json=new_case,
-        cookies={"semptify_uid": "GVtest1234"},
+        cookies=GV_COOKIE,
     )
     assert create_resp.status_code == 200
     assert create_resp.json()["case"]["case_id"] == "C005"

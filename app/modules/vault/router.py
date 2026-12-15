@@ -547,6 +547,7 @@ async def list_documents(
 
 async def _fetch_document_content(
     document_id: str,
+    access_token: str | None,
     user: StorageUser,
     db: AsyncSession,
 ):
@@ -800,9 +801,6 @@ async def delete_document(
         # The manifest row is intentionally retained unless the provider file
         # delete is verified; surface that as a retryable storage failure.
         raise HTTPException(status_code=502, detail="Document storage delete could not be verified")
-
-    if HAS_VAULT_SERVICE:
-        get_vault_service().index.delete(document_id)
 
 
 # =============================================================================

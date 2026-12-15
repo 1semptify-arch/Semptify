@@ -448,6 +448,53 @@ async def test_reconnect_silent_reauth_urlencodes_return_to(client, monkeypatch)
 async def test_oauth_callback_restores_same_site_return_to_with_escaped_query(client, db_session, monkeypatch):
     state = "db-backed-return-state"
     return_to = "/dc/read/doc_123?view=plain&x=1"
+    db_session.add(
+        OAuthState(
+            id=state,
+            provider="google_drive",
+            role="tenant",
+            return_to=return_to,
+            created_at=utc_now(),
+            expires_at=utc_now() + timedelta(minutes=15),
+        )
+    )
+    await db_session.commit()
+
+    monkeypatch.setattr(
+        storage_router,
+        "_exchange_code",
+        AsyncMock(
+            return_value={
+                "access_token": "return-access-token",
+                "refresh_token": "return-refresh-token",
+                "expires_in": 3600,
+            }
+        ),
+    )
+    monkeypatch.setattr(storage_router, "_fetch_oauth_identity", AsyncMock(return_value={"provider_subject": "provider-subject-return"}))
+
+    from app.modules.onboarding import gates as onboarding_gates
+
+    gate_calls = []
+
+    async def vault_ready(*args, **kwargs):
+        gate_calls.append((args, kwargs))
+        return True
+
+    monkeypatch.setattr(onboarding_gates, "check_gate", vault_ready)
+
+    import app.services.storage as storage_services
+
+    monkeypatch.setattr(storage_services, "get_provider", lambda *args, **kwargs: None)
+
+    response = await client.get(f"/storage/callback/google_drive?code=oauth-code&state={state}")
+
+    assert response.status_code == 200
+    assert "url=/dc/read/doc_123?view=plain&amp;x=1" in response.text
+    assert "url=https://" not in response.text
+    assert gate_calls
+
+
 async def test_generate_providers_html_sanitizes_direct_error_info():
     sentinel = "crafted-provider-error-DO-NOT-REFLECT"
     html = storage_router._generate_providers_html(
@@ -576,62 +623,12 @@ async def test_oauth_callback_untrusted_http_detail_is_not_logged_or_reflected(c
             id=state,
             provider="google_drive",
             role="tenant",
-            return_to=return_to,
             created_at=utc_now(),
             expires_at=utc_now() + timedelta(minutes=15),
         )
     )
     await db_session.commit()
 
-    monkeypatch.setattr(
-        storage_router,
-        "_exchange_code",
-        AsyncMock(
-            return_value={
-                "access_token": "return-access-token",
-                "refresh_token": "return-refresh-token",
-                "expires_in": 3600,
-            }
-        ),
-    )
-    monkeypatch.setattr(storage_router, "_fetch_oauth_identity", AsyncMock(return_value={"provider_subject": "provider-subject-return"}))
-
-    from app.modules.onboarding import gates as onboarding_gates
-
-    gate_calls = []
-
-    async def vault_ready(*args, **kwargs):
-        gate_calls.append((args, kwargs))
-        return True
-
-    monkeypatch.setattr(onboarding_gates, "check_gate", vault_ready)
-
-    import app.services.storage as storage_services
-
-    monkeypatch.setattr(storage_services, "get_provider", lambda *args, **kwargs: None)
-
-    response = await client.get(f"/storage/callback/google_drive?code=oauth-code&state={state}")
-
-    assert response.status_code == 200
-    assert "url=/dc/read/doc_123?view=plain&amp;x=1" in response.text
-    assert "url=https://" not in response.text
-    assert gate_calls
-
-
-async def test_oauth_error_url_preserves_safe_return_to():
-    error_url = storage_router._oauth_error_url(
-        "google_drive",
-        "Connection failed & needs retry",
-        "/dc/read/doc_123?view=plain",
-    )
-
-    parsed = urlparse(error_url)
-    query = parse_qs(parsed.query)
-    assert parsed.path == "/storage/providers"
-    assert query["error"] == ["oauth_callback_failed"]
-    assert query["provider"] == ["google_drive"]
-    assert query["message"] == ["Connection failed & needs retry"]
-    assert query["return_to"] == ["/dc/read/doc_123?view=plain"]
     exchange = AsyncMock(
         side_effect=HTTPException(
             status_code=400,
@@ -658,6 +655,22 @@ async def test_oauth_error_url_preserves_safe_return_to():
     assert sentinel not in caplog.text
     assert "Traceback" not in caplog.text
     assert "status_code=400" in caplog.text
+
+
+async def test_oauth_error_url_preserves_safe_return_to():
+    error_url = storage_router._oauth_error_url(
+        "google_drive",
+        "Connection failed & needs retry",
+        "/dc/read/doc_123?view=plain",
+    )
+
+    parsed = urlparse(error_url)
+    query = parse_qs(parsed.query)
+    assert parsed.path == "/storage/providers"
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["provider"] == ["google_drive"]
+    assert query["message"] == ["Connection failed & needs retry"]
+    assert query["return_to"] == ["/dc/read/doc_123?view=plain"]
 
 
 async def test_oauth_callback_invalid_state_keeps_safe_user_message(client):

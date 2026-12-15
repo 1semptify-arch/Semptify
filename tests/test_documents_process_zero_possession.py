@@ -76,6 +76,9 @@ async def godmode_client(tmp_path, monkeypatch):
                 connected_providers="google_drive",
             )
         )
+        from app.core.capabilities import seed_capability_defaults
+
+        await seed_capability_defaults(test_uid, "user", session)
         await session.commit()
 
     token_manager.store_token(

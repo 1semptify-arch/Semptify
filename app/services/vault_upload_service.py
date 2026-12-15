@@ -1022,7 +1022,7 @@ class VaultUploadService:
         # Upload stores the document, certifies it, and indexes it. That is all.
         # Any module that needs an overlay calls UnifiedOverlayManager directly.
 
-        logger.info("📁 Document uploaded to vault: %s (%s) via %s", vault_id, filename, source_module)
+        logger.info("📁 Document uploaded to vault: %s (%s) via %s", vault_id, safe_filename, source_module)
 
         # Emit event for other modules
         await self._emit_upload_event(doc)

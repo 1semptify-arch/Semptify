@@ -3,7 +3,7 @@
 import pytest
 
 from app.core.utc import utc_now
-from app.services.azure_ai import DocumentType, ExtractedDocument
+from app.services.azure_ai import AzureAIService, DocumentType, ExtractedDocument
 
 
 def _fake_extracted(text: str, filename: str) -> ExtractedDocument:
@@ -36,10 +36,10 @@ async def test_pipeline_process_is_ephemeral_and_writes_nothing(tmp_path, monkey
 
     pipeline = pipeline_module.DocumentPipeline(data_dir=str(workdir / "data" / "documents"))
 
-    async def fake_analyze(content: bytes, filename: str, mime_type: str):
+    async def fake_analyze(self, content: bytes, filename: str, mime_type: str):
         return _fake_extracted(content.decode("utf-8"), filename)
 
-    monkeypatch.setattr(pipeline.azure_ai, "analyze_document", fake_analyze)
+    monkeypatch.setattr(AzureAIService, "analyze_document", fake_analyze)
 
     text = "LEASE AGREEMENT\nMonthly rent: $950.00\nTenant Example"
     doc = await pipeline.ingest_and_process(
@@ -121,10 +121,10 @@ async def test_pipeline_reprocess_reads_vault_bytes_without_local_copy(tmp_path,
 
     pipeline = pipeline_module.DocumentPipeline(data_dir=str(workdir / "data" / "documents"))
 
-    async def fake_analyze(content: bytes, filename: str, mime_type: str):
+    async def fake_analyze(self, content: bytes, filename: str, mime_type: str):
         return _fake_extracted(content.decode("utf-8"), filename)
 
-    monkeypatch.setattr(pipeline.azure_ai, "analyze_document", fake_analyze)
+    monkeypatch.setattr(AzureAIService, "analyze_document", fake_analyze)
 
     doc = await pipeline.ingest(
         user_id="GUzero002",
@@ -162,10 +162,10 @@ async def test_pipeline_process_failure_evicts_memory_index(tmp_path, monkeypatc
 
     pipeline = pipeline_module.DocumentPipeline(data_dir=str(workdir / "data" / "documents"))
 
-    async def fail_analyze(content: bytes, filename: str, mime_type: str):
+    async def fail_analyze(self, content: bytes, filename: str, mime_type: str):
         raise RuntimeError("sentinel processing failure")
 
-    monkeypatch.setattr(pipeline.azure_ai, "analyze_document", fail_analyze)
+    monkeypatch.setattr(AzureAIService, "analyze_document", fail_analyze)
 
     text = "LEASE AGREEMENT\nTenant Example"
     ingested = await pipeline.ingest(

@@ -239,6 +239,7 @@ async def grant_capability(
     """
     from app.models.models import UserCapability
 
+    normalized_expires_at = to_utc(expires_at) if expires_at is not None else None
     now = utc_now()
     values = {
         "user_id": user_id,
@@ -248,6 +249,7 @@ async def grant_capability(
         "granted_by": granted_by,
         "granted_at": now,
         "updated_at": now,
+        "expires_at": normalized_expires_at,
     }
     dialect_name = session.bind.dialect.name if session.bind is not None else ""
     insert = _dialect_insert(dialect_name)
@@ -259,6 +261,7 @@ async def grant_capability(
             "source": source,
             "granted_by": granted_by,
             "updated_at": now,
+            "expires_at": normalized_expires_at,
         },
     )
 
