@@ -28,10 +28,11 @@ Architecture:
 import asyncio
 import logging
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+from types import MappingProxyType
 from typing import Any, Optional
 
 from app.core.event_bus import EventType as BusEventType, event_bus
@@ -420,8 +421,9 @@ class ModuleHub:
         # Data stores (per user)
         self._user_data: dict[str, dict[str, Any]] = {}
 
-        # Info pack storage
-        self._info_packs: dict[str, InfoPack] = {}
+        # Info packs are transient messages. The legacy lookup mapping is an
+        # immutable empty tombstone: reads stay compatible, writes fail closed.
+        self._info_packs: Mapping[str, InfoPack] = MappingProxyType({})
 
         # Request/update history (bounded to prevent memory growth)
         self._requests: deque = deque(maxlen=500)
@@ -539,7 +541,8 @@ class ModuleHub:
         Route a document to the appropriate module.
 
         Called by document pipeline after classification.
-        Creates an Info Pack and sends it to the target module.
+        Creates a transient Info Pack and sends it to the target module.
+        The hub does not retain the pack or its extracted document fields.
         """
         # Normalize document type
         try:
@@ -562,9 +565,6 @@ class ModuleHub:
             extracted_data=extracted_data,
             confidence_scores=confidence_scores or {},
         )
-
-        # Store pack
-        self._info_packs[pack.id] = pack
 
         # Send to target module
         await self._send_pack_to_module(pack)
@@ -604,32 +604,15 @@ class ModuleHub:
             if field_name in extracted_data:
                 auto_filled[field_name] = extracted_data[field_name]
 
-        # Get existing user data if available
-        user_store = self._get_user_store(user_id)
-
-        # Merge with existing data (don't overwrite if already have good data)
-        for field_name, value in auto_filled.items():
-            existing = user_store.get(field_name)
-            existing_conf = user_store.get(f"{field_name}_confidence", 0)
-            new_conf = confidence_scores.get(field_name, 0.5)
-
-            if not existing or new_conf > existing_conf:
-                user_store[field_name] = value
-                user_store[f"{field_name}_confidence"] = new_conf
-
-        # Build complete data package
+        # Build the complete data package from the current document only.
+        # Extracted tenant document fields are vault-only and must not be
+        # merged into, or read back from, the hub's process-lifetime user store.
         pack_data = {
             **auto_filled,
             "document_id": document_id,
             "document_type": doc_category.value,
             "priority": routing.get("priority", "medium"),
         }
-
-        # Add any additional context from user store
-        context_fields = ["landlord_name", "tenant_name", "property_address", "lease_start", "lease_end", "rent_amount"]
-        for field_name in context_fields:
-            if field_name not in pack_data and field_name in user_store:
-                pack_data[field_name] = user_store[field_name]
 
         return InfoPack(
             id=pack_id,
@@ -994,8 +977,8 @@ class ModuleHub:
         return self._user_data[user_id]
 
     def get_user_data(self, user_id: str) -> dict[str, Any]:
-        """Public method to get user data"""
-        return self._get_user_store(user_id).copy()
+        """Public method to get user data without creating a store on read."""
+        return self._user_data.get(user_id, {}).copy()
 
     def set_user_data(self, user_id: str, key: str, value: Any):
         """Set a value in user data store"""
@@ -1012,17 +995,19 @@ class ModuleHub:
     # =========================================================================
 
     def get_info_pack(self, pack_id: str) -> InfoPack | None:
-        """Get an info pack by ID"""
+        """Info packs are transient and cannot be retrieved after delivery."""
         return self._info_packs.get(pack_id)
 
     def get_user_packs(self, user_id: str) -> list[InfoPack]:
-        """Get all info packs for a user"""
+        """Info packs are transient and cannot be listed after delivery."""
         return [p for p in self._info_packs.values() if p.user_id == user_id]
 
     def get_pending_packs(self, user_id: str) -> list[InfoPack]:
-        """Get pending info packs requiring user input"""
+        """Info packs are transient, so the hub keeps no pending-input queue."""
         return [
-            p for p in self._info_packs.values() if p.user_id == user_id and p.user_required and p.status != "processed"
+            p
+            for p in self._info_packs.values()
+            if p.user_id == user_id and p.user_required and p.status != "processed"
         ]
 
     async def complete_pack(
@@ -1030,32 +1015,9 @@ class ModuleHub:
         pack_id: str,
         user_provided_data: dict[str, Any],
     ) -> InfoPack | None:
-        """
-        Complete an info pack with user-provided data.
-
-        Called when user fills in required fields.
-        """
-        pack = self._info_packs.get(pack_id)
-        if not pack:
-            return None
-
-        # Merge user data
-        pack.data.update(user_provided_data)
-
-        # Update user store
-        user_store = self._get_user_store(pack.user_id)
-        user_store.update(user_provided_data)
-
-        # Mark as processed
-        pack.status = "processed"
-        pack.processed_at = utc_now()
-
-        # Notify target module
-        await self._send_pack_to_module(pack)
-
-        logger.info(f"✅ Info pack completed: {pack_id}")
-
-        return pack
+        """Pack completion is unavailable without process-memory pack retention."""
+        logger.debug("Ignoring completion request because info packs are transient")
+        return None
 
     # =========================================================================
     # LOGGING & DEBUGGING

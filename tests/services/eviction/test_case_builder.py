@@ -681,29 +681,56 @@ async def test_get_user(builder):
 
 
 @pytest.mark.anyio
-async def test_get_documents(builder):
-    """_get_documents returns all documents for a user."""
-    docs = [SimpleNamespace(id="d1"), SimpleNamespace(id="d2")]
-    result = MagicMock()
-    result.scalars.return_value.all.return_value = docs
-    session = AsyncMock()
-    session.execute.return_value = result
+async def test_get_documents(builder, monkeypatch):
+    """_get_documents builds CaseDocuments from the tenant vault manifest."""
+    vault_docs = [
+        SimpleNamespace(
+            vault_id="d1",
+            safe_filename="lease.pdf",
+            filename="lease.pdf",
+            document_type="lease",
+            description="",
+            uploaded_at="2025-12-01T00:00:00+00:00",
+        ),
+        SimpleNamespace(
+            vault_id="d2",
+            safe_filename="notice.pdf",
+            filename="notice.pdf",
+            document_type="eviction_notice",
+            description="",
+            uploaded_at="2025-12-01T00:00:00+00:00",
+        ),
+    ]
 
-    found = await builder._get_documents(session, "GUtest1234")
-    assert found == docs
+    class _FakeVaultService:
+        async def get_user_documents(self, user_id):
+            assert user_id == "GUtest1234"
+            return vault_docs
+
+    async def _fake_read_summary(user_id, vault_id):
+        return None
+
+    monkeypatch.setattr("app.services.vault_upload_service.get_vault_service", lambda: _FakeVaultService())
+    monkeypatch.setattr("app.modules.document_center.public.read_summary", _fake_read_summary)
+
+    found = await builder._get_documents(AsyncMock(), "GUtest1234")
+    assert [d.id for d in found] == ["d1", "d2"]
+    assert found[0].original_filename == "lease.pdf"
+    assert found[0].document_type == "lease"
+    assert found[1].document_type == "eviction_notice"
 
 
 @pytest.mark.anyio
-async def test_get_timeline_events(builder):
-    """_get_timeline_events returns ordered timeline events."""
+async def test_get_timeline_events(builder, monkeypatch):
+    """_get_timeline_events returns vault-overlay events, oldest first."""
     events = [SimpleNamespace(id="t1"), SimpleNamespace(id="t2")]
-    result = MagicMock()
-    result.scalars.return_value.all.return_value = events
-    session = AsyncMock()
-    session.execute.return_value = result
+    monkeypatch.setattr(
+        "app.services.timeline_store.list_events_for_user_id",
+        AsyncMock(return_value=events),
+    )
 
-    found = await builder._get_timeline_events(session, "GUtest1234")
-    assert found == events
+    found = await builder._get_timeline_events(AsyncMock(), "GUtest1234")
+    assert found == [events[1], events[0]]
 
 
 @pytest.mark.anyio
@@ -796,41 +823,50 @@ async def test_build_case_integration(monkeypatch, fixed_now):
     )
 
     lease_doc = SimpleNamespace(
-        id="d1",
-        user_id="GUtest1234",
+        vault_id="d1",
+        safe_filename="lease.pdf",
+        filename="lease.pdf",
         document_type="lease",
-        original_filename="lease.pdf",
         description="",
-        uploaded_at=fixed_now,
-        extracted_text=lease_text,
+        uploaded_at=fixed_now.isoformat(),
     )
     notice_doc = SimpleNamespace(
-        id="d2",
-        user_id="GUtest1234",
+        vault_id="d2",
+        safe_filename="notice.pdf",
+        filename="notice.pdf",
         document_type="eviction_notice",
-        original_filename="notice.pdf",
         description="",
-        uploaded_at=fixed_now,
-        extracted_text=notice_text,
+        uploaded_at=fixed_now.isoformat(),
     )
     receipt_doc = SimpleNamespace(
-        id="d3",
-        user_id="GUtest1234",
+        vault_id="d3",
+        safe_filename="receipt.pdf",
+        filename="receipt.pdf",
         document_type="rent_receipt",
-        original_filename="receipt.pdf",
         description="",
-        uploaded_at=fixed_now,
-        extracted_text="",
+        uploaded_at=fixed_now.isoformat(),
     )
     photo_doc = SimpleNamespace(
-        id="d4",
-        user_id="GUtest1234",
+        vault_id="d4",
+        safe_filename="mold.png",
+        filename="mold.png",
         document_type="photo",
-        original_filename="mold.png",
         description="",
-        uploaded_at=fixed_now,
-        extracted_text="",
+        uploaded_at=fixed_now.isoformat(),
     )
+    vault_docs = [lease_doc, notice_doc, receipt_doc, photo_doc]
+    doc_texts = {"d1": lease_text, "d2": notice_text, "d3": "", "d4": ""}
+
+    class _FakeVaultService:
+        async def get_user_documents(self, user_id):
+            assert user_id == "GUtest1234"
+            return vault_docs
+
+    async def _fake_read_summary(user_id, vault_id):
+        return {"read": {"text": doc_texts.get(vault_id, "")}}
+
+    monkeypatch.setattr("app.services.vault_upload_service.get_vault_service", lambda: _FakeVaultService())
+    monkeypatch.setattr("app.modules.document_center.public.read_summary", _fake_read_summary)
 
     timeline_event = SimpleNamespace(
         id="t1",
@@ -864,23 +900,17 @@ async def test_build_case_integration(monkeypatch, fixed_now):
         "confirmation_number": None,
     }
 
+    # Only _get_user still reads through the DB session; documents and
+    # timeline events come from the tenant vault/overlay readers mocked above.
     user_result = MagicMock()
     user_result.scalar_one_or_none.return_value = user
-    user_result.scalars.return_value.all.return_value = []
-
-    all_docs_result = MagicMock()
-    all_docs_result.scalars.return_value.all.return_value = [lease_doc, notice_doc, receipt_doc, photo_doc]
-
-    timeline_result = MagicMock()
-    timeline_result.scalars.return_value.all.return_value = [timeline_event]
 
     mock_session = AsyncMock()
-    mock_session.execute = AsyncMock(
-        side_effect=[
-            user_result,
-            all_docs_result,
-            timeline_result,
-        ]
+    mock_session.execute = AsyncMock(return_value=user_result)
+
+    monkeypatch.setattr(
+        "app.services.timeline_store.list_events_for_user_id",
+        AsyncMock(return_value=[timeline_event]),
     )
 
     @asynccontextmanager
@@ -955,10 +985,18 @@ async def test_build_case_user_not_found(monkeypatch, fixed_now):
 
     empty_result = MagicMock()
     empty_result.scalar_one_or_none.return_value = None
-    empty_result.scalars.return_value.all.return_value = []
 
     mock_session = AsyncMock()
     mock_session.execute = AsyncMock(return_value=empty_result)
+
+    class _EmptyVaultService:
+        async def get_user_documents(self, user_id):
+            return []
+
+    monkeypatch.setattr("app.services.vault_upload_service.get_vault_service", lambda: _EmptyVaultService())
+    monkeypatch.setattr("app.services.timeline_store.list_events_for_user_id", AsyncMock(return_value=[]))
+    monkeypatch.setattr("app.modules.calendar.service.list_events_for_user_id", AsyncMock(return_value=([], 0)))
+    monkeypatch.setattr("app.modules.rent.service.list_entries_for_user_id", AsyncMock(return_value=([], 0)))
 
     @asynccontextmanager
     async def mock_get_db_session():

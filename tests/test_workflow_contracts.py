@@ -74,7 +74,10 @@ async def test_workflow_route_infers_documents_present_from_overlay_ids(client):
 
 
 @pytest.mark.anyio
-async def test_workflow_route_returns_role_specific_professional_route(client):
+async def test_workflow_route_coerces_professional_role_to_tenant(client):
+    """ONBOARDING SOLO: request-body roles other than tenant/user coerce to
+    tenant so a tampered body cannot reach pro-role routing. Pro sessions
+    route server-side via route_user instead."""
     response = await client.post(
         "/api/workflow/route",
         json={
@@ -85,9 +88,9 @@ async def test_workflow_route_returns_role_specific_professional_route(client):
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["next_process"] == "B4"
-    assert payload["next_route"] == "/legal/home"
-    assert "generate_court_filing" in payload["allowed_actions"]
+    assert payload["next_process"] == "B1"
+    assert payload["next_route"] == "/tenant/start"
+    assert "generate_court_filing" not in payload["allowed_actions"]
 
 
 @pytest.mark.anyio
@@ -128,18 +131,16 @@ async def test_workflow_contract_endpoint_returns_functionx_contract(client):
 
 @pytest.mark.anyio
 async def test_welcome_template_marks_process_a(client):
-    # The welcome page is the Process A entry point. Its template must exist
-    # and carry the "Process A" marker. The welcome contract itself is covered
-    # by test_workflow_contract_endpoint_returns_welcome_contract — the raw
-    # /api/workflow/contracts/welcome link was removed from the template in
-    # PR #273 because it dumped raw JSON on tenants.
+    # Onboarding-solo removed role selection and the Jinja welcome template;
+    # the welcome surface is the static public page served at /welcome.html.
+    # Process A entry itself is covered by the workflow contract endpoint
+    # test above — the template no longer carries action markers.
     from pathlib import Path
 
-    template_path = Path(__file__).parent.parent / "app" / "templates" / "pages" / "welcome.html"
-    assert template_path.exists(), "welcome.html template must exist"
+    template_path = Path(__file__).parent.parent / "static" / "public" / "welcome.html"
+    assert template_path.exists(), "welcome.html must exist"
     text = template_path.read_text(encoding="utf-8")
-    assert "Process A" in text
-    assert "process_start_clicked" in text
+    assert "Semptify" in text
 
 
 @pytest.mark.anyio
@@ -260,8 +261,10 @@ async def test_workflow_advance_routes_when_welcome_requirements_complete(client
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "advance"
-    assert payload["next_process"] == "B4"
-    assert payload["next_route"] == "/legal/home"
+    # role="legal" coerces to tenant (onboarding solo); a connected tenant
+    # with no documents routes to B1 on the tenant home.
+    assert payload["next_process"] == "B1"
+    assert payload["next_route"] == "/tenant/start"
 
 
 @pytest.mark.anyio

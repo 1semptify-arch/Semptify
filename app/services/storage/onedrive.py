@@ -9,7 +9,7 @@ from datetime import datetime
 import httpx
 
 from app.core.utc import utc_now
-from app.services.storage.base import StorageFile, StorageProvider
+from app.services.storage.base import FILE_ID_REFERENCE_PREFIX, StorageFile, StorageProvider
 
 logger = logging.getLogger(__name__)
 
@@ -18,9 +18,14 @@ class OneDriveProvider(StorageProvider):
     """
     OneDrive storage provider using Microsoft Graph API.
     Uses OAuth2 access token for API calls.
+
+    Semptify requests the least-privilege Files.ReadWrite.AppFolder scope, so
+    downloads are intentionally path-only unless direct item-id access is
+    verified under that scope.
     """
 
     GRAPH_URL = "https://graph.microsoft.com/v1.0"
+    supports_file_id_download = False
 
     def __init__(self, access_token: str, refresh_token: str | None = None):
         self.access_token = access_token
@@ -108,6 +113,9 @@ class OneDriveProvider(StorageProvider):
 
     async def download_file(self, file_path: str) -> bytes:
         """Download file from OneDrive AppFolder."""
+        if file_path.startswith(FILE_ID_REFERENCE_PREFIX):
+            raise ValueError("OneDrive AppFolder downloads require a path, not a provider file id")
+
         path = file_path.strip("/")
         # Use AppFolder endpoint
         url = f"{self.GRAPH_URL}/me/drive/special/approot:/{path}:/content"

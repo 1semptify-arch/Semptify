@@ -32,6 +32,15 @@ except ImportError:
 
 from app.core.config import _requires_ssl, get_settings
 
+# SQLite permits one writer per database file. Atomic upserts remove row-key
+# races, but they do not make SQLite multi-writer; concurrent writers serialize
+# at the file lock. sqlite3/aiosqlite's `timeout` connect argument installs a
+# bounded busy timeout on every new connection. If the bound expires the write
+# must fail honestly: retrying inside a request-owned AsyncSession can require
+# a rollback that discards unrelated caller transaction state. PostgreSQL uses
+# row locking and does not consume these SQLite connect arguments.
+SQLITE_BUSY_TIMEOUT_SECONDS = 30.0
+
 
 class Base(DeclarativeBase):
     """Base class for all ORM models."""
@@ -98,12 +107,18 @@ def get_engine():
             if ":memory:" in settings.database_url:
                 pool_config = {
                     "poolclass": StaticPool,
-                    "connect_args": {"check_same_thread": False},
+                    "connect_args": {
+                        "check_same_thread": False,
+                        "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
+                    },
                 }
             else:
                 pool_config = {
                     "poolclass": NullPool,
-                    "connect_args": {"check_same_thread": False},
+                    "connect_args": {
+                        "check_same_thread": False,
+                        "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
+                    },
                 }
         else:
             # PostgreSQL: use async-compatible connection pooling

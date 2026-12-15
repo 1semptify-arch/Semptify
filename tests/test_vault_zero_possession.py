@@ -15,6 +15,8 @@ These probes encode the guarantees the vault-index teardown exists for:
    unreachable by anyone holding only their own credentials.
 """
 
+import logging
+
 import pytest
 
 OWNER_A = "GUownerAA1"
@@ -85,6 +87,9 @@ async def _seed_user_token(user_id: str) -> None:
                 connected_providers="google_drive",
             )
         )
+        from app.core.capabilities import seed_capability_defaults
+
+        await seed_capability_defaults(user_id, "user", session)
         await session.commit()
 
     token_manager.store_token(
@@ -118,6 +123,82 @@ async def test_ownerless_read_after_upload_resolves_through_ephemeral_hint(godmo
     # Canonical owner-scoped read resolves independent of hints.
     content = await service.get_document_content(OWNER_A, vault_id, access_token=DEV_TOKEN)
     assert content == b"zero-possession probe content"
+
+
+@pytest.mark.anyio
+async def test_godmode_cloud_provider_download_does_not_try_path_as_provider_id(godmode_tree, caplog):
+    """God-mode local ids are vault paths, not opaque cloud provider ids."""
+    from app.services.storage.local_disk import DEV_TOKEN
+    from app.services.vault_upload_service import VaultUploadService
+
+    service = VaultUploadService()
+    vault_id = await _upload(service, OWNER_A, filename="godmode-download.txt")
+    caplog.clear()
+
+    with caplog.at_level(logging.WARNING, logger="app.services.vault_upload_service"):
+        content = await service.get_document_content(OWNER_A, vault_id, access_token=DEV_TOKEN)
+
+    assert content == b"zero-possession probe content"
+    noisy_id_attempts = [
+        record
+        for record in caplog.records
+        if record.name == "app.services.vault_upload_service"
+        and "Download attempt failed" in record.getMessage()
+        and "method=by_id" in record.getMessage()
+    ]
+    assert noisy_id_attempts == []
+
+
+@pytest.mark.anyio
+async def test_cloud_provider_download_prefers_opaque_id_then_falls_back_to_path(monkeypatch):
+    """Opaque cloud ids still use the id: form before the storage-path fallback."""
+    from app.core.vault_paths import VAULT_DOCUMENTS
+    from app.services import vault_upload_service as service_module
+    from app.services.vault_upload_service import VaultDocument, VaultUploadService
+
+    storage_path = f"{VAULT_DOCUMENTS}/doc_cloud123.txt"
+
+    class OpaqueIdStorage:
+        provider_name = "google_drive"
+        supports_file_id_download = True
+
+        def __init__(self):
+            self.downloads = []
+
+        async def download_file(self, path):
+            self.downloads.append(path)
+            if path == storage_path:
+                return b"cloud fallback content"
+            raise FileNotFoundError(path)
+
+    service = VaultUploadService()
+    doc = VaultDocument(
+        vault_id="doc_cloud123",
+        user_id=OWNER_A,
+        filename="cloud.txt",
+        safe_filename="doc_cloud123.txt",
+        sha256_hash="abc123",
+        file_size=22,
+        mime_type="text/plain",
+        document_type=None,
+        description=None,
+        tags=[],
+        storage_path=storage_path,
+        storage_provider="google_drive",
+        provider_file_id="opaque-provider-id",
+    )
+
+    async def fake_index_get(owner_user_id, vault_id, **kwargs):
+        return doc
+
+    storage = OpaqueIdStorage()
+    monkeypatch.setattr(service.index, "get", fake_index_get)
+    monkeypatch.setattr(service_module, "get_provider", lambda provider_name, access_token: storage)
+
+    content = await service.get_document_content(OWNER_A, doc.vault_id, access_token="real-cloud-token")
+
+    assert content == b"cloud fallback content"
+    assert storage.downloads == ["id:opaque-provider-id", doc.storage_path]
 
 
 @pytest.mark.anyio

@@ -6,7 +6,9 @@
 -- this per-tenant index. The rebuild makes doc_type nullable (unclassified is
 -- a real state distinct from tenant-confirmed 'other') and adds the manifest
 -- columns the server index used to hold. No user_id column exists here: this
--- file already lives inside the tenant's own vault.
+-- file already lives inside the tenant's own vault. The CHECK list below must
+-- exactly match the canonical vocabulary owned by app/core/document_types.py;
+-- tests/test_document_type_taxonomy.py enforces exact parity.
 --
 -- Requires @fk_off: document_fields/overlays/share_tokens/etc. reference
 -- documents(id); with FK enforcement ON the DROP below would cascade-delete

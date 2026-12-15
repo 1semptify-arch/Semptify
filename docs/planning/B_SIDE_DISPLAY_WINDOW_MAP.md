@@ -690,19 +690,16 @@ system-supplied inputs are excluded from controls (never user-facing).
 
 
 #### `search` — Search · tier CORE · B-side: **GRID**
-- Layout: app/modules/search/ — 7 registered function groups (search_global, search_advanced, search_suggestions, search_statistics, search_index_document, search_remove_from_index, search_quick). Derived recor
+- Layout: app/modules/search/ — 4 registered function groups (search_global, search_advanced, search_suggestions, search_quick). Metadata-only zero-possession search; no server-side document-content index.
 - Display window shows: Search results list; result opens reader/viewer
 - Output target (contract): app.modules.search function outputs
-- **7 functions** · 4 distinct controls (6 required uses, 3 optional uses)
+- **4 functions** · 9 distinct controls (4 required uses, 10 optional uses)
 
 | Function | Controls (bold=required, italic=option) | B-side output |
 |---|---|---|
 | `search_global` — Search Global (SSOT) | **q**, *limit* | results, total |
-| `search_advanced` — Search Advanced (SSOT) | **q**, *search_type* | results, total |
+| `search_advanced` — Search Advanced (SSOT) | **q**, *search_type*, *operator*, *file_types*, *tags*, *date_from*, *date_to*, *limit*, *offset* | results, total, query, search_time, metadata_only, content_search, error? |
 | `search_suggestions` — Search Suggestions (SSOT) | **q**, *limit* | suggestions, total |
-| `search_statistics` — Search Statistics (SSOT) | — | index_stats, document_count |
-| `search_index_document` — Search Index Document (SSOT) | **document_id** | indexed, document_id |
-| `search_remove_from_index` — Search Remove From Index (SSOT) | **document_id** | removed, document_id |
 | `search_quick` — Search Quick (SSOT) | **q** | results |
 
 
@@ -1204,8 +1201,8 @@ system-supplied inputs are excluded from controls (never user-facing).
 
 
 #### `batch` — Batch · tier ADMIN
-- Layout: app/modules/batch/ — 10 registered function groups (batch_create_batch_operation_endpoint, batch_start_batch_operation_endpoint, batch_cancel_batch_operation_endpoint, batch_get_batch_operation_endpoi
-- **10 functions** · 0 distinct controls (0 required uses, 0 optional uses)
+- Layout: app/modules/batch/ — 7 registered function groups (batch_create_batch_operation_endpoint, batch_start_batch_operation_endpoint, batch_cancel_batch_operation_endpoint, batch_get_batch_operation_endpoi
+- **7 functions** · 0 distinct controls (0 required uses, 0 optional uses)
 
 | Function | Controls (bold=required, italic=option) | B-side output |
 |---|---|---|
@@ -1215,9 +1212,6 @@ system-supplied inputs are excluded from controls (never user-facing).
 | `batch_get_batch_operation_endpoint` — Batch Get Batch Operation Endpoint (GET) (SSOT) | — | result |
 | `batch_user_batch_operations_endpoint` — Batch Get User Batch Operations Endpoint (GET) (SSOT) | — | result |
 | `batch_batch_statistics_endpoint` — Batch Get Batch Statistics Endpoint (GET) (SSOT) | — | result |
-| `batch_prepare_batch_upload` — Batch Prepare Batch Upload (POST) (SSOT) | — | result |
-| `batch_execute_batch_upload` — Batch Execute Batch Upload (POST) (SSOT) | — | result |
-| `batch_prepare_batch_export` — Batch Prepare Batch Export (POST) (SSOT) | — | result |
 | `batch_supported_operations` — Batch Get Supported Operations (GET) (SSOT) | — | result |
 
 

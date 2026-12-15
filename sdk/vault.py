@@ -1,390 +1,160 @@
 """
 Semptify SDK - Vault Client
 
-Handles secure vault access, permissions, and sensitive document management.
+Client for the live vault document API. The server-side vault stores certified
+documents in the tenant's own cloud storage; it has no item-permission,
+client-side encryption, lock/unlock, or vault-wide audit API.
 """
 
 from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
-from typing import Any
+from pathlib import Path
+from typing import BinaryIO
 
 from .base import BaseClient
 
-
-class VaultPermission(StrEnum):
-    """Vault permission levels."""
-
-    NONE = "none"
-    VIEW = "view"
-    DOWNLOAD = "download"
-    EDIT = "edit"
-    ADMIN = "admin"
+VAULT_UPLOAD_PATH = "/api/vault/upload"
+VAULT_LIST_PATH = "/api/vault/"
 
 
-class AccessType(StrEnum):
-    """Access type for vault items."""
+def _vault_document_path(document_id: str) -> str:
+    return f"/api/vault/{document_id}"
 
-    PRIVATE = "private"
-    SHARED = "shared"
-    PUBLIC = "public"
+
+def _parse_iso_datetime(value) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return None
+
+
+def _vault_document_from_response(response: dict, fallback_filename: str = "") -> "VaultDocument":
+    filename = response.get("filename") or response.get("original_filename") or fallback_filename
+    return VaultDocument(
+        id=response.get("id") or response.get("vault_id") or "",
+        filename=filename,
+        original_filename=response.get("original_filename") or filename,
+        file_size=response.get("file_size", 0),
+        mime_type=response.get("mime_type") or response.get("content_type", ""),
+        sha256_hash=response.get("sha256_hash"),
+        certificate_id=response.get("certificate_id"),
+        uploaded_at=_parse_iso_datetime(response.get("uploaded_at") or response.get("created_at")),
+        event_date=_parse_iso_datetime(response.get("event_date")),
+        received_date=_parse_iso_datetime(response.get("received_date")),
+        document_type=response.get("document_type") or response.get("doc_type"),
+        storage_provider=response.get("storage_provider", ""),
+        storage_path=response.get("storage_path", ""),
+        processed=response.get("processed", False),
+    )
 
 
 @dataclass
-class VaultItem:
-    """Vault item (secure document or resource)."""
+class VaultDocument:
+    """A certified document in the tenant-owned vault."""
 
     id: str
-    name: str
-    item_type: str
-    access_type: str = "private"
-    description: str | None = None
-    document_id: str | None = None
-    encrypted: bool = True
-    tags: list[str] = None
-    created_at: datetime | None = None
-    accessed_at: datetime | None = None
-
-    def __post_init__(self):
-        if self.tags is None:
-            self.tags = []
-
-
-@dataclass
-class VaultAccess:
-    """Vault access record."""
-
-    id: str
-    user_email: str
-    permission: str
-    granted_at: datetime | None = None
-    expires_at: datetime | None = None
-    granted_by: str | None = None
-
-
-@dataclass
-class VaultAuditEntry:
-    """Vault audit log entry."""
-
-    id: str
-    action: str
-    item_id: str
-    user_id: str
-    timestamp: datetime
-    details: dict[str, Any] | None = None
-    ip_address: str | None = None
-
-
-@dataclass
-class VaultStats:
-    """Vault statistics."""
-
-    total_items: int
-    total_size_bytes: int
-    encrypted_items: int
-    shared_items: int
-    recent_access_count: int
+    filename: str
+    original_filename: str
+    file_size: int
+    mime_type: str
+    sha256_hash: str | None = None
+    certificate_id: str | None = None
+    uploaded_at: datetime | None = None
+    event_date: datetime | None = None
+    received_date: datetime | None = None
+    document_type: str | None = None
+    storage_provider: str = ""
+    storage_path: str = ""
+    processed: bool = False
 
 
 class VaultClient(BaseClient):
-    """Client for vault operations."""
+    """Client for live vault document operations."""
 
-    def add_item(
+    def upload(
         self,
-        name: str,
-        document_id: str | None = None,
-        item_type: str = "document",
+        file: str | Path | BinaryIO,
+        filename: str | None = None,
+        document_type: str | None = None,
         description: str | None = None,
-        access_type: str = "private",
         tags: list[str] | None = None,
-        encrypt: bool = True,
-    ) -> VaultItem:
+        access_token: str | None = None,
+    ) -> VaultDocument:
         """
-        Add an item to the vault.
+        Upload a document to the tenant-owned vault.
 
-        Args:
-            name: Item name
-            document_id: Associated document ID
-            item_type: Type of item
-            description: Item description
-            access_type: Access level (private, shared, public)
-            tags: Tags for organization
-            encrypt: Whether to encrypt the item
-
-        Returns:
-            Created vault item
+        This is the service-level storage operation: it stores and certifies
+        bytes but does not run the document-intelligence pipeline. Use
+        ``DocumentClient.intake_upload()`` for the canonical upload+read flow,
+        then ``DocumentClient.process_vault_document()`` when full processing
+        is needed.
         """
-        data = {
-            "name": name,
-            "item_type": item_type,
-            "access_type": access_type,
-            "encrypt": encrypt,
-        }
+        if isinstance(file, (str, Path)):
+            file_path = Path(file)
+            filename = filename or file_path.name
+            content = file_path.read_bytes()
+        else:
+            content = file.read()
+            filename = filename or getattr(file, "name", "document")
 
-        if document_id:
-            data["document_id"] = document_id
+        files = {"file": (filename, content)}
+        data = {"access_token": access_token or "auto"}
+        if document_type:
+            data["document_type"] = document_type
         if description:
             data["description"] = description
         if tags:
-            data["tags"] = tags
+            data["tags"] = ",".join(tags)
 
-        response = self.post("/api/vault/items", json=data)
+        response = self.post(VAULT_UPLOAD_PATH, files=files, data=data)
+        return _vault_document_from_response(response, fallback_filename=filename)
 
-        return VaultItem(
-            id=response.get("id", ""),
-            name=response.get("name", name),
-            item_type=response.get("item_type", item_type),
-            access_type=response.get("access_type", access_type),
-            description=response.get("description", description),
-            document_id=response.get("document_id", document_id),
-            encrypted=response.get("encrypted", encrypt),
-            tags=response.get("tags", tags or []),
-        )
-
-    def get_item(self, item_id: str) -> VaultItem:
-        """
-        Get a vault item by ID.
-
-        Args:
-            item_id: The item ID
-
-        Returns:
-            Vault item details
-        """
-        response = self.get(f"/api/vault/items/{item_id}")
-
-        return VaultItem(
-            id=response.get("id", item_id),
-            name=response.get("name", ""),
-            item_type=response.get("item_type", ""),
-            access_type=response.get("access_type", "private"),
-            description=response.get("description"),
-            document_id=response.get("document_id"),
-            encrypted=response.get("encrypted", True),
-            tags=response.get("tags", []),
-        )
-
-    def list_items(
+    def list_files(
         self,
-        access_type: str | None = None,
-        item_type: str | None = None,
-        tags: list[str] | None = None,
+        document_type: str | None = None,
         limit: int = 50,
-    ) -> list[VaultItem]:
+        offset: int = 0,
+    ) -> list[VaultDocument]:
         """
-        List vault items.
+        List certified user-visible vault documents.
+
+        This lists document metadata under the tenant's Vault document store.
+        It does not enumerate hidden ``.semptify`` system folders or arbitrary
+        cloud-storage paths. ``limit``/``offset`` are client-side slices
+        because the live route returns the filtered vault document list.
+        """
+        params = {}
+        if document_type:
+            params["document_type"] = document_type
+
+        response = self.get(VAULT_LIST_PATH, params=params)
+        rows = response.get("documents", []) if isinstance(response, dict) else []
+        return [_vault_document_from_response(row) for row in rows[offset : offset + limit]]
+
+    def download(self, document_id: str, output_path: str | Path | None = None) -> bytes:
+        """
+        Download original bytes for a vault document.
 
         Args:
-            access_type: Filter by access type
-            item_type: Filter by item type
-            tags: Filter by tags
-            limit: Maximum number to return
-
-        Returns:
-            List of vault items
+            document_id: Durable vault document id (not a process-local id)
+            output_path: Optional local path to write the bytes
         """
-        params = {"limit": limit}
-        if access_type:
-            params["access_type"] = access_type
-        if item_type:
-            params["item_type"] = item_type
-        if tags:
-            params["tags"] = ",".join(tags)
+        response = self.client.get(f"{_vault_document_path(document_id)}/download")
+        content = self._handle_binary_response(response)
+        if output_path:
+            Path(output_path).write_bytes(content)
+        return content
 
-        response = self.get("/api/vault/items", params=params)
-        items = response if isinstance(response, list) else response.get("items", [])
-
-        return [
-            VaultItem(
-                id=item.get("id", ""),
-                name=item.get("name", ""),
-                item_type=item.get("item_type", ""),
-                access_type=item.get("access_type", "private"),
-                description=item.get("description"),
-                document_id=item.get("document_id"),
-                encrypted=item.get("encrypted", True),
-                tags=item.get("tags", []),
-            )
-            for item in items
-        ]
-
-    def delete_item(self, item_id: str) -> bool:
+    def delete(self, document_id: str) -> bool:
         """
-        Delete a vault item.
+        Delete a vault document through the live destructive vault route.
 
-        Args:
-            item_id: The item ID
-
-        Returns:
-            True if deleted successfully
+        The server restricts this operation to tenant-owned documents and
+        requires RED/high-assurance access. Certificates are retained for the
+        audit trail according to the vault route contract.
         """
-        self.delete(f"/api/vault/items/{item_id}")
+        BaseClient.delete(self, _vault_document_path(document_id))
         return True
-
-    def grant_access(
-        self,
-        item_id: str,
-        email: str,
-        permission: VaultPermission = VaultPermission.VIEW,
-        expires_in_days: int | None = None,
-    ) -> VaultAccess:
-        """
-        Grant access to a vault item.
-
-        Args:
-            item_id: The item ID
-            email: Email of user to grant access
-            permission: Permission level
-            expires_in_days: Number of days until access expires
-
-        Returns:
-            Access record
-        """
-        data = {
-            "email": email,
-            "permission": permission.value if isinstance(permission, VaultPermission) else permission,
-        }
-        if expires_in_days:
-            data["expires_in_days"] = expires_in_days
-
-        response = self.post(f"/api/vault/items/{item_id}/access", json=data)
-
-        return VaultAccess(
-            id=response.get("id", ""),
-            user_email=response.get("user_email", email),
-            permission=response.get("permission", data["permission"]),
-            granted_by=response.get("granted_by"),
-        )
-
-    def revoke_access(self, item_id: str, email: str) -> bool:
-        """
-        Revoke access to a vault item.
-
-        Args:
-            item_id: The item ID
-            email: Email of user to revoke access
-
-        Returns:
-            True if revoked successfully
-        """
-        self.delete(f"/api/vault/items/{item_id}/access/{email}")
-        return True
-
-    def list_access(self, item_id: str) -> list[VaultAccess]:
-        """
-        List access records for a vault item.
-
-        Args:
-            item_id: The item ID
-
-        Returns:
-            List of access records
-        """
-        response = self.get(f"/api/vault/items/{item_id}/access")
-        records = response if isinstance(response, list) else response.get("access", [])
-
-        return [
-            VaultAccess(
-                id=r.get("id", ""),
-                user_email=r.get("user_email", ""),
-                permission=r.get("permission", "view"),
-                granted_by=r.get("granted_by"),
-            )
-            for r in records
-        ]
-
-    def get_audit_log(
-        self,
-        item_id: str | None = None,
-        action: str | None = None,
-        limit: int = 100,
-    ) -> list[VaultAuditEntry]:
-        """
-        Get vault audit log.
-
-        Args:
-            item_id: Filter by specific item
-            action: Filter by action type
-            limit: Maximum entries to return
-
-        Returns:
-            List of audit entries
-        """
-        params = {"limit": limit}
-        if item_id:
-            params["item_id"] = item_id
-        if action:
-            params["action"] = action
-
-        response = self.get("/api/vault/audit", params=params)
-        entries = response if isinstance(response, list) else response.get("entries", [])
-
-        return [
-            VaultAuditEntry(
-                id=e.get("id", ""),
-                action=e.get("action", ""),
-                item_id=e.get("item_id", ""),
-                user_id=e.get("user_id", ""),
-                timestamp=datetime.fromisoformat(e["timestamp"]) if e.get("timestamp") else datetime.now(),
-                details=e.get("details"),
-                ip_address=e.get("ip_address"),
-            )
-            for e in entries
-        ]
-
-    def get_stats(self) -> VaultStats:
-        """
-        Get vault statistics.
-
-        Returns:
-            Vault statistics
-        """
-        response = self.get("/api/vault/stats")
-
-        return VaultStats(
-            total_items=response.get("total_items", 0),
-            total_size_bytes=response.get("total_size_bytes", 0),
-            encrypted_items=response.get("encrypted_items", 0),
-            shared_items=response.get("shared_items", 0),
-            recent_access_count=response.get("recent_access_count", 0),
-        )
-
-    def lock(self) -> bool:
-        """
-        Lock the vault (require re-authentication for access).
-
-        Returns:
-            True if locked successfully
-        """
-        self.post("/api/vault/lock")
-        return True
-
-    def unlock(self, password: str | None = None) -> bool:
-        """
-        Unlock the vault.
-
-        Args:
-            password: Vault password if additional auth required
-
-        Returns:
-            True if unlocked successfully
-        """
-        data = {}
-        if password:
-            data["password"] = password
-
-        self.post("/api/vault/unlock", json=data)
-        return True
-
-    def download_item(self, item_id: str) -> bytes:
-        """
-        Download a vault item's content.
-
-        Args:
-            item_id: The item ID
-
-        Returns:
-            Decrypted content as bytes
-        """
-        response = self.client.get(f"/api/vault/items/{item_id}/download")
-        return response.content

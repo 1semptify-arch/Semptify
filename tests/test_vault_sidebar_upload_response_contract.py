@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException, UploadFile
 
+from app.services.storage.base import StorageAuthError
+
 vault_router = importlib.import_module("app.modules.vault.router")
 
 
@@ -25,11 +27,11 @@ SENSITIVE_MARKERS = (SENSITIVE_FILENAME, PROVIDER_PATH, OAUTH_TOKEN, HOST_DETAIL
 GENERIC_UPLOAD_MESSAGE = "This file could not be uploaded. Check your storage connection and try again."
 
 
-class FailingStorage:
+class FailingVaultService:
     def __init__(self, error):
         self.error = error
 
-    async def upload_file(self, **kwargs):
+    async def upload(self, **kwargs):
         raise self.error
 
 
@@ -46,10 +48,6 @@ def _upload_file(filename=SENSITIVE_FILENAME):
     return UploadFile(file=BytesIO(content), filename=filename, size=len(content))
 
 
-async def _noop_ensure_vault_folders(storage, provider_name):
-    return True
-
-
 def _pass_validation(monkeypatch):
     monkeypatch.setattr(
         "app.core.file_validator.validate_upload_file",
@@ -57,9 +55,8 @@ def _pass_validation(monkeypatch):
     )
 
 
-def _patch_failing_storage(monkeypatch, error):
-    monkeypatch.setattr(vault_router, "ensure_vault_folders", _noop_ensure_vault_folders)
-    monkeypatch.setattr(vault_router, "get_provider", lambda provider, access_token: FailingStorage(error))
+def _patch_failing_vault_service(monkeypatch, error):
+    monkeypatch.setattr(vault_router, "get_vault_service", lambda: FailingVaultService(error))
 
 
 def _assert_no_sensitive_material(serialized):
@@ -72,7 +69,7 @@ def _assert_no_sensitive_material(serialized):
 @pytest.mark.asyncio
 async def test_sidebar_upload_storage_failure_response_contract_is_stable_and_sanitized(monkeypatch):
     _pass_validation(monkeypatch)
-    _patch_failing_storage(monkeypatch, RuntimeError(RAW_PROVIDER_ERROR))
+    _patch_failing_vault_service(monkeypatch, RuntimeError(RAW_PROVIDER_ERROR))
 
     response = await vault_router.sidebar_upload(
         request=_request(),
@@ -85,9 +82,9 @@ async def test_sidebar_upload_storage_failure_response_contract_is_stable_and_sa
     payload = json.loads(response.body)
     assert response.status_code == 200
     assert set(payload) == {"success", "message", "files", "errors"}
-    assert payload["success"] is True
+    assert payload["success"] is False
     assert payload["files"] == []
-    assert payload["message"] == "Uploaded 0 files with 1 errors"
+    assert payload["message"] == "No files were uploaded"
 
     assert len(payload["errors"]) == 1
     error = payload["errors"][0]
@@ -102,7 +99,7 @@ async def test_sidebar_upload_storage_failure_response_contract_is_stable_and_sa
 @pytest.mark.asyncio
 async def test_sidebar_upload_auth_failure_response_contract_is_compatible_and_sanitized(monkeypatch):
     _pass_validation(monkeypatch)
-    _patch_failing_storage(monkeypatch, RuntimeError(f"401 unauthorized: {RAW_PROVIDER_ERROR}"))
+    _patch_failing_vault_service(monkeypatch, StorageAuthError(RAW_PROVIDER_ERROR))
 
     response = await vault_router.sidebar_upload(
         request=_request(),
@@ -177,7 +174,8 @@ async def test_sidebar_upload_validation_failure_response_contract_is_stable_and
 
     payload = json.loads(response.body)
     assert response.status_code == 200
-    assert payload["success"] is True
+    assert payload["success"] is False
+    assert payload["message"] == "No files were uploaded"
     assert len(payload["errors"]) == 1
     error = payload["errors"][0]
     assert set(error) == {"file_index", "error", "security_risk", "recommended_action"}

@@ -1,14 +1,12 @@
 """
-Batch Operations Manager - Bulk Document Processing
-==============================================
+Batch Operations Manager
+========================
 
-Handles batch operations for document management with progress tracking.
+Handles explicitly registered batch operations with progress tracking.
 """
 
 import asyncio
-import io
 import logging
-import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -22,25 +20,13 @@ from app.core.websocket_manager import WebSocketMessage
 logger = logging.getLogger(__name__)
 
 
-class BatchOperationType(Enum):
-    """Batch operation types."""
-
-    UPLOAD = "upload"
-    EXPORT = "export"
-    IMPORT = "import"
-    MOVE = "move"
-    COPY = "copy"
-    TAG = "tag"
-    ANALYZE = "analyze"
-    PREVIEW = "preview"
-
-
 class BatchOperationStatus(Enum):
     """Batch operation status."""
 
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
+    PARTIALLY_COMPLETED = "partially_completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
     PAUSED = "paused"
@@ -76,7 +62,7 @@ class BatchOperation:
     """Batch operation with multiple items."""
 
     operation_id: str
-    operation_type: BatchOperationType
+    operation_type: str
     user_id: str
     items: list[BatchItem]
     status: BatchOperationStatus = BatchOperationStatus.PENDING
@@ -100,7 +86,7 @@ class BatchOperation:
     def to_dict(self) -> dict[str, Any]:
         return {
             "operation_id": self.operation_id,
-            "operation_type": self.operation_type.value,
+            "operation_type": self.operation_type,
             "user_id": self.user_id,
             "status": self.status.value,
             "created_at": self.created_at.isoformat(),
@@ -125,12 +111,13 @@ class BatchProcessor:
         self.active_operations: dict[str, asyncio.Task] = {}
 
         # Operation handlers
-        self.handlers: dict[BatchOperationType, Callable] = {}
+        self.handlers: dict[str, Callable] = {}
 
         # Statistics
         self.stats = {
             "total_operations": 0,
             "completed_operations": 0,
+            "partially_completed_operations": 0,
             "failed_operations": 0,
             "total_items_processed": 0,
             "average_processing_time": 0.0,
@@ -139,19 +126,28 @@ class BatchProcessor:
         # Shutdown flag
         self.shutdown_event = asyncio.Event()
 
-    def register_handler(self, operation_type: BatchOperationType, handler: Callable):
+    def register_handler(self, operation_type: str, handler: Callable):
         """Register a handler for batch operation type."""
+        if not isinstance(operation_type, str) or not operation_type:
+            raise ValueError("Batch operation type must be a non-empty string")
+        if not callable(handler):
+            raise ValueError("Batch operation handler must be callable")
         self.handlers[operation_type] = handler
-        logger.info(f"Registered handler for {operation_type.value}")
+        logger.info(f"Registered handler for {operation_type}")
 
     def create_batch_operation(
         self,
-        operation_type: BatchOperationType,
+        operation_type: str,
         user_id: str,
         items: list[dict[str, Any]],
         settings: dict[str, Any] = None,
     ) -> str:
         """Create a new batch operation."""
+        if operation_type not in self.handlers:
+            raise ValueError(f"Unsupported operation type: {operation_type}")
+        if not items:
+            raise ValueError("At least one item is required")
+
         operation_id = make_id("batch")
 
         # Create batch items
@@ -208,6 +204,9 @@ class BatchProcessor:
             delay_between_batches = operation.settings.get("delay_between_batches", 1.0)
 
             total_items = len(operation.items)
+            if total_items == 0:
+                raise ValueError("Batch operation has no items")
+
             processed_items = 0
 
             for i in range(0, total_items, batch_size):
@@ -225,7 +224,7 @@ class BatchProcessor:
                 for j, item in enumerate(batch_items):
                     item_index = i + j
 
-                    if item_index < len(batch_results):
+                    if j < len(batch_results):
                         result = batch_results[j]
                         if result.get("success", False):
                             operation.items[item_index].status = "completed"
@@ -255,23 +254,31 @@ class BatchProcessor:
                 if i + batch_size < total_items and delay_between_batches > 0:
                     await asyncio.sleep(delay_between_batches)
 
-            # Mark operation as completed
+            # Mark operation with the outcome its item results actually support
             if operation.status != BatchOperationStatus.CANCELLED:
-                operation.status = BatchOperationStatus.COMPLETED
                 operation.completed_at = utc_now()
                 operation.progress = 100.0
 
-                self.stats["completed_operations"] += 1
+                if operation.failed_items == 0:
+                    operation.status = BatchOperationStatus.COMPLETED
+                    self.stats["completed_operations"] += 1
+
+                    # Calculate processing time
+                    if operation.started_at and operation.completed_at:
+                        processing_time = (operation.completed_at - operation.started_at).total_seconds()
+                        total_ops = self.stats["completed_operations"]
+                        avg_time = self.stats["average_processing_time"]
+                        self.stats["average_processing_time"] = (avg_time * (total_ops - 1) + processing_time) / total_ops
+                elif operation.completed_items == 0:
+                    operation.status = BatchOperationStatus.FAILED
+                    self.stats["failed_operations"] += 1
+                else:
+                    operation.status = BatchOperationStatus.PARTIALLY_COMPLETED
+                    self.stats["partially_completed_operations"] += 1
+
                 self.stats["total_items_processed"] += processed_items
 
-                # Calculate processing time
-                if operation.started_at and operation.completed_at:
-                    processing_time = (operation.completed_at - operation.started_at).total_seconds()
-                    total_ops = self.stats["completed_operations"]
-                    avg_time = self.stats["average_processing_time"]
-                    self.stats["average_processing_time"] = (avg_time * (total_ops - 1) + processing_time) / total_ops
-
-            logger.info(f"Completed batch operation {operation.operation_id}")
+            logger.info(f"Finished batch operation {operation.operation_id} with status {operation.status.value}")
 
         except Exception as e:
             operation.status = BatchOperationStatus.FAILED
@@ -323,7 +330,11 @@ class BatchProcessor:
 
         operation = self.operations[operation_id]
 
-        if operation.status in [BatchOperationStatus.COMPLETED, BatchOperationStatus.FAILED]:
+        if operation.status in [
+            BatchOperationStatus.COMPLETED,
+            BatchOperationStatus.PARTIALLY_COMPLETED,
+            BatchOperationStatus.FAILED,
+        ]:
             return False
 
         operation.status = BatchOperationStatus.CANCELLED
@@ -362,6 +373,7 @@ class BatchProcessor:
         return {
             "total_operations": self.stats["total_operations"],
             "completed_operations": self.stats["completed_operations"],
+            "partially_completed_operations": self.stats["partially_completed_operations"],
             "failed_operations": self.stats["failed_operations"],
             "total_items_processed": self.stats["total_items_processed"],
             "average_processing_time": self.stats["average_processing_time"],
@@ -378,7 +390,12 @@ class BatchProcessor:
         operations_to_remove = []
         for operation_id, operation in self.operations.items():
             if (
-                operation.status in [BatchOperationStatus.COMPLETED, BatchOperationStatus.FAILED]
+                operation.status
+                in [
+                    BatchOperationStatus.COMPLETED,
+                    BatchOperationStatus.PARTIALLY_COMPLETED,
+                    BatchOperationStatus.FAILED,
+                ]
                 and operation.completed_at
                 and operation.completed_at < cutoff_time
             ):
@@ -388,76 +405,6 @@ class BatchProcessor:
             del self.operations[operation_id]
 
         logger.info(f"Cleaned up {len(operations_to_remove)} old operations")
-
-
-# Default batch operation handlers
-async def batch_upload_handler(items: list[BatchItem], settings: dict[str, Any]) -> list[dict[str, Any]]:
-    """Handle batch upload operation."""
-    results = []
-
-    for item in items:
-        try:
-            # Simulate upload processing
-            await asyncio.sleep(0.1)  # Simulate processing time
-
-            results.append(
-                {
-                    "success": True,
-                    "item_id": item.item_id,
-                    "data": {
-                        "uploaded_at": utc_now().isoformat(),
-                        "file_path": f"/uploads/{item.data.get('filename', 'unknown')}",
-                    },
-                }
-            )
-        except Exception as e:
-            results.append({"success": False, "item_id": item.item_id, "error": str(e)})
-
-    return results
-
-
-async def batch_export_handler(items: list[BatchItem], settings: dict[str, Any]) -> list[dict[str, Any]]:
-    """Handle batch export operation."""
-    results = []
-
-    try:
-        # Create export package
-        export_format = settings.get("format", "zip")
-
-        if export_format == "zip":
-            # Create ZIP file
-            zip_buffer = io.BytesIO()
-
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-                for item in items:
-                    # Add item to ZIP
-                    file_data = item.data.get("content", "")
-                    filename = item.data.get("filename", f"document_{item.item_id}")
-
-                    zip_file.writestr(filename, file_data)
-
-            zip_buffer.seek(0)
-            zip_buffer.getvalue()
-
-            # Store export data (in real system, would save to storage)
-            export_id = make_id("exp")
-
-            for item in items:
-                results.append(
-                    {
-                        "success": True,
-                        "item_id": item.item_id,
-                        "data": {"export_id": export_id, "exported_at": utc_now().isoformat(), "format": "zip"},
-                    }
-                )
-        else:
-            raise ValueError(f"Unsupported export format: {export_format}")
-
-    except Exception as e:
-        for item in items:
-            results.append({"success": False, "item_id": item.item_id, "error": str(e)})
-
-    return results
 
 
 # Global batch processor instance
@@ -471,10 +418,6 @@ def get_batch_processor() -> BatchProcessor:
     if _batch_processor is None:
         _batch_processor = BatchProcessor()
 
-        # Register default handlers
-        _batch_processor.register_handler(BatchOperationType.UPLOAD, batch_upload_handler)
-        _batch_processor.register_handler(BatchOperationType.EXPORT, batch_export_handler)
-
     return _batch_processor
 
 
@@ -484,9 +427,12 @@ def create_batch_operation(
 ) -> str:
     """Create a new batch operation."""
     processor = get_batch_processor()
+    return processor.create_batch_operation(operation_type, user_id, items, settings)
 
-    op_type = BatchOperationType(operation_type)
-    return processor.create_batch_operation(op_type, user_id, items, settings)
+
+def get_supported_batch_operation_types() -> list[str]:
+    """Get operation types with registered handlers."""
+    return sorted(get_batch_processor().handlers)
 
 
 async def start_batch_operation(operation_id: str) -> bool:

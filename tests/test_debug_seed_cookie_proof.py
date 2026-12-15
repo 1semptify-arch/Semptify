@@ -15,16 +15,21 @@ core cookie contract (attributes + atomic idle marker), never a parallel one.
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import create_engine as create_sync_engine, event as sa_event, text
 
+import app.modules.context_engine.explanation_entries as explanation_entries
+import app.modules.context_engine.retrieval as retrieval
+from app.core.config import get_settings
+from app.core.context_envelope import Pillar
 from app.core.cookie_auth import verify_user_id
-from app.core.database import get_session_factory
+from app.core.database import Base, close_db, get_db, get_session_factory
 from app.core.oauth_token_manager import token_manager
 from app.core.session_idle import verify_idle_marker
 from app.modules.debug import router as debug_router
 from app.modules.debug.router import DEV_SEED_USER_ID
+from app.modules.ui_composer.explanation import get_explanation_for_guide
 
 BASE_URL = "http://testserver"
 JOURNAL_CREATE_PATH = "/gui/record/journal/create"
@@ -145,6 +150,88 @@ async def test_seed_issues_signed_cookie_in_explicit_dev_mode(seed_client, clean
     assert verify_idle_marker(idle_cookie, DEV_SEED_USER_ID, 3600) == "ok"
 
     assert await _seed_row_exists()
+
+
+async def test_empty_explanation_table_seeds_in_one_batch(monkeypatch):
+    """First-use hydration must not pay one model call per workbook row."""
+    monkeypatch.setattr(explanation_entries, "_SEED_CHECKED", False)
+    batch_calls = []
+
+    async def fake_embed_texts(texts):
+        batch_calls.append(list(texts))
+        return [[0.1] * 384 for _ in texts]
+
+    monkeypatch.setattr(explanation_entries, "embed_texts", fake_embed_texts)
+
+    rows = await explanation_entries.get_explanation_entries(jurisdiction="MN", limit=1000)
+
+    assert len(batch_calls) == 1
+    assert len(rows) == len(batch_calls[0]) > 0
+    assert all(row.embedding == [0.1] * 384 for row in rows)
+
+
+async def test_seed_followthrough_skips_missing_explanation_table(monkeypatch, tmp_path, clean_dev_env):
+    """Fresh scratch DBs can lack the migration-managed explanation table.
+
+    The guide page's explanation row is optional enrichment: when that table is
+    absent, following the seed redirect must still complete without a late-step
+    500 while preserving the seeded cookie/session behavior asserted above.
+    """
+    db_file = tmp_path / "missing_explanations.db"
+    sync_engine = create_sync_engine(f"sqlite:///{db_file.as_posix()}")
+
+    @sa_event.listens_for(sync_engine, "connect")
+    def _test_db_no_durability(dbapi_conn, _rec):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=MEMORY")
+        cur.execute("PRAGMA synchronous=OFF")
+        cur.close()
+
+    tables = [table for table in Base.metadata.sorted_tables if table.name != "context_explanation_entries"]
+    try:
+        Base.metadata.create_all(sync_engine, tables=tables)
+    finally:
+        sync_engine.dispose()
+
+    import sqlite3
+
+    with sqlite3.connect(db_file) as conn:
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='context_explanation_entries'"
+        ).fetchone() is None
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    monkeypatch.setenv("SEMPTIFY_LOCAL_STORAGE_ROOT", str(tmp_path / "vault"))
+    get_settings.cache_clear()
+    await close_db()
+
+    async def fake_embed(_text):
+        return [0.1] * 384
+
+    monkeypatch.setattr(retrieval, "embed_text", fake_embed)
+
+    app = FastAPI()
+    app.include_router(debug_router.router)
+
+    @app.get(JOURNAL_CREATE_PATH)
+    async def guide_late_step(request: Request, db=Depends(get_db)):
+        data = await get_explanation_for_guide(
+            request,
+            SimpleNamespace(module="journal", group_name="journal_create"),
+            Pillar.RECORD,
+            "Write a dated journal note about a housing situation.",
+            ["journal", "note", "log", "record"],
+            db=db,
+        )
+        return {"explanation": data["explanation"]}
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        response = await client.post("/debug/seed-test-user", follow_redirects=True)
+
+    assert [h.status_code for h in response.history] == [302]
+    assert response.status_code == 200
+    assert response.json() == {"explanation": None}
 
 
 # --- SDK adapter: single issuing authority, no parallel cookie contract -----

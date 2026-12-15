@@ -31,7 +31,7 @@
   "output_how": "Registered function groups return named outputs (categories, services) via the module's routes/services.",
   "output_where": "app.modules.portal function outputs",
   "output_why": "Serves the Portal functions declared in its FunctionGroupContracts.",
-  "process_description": "CANONICAL list of services on the semptify.org guest portal. Returns the public services catalog grouped by category. Each service is a self-contained entry (name, description, CTA, path). New services are added to the registry — no rewriting the portal page. Does NOT handle onboarding; use the module onboarding system for that.",
+  "process_description": "CANONICAL list of services on the semptify.org guest portal. Returns services projected into the Brad-approved Public and Members storage-access groups, while preserving category metadata for the separate services catalog. Each service is a self-contained entry (name, description, truthful CTA, path). New services are added to the registry — no rewriting the portal page. Does NOT handle onboarding; use the module onboarding system for that.",
   "process_context": "Derived record. Invoked via the portal module's registered routes and dependencies.",
   "narrative_events": []
 }

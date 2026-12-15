@@ -60,7 +60,19 @@ register_function_group(
             "unread question counts; POST /revoke sets revoked_at. The reviewer holds only the "
             "token — no account, no login."
         ),
-        inputs=("user_id", "case_id", "reviewer_label", "document_ids", "expires_days", "share_id"),
+        inputs=(
+            "user_id",
+            "case_id",
+            "reviewer_label",
+            "reviewer_contact?",
+            "tenant_message?",
+            "document_ids",
+            "include_notes?",
+            "deadline_ids?",
+            "include_summary?",
+            "expires_days",
+            "share_id",
+        ),
         outputs=("share", "shares", "ok"),
         dependencies=(
             "app.modules.legal_share.router",

@@ -16,6 +16,9 @@ from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
 
+_ADVANCED_SEARCH_FILTER_KEYS = frozenset({"file_types", "tags", "offset"})
+_LIST_FILTER_KEYS = frozenset({"file_types", "tags"})
+
 
 @dataclass
 class SDKConfig:
@@ -150,7 +153,7 @@ class Phase2SDK:
     async def export_user_data(
         self, export_type: str = "all_data", format: str = "json", filters: dict[str, Any] = None
     ) -> dict[str, Any]:
-        """Export user data with GDPR compliance."""
+        """Call the legacy export endpoint (quarantined; use /api/vault/export for document archives)."""
         import httpx
 
         async with httpx.AsyncClient(timeout=self.config.timeout) as client:
@@ -247,23 +250,54 @@ class Phase2SDK:
     async def search_documents(
         self, query: str, filters: dict[str, Any] = None, sort_by: str = "relevance", limit: int = 20
     ) -> dict[str, Any]:
-        """Advanced search with BM25 scoring."""
+        """Advanced metadata-only document search.
+
+        ``filters`` accepts the narrow SDK-supported keys ``file_types``,
+        ``tags``, and ``offset``. ``sort_by`` is limited to ``"relevance"``
+        because that is the only ordering the server currently applies;
+        unsupported values raise instead of being ignored.
+        """
         import httpx
+
+        if filters is not None and not isinstance(filters, dict):
+            raise ValueError("filters must be a dictionary of advanced search parameters")
+
+        active_filters = dict(filters or {})
+        unsupported_filters = sorted(set(active_filters) - _ADVANCED_SEARCH_FILTER_KEYS)
+        if unsupported_filters:
+            supported = ", ".join(sorted(_ADVANCED_SEARCH_FILTER_KEYS))
+            raise ValueError(
+                f"Unsupported advanced search filter(s): {', '.join(unsupported_filters)}. Supported filters: {supported}."
+            )
+
+        effective_sort_by = sort_by or "relevance"
+        if effective_sort_by != "relevance":
+            raise ValueError(
+                f"Unsupported sort_by value for search_documents: {sort_by!r}. "
+                "The advanced search API currently applies only relevance ordering."
+            )
+
+        params: dict[str, Any] = {"q": query, "limit": limit}
+        for key, value in active_filters.items():
+            if value is None:
+                continue
+            if key in _LIST_FILTER_KEYS and isinstance(value, (list, tuple)):
+                value = ",".join(str(item) for item in value)
+                if not value:
+                    continue
+            params[key] = value
 
         async with httpx.AsyncClient(timeout=self.config.timeout) as client:
             response = await client.get(
                 f"{self.config.api_base_url}/api/search/advanced",
-                params={
-                    "q": query,
-                    "filters": json.dumps(filters) if filters else None,
-                    "sort_by": sort_by,
-                    "limit": limit,
-                },
+                params=params,
                 headers={"Authorization": f"Bearer {self.session}"},
             )
 
             if response.status_code == 200:
                 data = response.json()
+                if data.get("error"):
+                    return {"success": False, "error": data["error"], "status_code": response.status_code}
                 return {
                     "success": True,
                     "results": data.get("results", []),
@@ -369,33 +403,152 @@ class HousingRightsSDK(Phase2SDK):
         return urgency_map.get(evidence_type, "medium")
 
     async def create_legal_case(self, case_data: dict[str, Any]) -> dict[str, Any]:
-        """Create a legal case with housing rights context."""
-        # Validate case data for housing rights
+        """Create a tenant-owned legal-case record for an existing court case.
+
+        Requires ``case_type``, plaintiff/defendant ``parties``, ``jurisdiction``
+        (or ``court_system``), and ``case_number``. Records are created through
+        the canonical External Mappings court-case API, not the batch lane.
+        """
         required_fields = ["case_type", "parties", "jurisdiction"]
         for field in required_fields:
-            if field not in case_data:
+            value = case_data.get(field)
+            if not value or (isinstance(value, str) and not value.strip()):
                 return {
                     "success": False,
                     "error": f"Missing required field: {field}",
                     "message": "Legal case requires all required fields",
                 }
 
-        # Add housing rights metadata
-        case_data["housing_rights_context"] = {
+        housing_rights_context = {
             "case_category": self._get_case_category(case_data.get("case_type")),
             "tenant_protections": self._get_tenant_protections(case_data.get("case_type")),
             "landlord_obligations": self._get_landlord_obligations(case_data.get("case_type")),
             "created_at": utc_now().isoformat(),
         }
 
-        # Create batch operation for case processing
-        batch_items = [{"type": "legal_case", "data": case_data}]
+        payload, missing_fields = self._build_court_case_payload(case_data)
+        if missing_fields:
+            return {
+                "success": False,
+                "error": "Missing required fields for case creation: " + ", ".join(missing_fields),
+                "message": "Legal case creation requires case_type, jurisdiction, case_number, plaintiff, and defendant",
+            }
 
-        return await self.create_batch_operation(
-            operation_type="legal_case_processing",
-            items=batch_items,
-            settings={"priority": "high", "housing_rights": True},
+        import httpx
+
+        async with httpx.AsyncClient(timeout=self.config.timeout) as client:
+            response = await client.post(
+                f"{self.config.api_base_url}/api/external-mappings/court-case",
+                json=payload,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.session}"},
+            )
+
+        if response.status_code == 201:
+            data = response.json()
+            court_case = data.get("court_case") or {}
+            return {
+                "success": True,
+                "case_id": court_case.get("id"),
+                "case_number": court_case.get("case_number"),
+                "legal_case": court_case,
+                "housing_rights_context": housing_rights_context,
+                "message": "Legal case created",
+            }
+
+        error = {"success": False, "error": "Legal case creation failed", "status_code": response.status_code}
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get("detail") is not None:
+            error["detail"] = body["detail"]
+        return error
+
+    def _build_court_case_payload(self, case_data: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+        """Map SDK legal-case input onto the canonical court-case mapping contract."""
+        plaintiff = self._party_name(case_data.get("plaintiff") or case_data.get("plaintiff_name")) or self._extract_party_name(
+            case_data.get("parties"), "plaintiff"
         )
+        defendant = self._party_name(case_data.get("defendant") or case_data.get("defendant_name")) or self._extract_party_name(
+            case_data.get("parties"), "defendant"
+        )
+        court_system = self._canonical_court_system(case_data.get("court_system") or case_data.get("jurisdiction"))
+
+        payload = {
+            "court_system": court_system,
+            "case_number": str(case_data.get("case_number") or "").strip(),
+            "case_type": str(case_data.get("case_type") or "").strip(),
+            "plaintiff": plaintiff,
+            "defendant": defendant,
+        }
+
+        missing_fields = []
+        for field in ("court_system", "case_number", "case_type"):
+            if not payload[field]:
+                missing_fields.append(field)
+        if not plaintiff:
+            missing_fields.append("parties.plaintiff")
+        if not defendant:
+            missing_fields.append("parties.defendant")
+        if missing_fields:
+            return None, missing_fields
+
+        court_name = case_data.get("court_name") or case_data.get("court")
+        if court_name:
+            payload["court_name"] = str(court_name).strip()
+
+        for field in (
+            "case_title",
+            "judge_name",
+            "division",
+            "attorney_bar_numbers",
+            "filing_date",
+            "hearing_date",
+            "trial_date",
+            "case_portal_url",
+            "document_filing_url",
+            "semptify_complaint_id",
+            "semptify_timeline_event_ids",
+        ):
+            if case_data.get(field) is not None:
+                payload[field] = case_data[field]
+
+        return payload, []
+
+    def _canonical_court_system(self, jurisdiction: Any) -> str:
+        """Normalize free-text jurisdiction input for exact court-system deduplication."""
+        value = str(jurisdiction or "").strip()
+        normalized = "_".join(value.lower().replace("-", " ").split())
+        aliases = {
+            "mn": "mn_state",
+            "minnesota": "mn_state",
+            "minnesota_state": "mn_state",
+        }
+        return aliases.get(normalized, normalized)
+
+    def _extract_party_name(self, parties: Any, role: str) -> str:
+        """Extract a plaintiff or defendant name from common party shapes."""
+        if isinstance(parties, dict):
+            value = parties.get(role) or parties.get(f"{role}_name")
+            return self._party_name(value)
+
+        if isinstance(parties, list):
+            for party in parties:
+                if not isinstance(party, dict):
+                    continue
+                party_role = str(party.get("role") or "").strip().lower()
+                if party_role == role:
+                    return self._party_name(party)
+
+        return ""
+
+    def _party_name(self, party: Any) -> str:
+        """Return a stripped party name from a string or party object."""
+        if isinstance(party, str):
+            return party.strip()
+        if isinstance(party, dict):
+            return str(party.get("name") or "").strip()
+        return ""
 
     def _get_case_category(self, case_type: str) -> str:
         """Get housing rights category for case type."""
@@ -472,17 +625,6 @@ async def example_usage():
         preview_result = await sdk.generate_document_preview("doc-123")
         if preview_result["success"]:
             logger.info(f"Preview URL: {preview_result['preview_url']}")
-
-        # Create batch operation
-        batch_result = await sdk.create_batch_operation(
-            operation_type="upload",
-            items=[
-                {"type": "document", "data": {"filename": "lease.pdf"}},
-                {"type": "document", "data": {"filename": "notice.pdf"}},
-            ],
-        )
-        if batch_result["success"]:
-            logger.info(f"Batch operation ID: {batch_result['operation_id']}")
 
         # Connect to WebSocket
         if await sdk.connect_websocket(["job_updates", "batch_operations"]):

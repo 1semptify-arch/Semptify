@@ -8,12 +8,22 @@
       "required": false
     },
     {
+      "name": "county",
+      "type": "field",
+      "required": false
+    },
+    {
       "name": "csv_data",
       "type": "field",
       "required": true
     },
     {
       "name": "days",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "language",
       "type": "field",
       "required": false
     },
@@ -33,7 +43,17 @@
       "required": true
     },
     {
+      "name": "service_area",
+      "type": "field",
+      "required": false
+    },
+    {
       "name": "state",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "subcategory",
       "type": "field",
       "required": false
     }
@@ -45,12 +65,22 @@
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     },
     {
+      "input_name": "county",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
       "input_name": "csv_data",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     },
     {
       "input_name": "days",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "language",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     },
@@ -70,7 +100,17 @@
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     },
     {
+      "input_name": "service_area",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
       "input_name": "state",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "subcategory",
       "source": "other",
       "note": "Derived from FunctionGroupContract; real input source not yet recorded."
     }
@@ -81,7 +121,7 @@
   "output_how": "Registered function groups return named outputs (deleted, errors, imported, resource, resources, skipped, stale_resources, total) via the module's routes/services.",
   "output_where": "/admin/resources, /admin/resources/import, /admin/resources/stale, /admin/resources/{resource_id}, /api/resources, /api/resources/{resource_id} (prefixes: /admin/resources, /api/resources)",
   "output_why": "Serves the Resource Directory functions declared in its FunctionGroupContracts.",
-  "process_description": "CANONICAL public list of community resources with category/state filters. No tenant data. CANONICAL public read of a single resource by ID. CANONICAL admin create of a community resource listing. CANONICAL admin update of a community resource listing. CANONICAL admin delete of a community resource listing. CANONICAL admin bulk CSV import of community resources. CANONICAL list of resources whose last_verified exceeds the staleness window. Feeds the weekly review.",
+  "process_description": "CANONICAL public list of community resources with category and jurisdiction (state/county) filters. Only no-charge or verified-nonprofit listings surface publicly. No tenant data. CANONICAL public read of a single resource by ID. CANONICAL admin create of a community resource listing. CANONICAL admin update of a community resource listing. CANONICAL admin delete of a community resource listing. CANONICAL admin bulk CSV import of community resources. CANONICAL list of resources whose last_verified exceeds the staleness window. Feeds the weekly review.",
   "process_context": "Derived record. Invoked via the resource_directory module's registered routes and dependencies.",
   "narrative_events": [
     {

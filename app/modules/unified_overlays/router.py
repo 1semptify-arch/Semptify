@@ -6,7 +6,7 @@ API endpoints for the unified overlay system.
 All endpoints are stateless - overlays stored in user's cloud storage only.
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -17,6 +17,7 @@ from app.models.unified_overlay_models import (
     CreateOverlayRequest,
     CreateOverlayResponse,
     DeleteOverlayResponse,
+    DocumentViewRequest,
     DocumentViewResponse,
     GetOverlaysResponse,
     UpdateOverlayRequest,
@@ -33,6 +34,36 @@ async def get_storage_client(user: StorageUser, db: AsyncSession, settings: Sett
     from app.modules.cloud_sync.router import get_storage_client as get_cloud_storage
 
     return await get_cloud_storage(user, db, settings)
+
+
+def _resolve_document_view_request(
+    body: DocumentViewRequest | list[str],
+    document_id: str | None,
+    apply_redactions: bool | None,
+) -> DocumentViewRequest:
+    """Normalize the canonical object body or legacy query/list transport."""
+    if isinstance(body, DocumentViewRequest):
+        if document_id is not None or apply_redactions is not None:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Compose-view accepts either a DocumentViewRequest body or "
+                    "the legacy query/list transport, not both."
+                ),
+            )
+        return body
+
+    if document_id is None:
+        raise HTTPException(
+            status_code=422,
+            detail="document_id query parameter is required when the compose-view body is a bare overlay ID list.",
+        )
+
+    return DocumentViewRequest(
+        document_id=document_id,
+        overlay_ids=body,
+        apply_redactions=True if apply_redactions is None else apply_redactions,
+    )
 
 
 # =============================================================================
@@ -177,9 +208,23 @@ async def delete_overlay(
 
 @router.post("/compose-view", response_model=DocumentViewResponse)
 async def compose_document_view(
-    document_id: str,
-    overlay_ids: list[str],
-    apply_redactions: bool = True,
+    http_request: Request,
+    view_request: DocumentViewRequest | list[str] = Body(
+        ...,
+        description=(
+            "Canonical DocumentViewRequest object. For backwards compatibility, a bare array of overlay IDs "
+            "is accepted when document_id and apply_redactions are supplied as query parameters."
+        ),
+    ),
+    document_id: str | None = Query(
+        default=None,
+        min_length=1,
+        description="Legacy compose-view transport only: vault document ID accompanying a bare overlay-ID array body.",
+    ),
+    apply_redactions: bool | None = Query(
+        default=None,
+        description="Legacy compose-view transport only: whether redaction overlays sort last. Defaults to true.",
+    ),
     user: StorageUser = Depends(yellow_access),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -187,16 +232,33 @@ async def compose_document_view(
     """
     Compose a view of a document with overlays applied.
 
-    This returns a view specification - no file is created.
-    The view can be rendered on-demand with watermarks if needed.
+    Canonical transport is a DocumentViewRequest JSON object. The legacy bare
+    overlay-ID list plus query parameters remains supported, but the two
+    transports may not be mixed in one request. Watermark rendering is not
+    part of this contract; watermark_text is rejected rather than ignored.
     """
+    if "watermark_text" in http_request.query_params:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "watermark_text is not part of the compose-view contract because "
+                "watermark rendering is not implemented."
+            ),
+        )
+
+    resolved_request = _resolve_document_view_request(
+        body=view_request,
+        document_id=document_id,
+        apply_redactions=apply_redactions,
+    )
+
     storage = await get_storage_client(user, db, settings)
     manager = await get_unified_overlay_manager(storage, user.user_id)
 
     return await manager.compose_document_view(
-        document_id=document_id,
-        overlay_ids=overlay_ids,
-        apply_redactions=apply_redactions,
+        document_id=resolved_request.document_id,
+        overlay_ids=resolved_request.overlay_ids,
+        apply_redactions=resolved_request.apply_redactions,
     )
 
 
@@ -313,7 +375,7 @@ async def add_footnote(
 # =============================================================================
 
 DEFAULT_COLOR_KEY: dict[str, str] = {
-    "yellow": "Key evidence",
+    "yellow": "Key detail",
     "red": "Contradiction",
     "blue": "Date or deadline",
     "green": "Money",

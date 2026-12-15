@@ -18,8 +18,10 @@ register_function_group(
             "CANONICAL vault-first document processing. Takes a vault_id, reads "
             "bytes ephemerally from the user's vault, classifies and extracts in "
             "memory, and writes durable extraction output only back to user-owned "
-            "vault overlays. It does not write document bytes, extracted text, or "
-            "analysis payloads to server-side files or database tables."
+            "vault overlays. Terminal processing evicts the pipeline memory record; "
+            "the caller receives a transient result. It does not write document "
+            "bytes, extracted text, or analysis payloads to server-side files or "
+            "database tables."
         ),
         inputs=("vault_id", "user_id"),
         outputs=("document_id", "document_type", "dates", "amounts", "parties", "issues"),

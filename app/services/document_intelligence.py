@@ -784,8 +784,9 @@ class DocumentIntelligenceService:
                 "especially sections about rent, deposits, and lease violations."
             ),
             DocumentType.RECEIPT: (
-                "This is a payment receipt - proof that you made a payment. KEEP THIS! "
-                "Payment records are crucial evidence if there's ever a dispute about rent."
+                "This is a payment receipt - a dated record showing that you made a payment. "
+                "Keep it with your rent records. Together, they form a paper trail "
+                "if there's ever a question about rent."
             ),
             DocumentType.DEPOSIT_STATEMENT: (
                 "This is a security deposit statement. In Minnesota, landlords must return your "

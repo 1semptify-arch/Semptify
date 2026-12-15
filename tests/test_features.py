@@ -113,11 +113,13 @@ class TestFeatureFlagManager:
         assert await m.is_enabled_for_role(Feature.AI_COPILOT, "admin") is True
 
     @pytest.mark.anyio
-    async def test_is_enabled_for_role_denied(self):
+    async def test_is_enabled_for_role_ignores_role_dimension(self):
+        """Role gating was removed (tenant-only identity): allowed_roles no
+        longer denies anyone — an enabled feature is enabled for all roles."""
         m = _fresh_manager()
         await m._ensure_fresh()
         m._cache_detail[Feature.AI_COPILOT.value]["allowed_roles"] = ["admin"]
-        assert await m.is_enabled_for_role(Feature.AI_COPILOT, "user") is False
+        assert await m.is_enabled_for_role(Feature.AI_COPILOT, "user") is True
 
     @pytest.mark.anyio
     async def test_get_all_flags(self):

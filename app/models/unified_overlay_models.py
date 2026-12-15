@@ -8,7 +8,7 @@ All overlays are cloud-stored, stateless, and reference immutable vault document
 import logging
 from datetime import datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.id_gen import make_id
 from app.core.overlay_types import OverlayType, get_overlay_category
@@ -361,12 +361,13 @@ class DeleteOverlayResponse(BaseModel):
 
 
 class DocumentViewRequest(BaseModel):
-    """Request to compose a document view with overlays."""
+    """Canonical request body for composing a document view with overlays."""
 
-    document_id: str
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: str = Field(..., min_length=1)
     overlay_ids: list[str] = Field(default_factory=list)
     apply_redactions: bool = True
-    watermark_text: str | None = None
 
 
 class DocumentViewResponse(BaseModel):
@@ -374,7 +375,14 @@ class DocumentViewResponse(BaseModel):
 
     success: bool
     document_id: str
-    view_url: str | None = None  # Ephemeral watermarked view URL
+    view_url: str | None = Field(
+        default=None,
+        description="Reserved for a future ephemeral rendered view; compose-view does not create a render URL",
+    )
+    view_spec: dict | None = Field(
+        default=None,
+        description="Render specification for composing the document view on demand",
+    )
     applied_overlays: list[str] = Field(default_factory=list)
     message: str
     error_reference: str | None = Field(

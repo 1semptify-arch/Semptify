@@ -10,7 +10,7 @@ from datetime import datetime
 import httpx
 
 from app.core.utc import utc_now
-from app.services.storage.base import StorageFile, StorageProvider
+from app.services.storage.base import FILE_ID_REFERENCE_PREFIX, StorageFile, StorageProvider
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,7 @@ class DropboxProvider(StorageProvider):
 
     API_URL = "https://api.dropboxapi.com/2"
     CONTENT_URL = "https://content.dropboxapi.com/2"
+    supports_file_id_download = True
 
     def __init__(self, access_token: str, refresh_token: str | None = None):
         self.access_token = access_token
@@ -105,8 +106,11 @@ class DropboxProvider(StorageProvider):
         raise Exception(f"Upload failed: {response.text if response else 'Unknown error'}")
 
     async def download_file(self, file_path: str) -> bytes:
-        """Download file from Dropbox."""
-        full_path = self._normalize_path(file_path)
+        """Download file from Dropbox by vault path or native ``id:`` file reference."""
+        if file_path.startswith(FILE_ID_REFERENCE_PREFIX):
+            full_path = file_path
+        else:
+            full_path = self._normalize_path(file_path)
 
         async with httpx.AsyncClient() as client:
             response = await client.post(

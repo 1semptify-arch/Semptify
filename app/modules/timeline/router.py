@@ -6,7 +6,6 @@ Aggregates all time-based data sources:
 - Documents (upload date)
 - Timeline events (event date)
 - Calendar events (hearings/deadlines)
-- Vault items (evidence with event_time/record_time/entry_time)
 - Cloud timeline (events.json)
 
 Migrated from app/routers/timeline_unified.py into the timeline SDK module.
@@ -32,7 +31,6 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.capabilities import require_capability
@@ -40,9 +38,8 @@ from app.core.database import get_db_session
 from app.core.event_bus import EventType, event_bus
 from app.core.id_gen import make_id
 from app.core.security import StorageUser, green_access
-from app.core.utc import utc_now
+from app.core.utc import parse_iso, utc_now
 from app.core.vault_paths import VAULT_TIMELINE_EVENTS_FILE
-from app.models.models import VaultItem
 from app.services.unified_overlay_manager import UnifiedOverlayManager
 
 router = APIRouter(
@@ -73,7 +70,7 @@ class ItemType(StrEnum):
     DOCUMENT = "document"
     TIMELINE_EVENT = "timeline_event"
     CALENDAR_EVENT = "calendar_event"
-    VAULT_ITEM = "vault_item"
+    VAULT_ITEM = "vault_item"  # Legacy client filter accepted as an empty compatibility no-op
     RENT_PAYMENT = "rent_payment"
     CLOUD_EVENT = "cloud_event"  # Events from user's cloud storage (events.json)
 
@@ -127,15 +124,14 @@ class TimelineViewRequest(BaseModel):
 
     date_axis: DateAxis = Field(default=DateAxis.EVENT_TIME, description="Which date field to sort and display by")
     start_date: str | None = Field(None, description="ISO date or relative (e.g., '-30d', '-6m', '-1y')")
-    end_date: str | None = Field(None, description="ISO date or relative")
+    end_date: str | None = Field(None, description="ISO date or relative; date-only values include the whole UTC day")
     item_types: list[ItemType] = Field(
-        default=[ItemType.DOCUMENT, ItemType.TIMELINE_EVENT, ItemType.CALENDAR_EVENT, ItemType.VAULT_ITEM],
+        default=[ItemType.DOCUMENT, ItemType.TIMELINE_EVENT, ItemType.CALENDAR_EVENT],
         description="Which types of items to include",
     )
     evidence_only: bool = Field(False, description="Only show items marked as evidence")
     urgency_filter: list[Urgency] | None = Field(None, description="Filter by urgency levels")
     search_query: str | None = Field(None, description="Search in titles and descriptions")
-    incident_id: int | None = Field(None, description="Filter vault items by related incident_id")
     limit: int = Field(default=100, ge=1, le=500)
     offset: int = Field(default=0, ge=0)
 
@@ -210,7 +206,7 @@ class DateRangeInfo(BaseModel):
 # =============================================================================
 
 
-def _parse_relative_date(date_str: str, reference: datetime) -> datetime:
+def _parse_relative_date(date_str: str, reference: datetime, *, end_of_day: bool = False) -> datetime:
     """Parse a date string that might be relative (e.g., '-30d', '-6m')."""
     if not date_str:
         return reference
@@ -231,13 +227,14 @@ def _parse_relative_date(date_str: str, reference: datetime) -> datetime:
 
     # Handle ISO dates
     try:
-        return datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+        parsed = parse_iso(date_str)
     except ValueError:
-        # Try just date
-        try:
-            return datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
-        except ValueError:
-            raise HTTPException(status_code=422, detail=f"Invalid date format: {date_str}")
+        raise HTTPException(status_code=422, detail=f"Invalid date format: {date_str}") from None
+
+    is_date_only = len(date_str) == 10 and date_str[4] == "-" and date_str[7] == "-"
+    if end_of_day and is_date_only:
+        return parsed + timedelta(days=1) - timedelta(microseconds=1)
+    return parsed
 
 
 def _format_date(dt: datetime | None) -> str | None:
@@ -265,7 +262,7 @@ def _get_icon_and_color(
         ItemType.DOCUMENT: "file-text",
         ItemType.TIMELINE_EVENT: "calendar-clock",
         ItemType.CALENDAR_EVENT: "calendar",
-        ItemType.VAULT_ITEM: "archive",
+        ItemType.VAULT_ITEM: "archive",  # Legacy cloud/client items only; no SQL loader remains
         ItemType.RENT_PAYMENT: "credit-card",
         ItemType.CLOUD_EVENT: "cloud",
     }
@@ -713,87 +710,6 @@ async def _load_db_calendar_events(
     return items
 
 
-async def _load_db_vault_items(
-    session: AsyncSession,
-    user_id: str,
-    start_date: datetime | None,
-    end_date: datetime | None,
-    date_axis: DateAxis,
-    evidence_only: bool,
-    incident_id: int | None = None,
-) -> list[TimelineItem]:
-    """Load vault items (evidence with three timestamps)."""
-    query = select(VaultItem).where(VaultItem.user_id == user_id)
-
-    # Filter by incident
-    if incident_id is not None:
-        query = query.where(VaultItem.related_incident_id == incident_id)
-
-    # Filter by evidence
-    if evidence_only:
-        query = query.where(VaultItem.status == "verified")
-
-    # Date filtering based on axis
-    if date_axis == DateAxis.EVENT_TIME:
-        filter_col = VaultItem.event_time
-    elif date_axis == DateAxis.RECORD_TIME:
-        filter_col = VaultItem.record_time
-    else:
-        filter_col = VaultItem.semptify_entry_time
-
-    if start_date:
-        query = query.where(filter_col >= start_date)
-    if end_date:
-        query = query.where(filter_col <= end_date)
-
-    query = query.order_by(filter_col.desc())
-
-    result = await session.execute(query)
-    items_db = result.scalars().all()
-
-    items = []
-    for vi in items_db:
-        event_dt = vi.event_time
-        record_dt = vi.record_time
-        entry_dt = vi.semptify_entry_time
-
-        # Choose display date
-        if date_axis == DateAxis.EVENT_TIME:
-            display_dt = event_dt
-        elif date_axis == DateAxis.RECORD_TIME:
-            display_dt = record_dt
-        else:
-            display_dt = entry_dt
-
-        urgency = Urgency(vi.severity) if vi.severity else Urgency.NORMAL
-
-        icon, color = _get_icon_and_color(ItemType.VAULT_ITEM, vi.item_type, False, urgency)
-
-        items.append(
-            TimelineItem(
-                id=str(vi.item_id),
-                item_type=ItemType.VAULT_ITEM,
-                title=vi.title or vi.item_type,
-                description=vi.summary,
-                date_display=_format_date(display_dt) or "",
-                event_date=_format_date(event_dt),
-                record_date=_format_date(record_dt),
-                entry_date=_format_date(entry_dt) or "",
-                is_evidence=vi.status == "verified",
-                urgency=urgency,
-                item_subtype=vi.item_type,
-                icon=icon,
-                color=color,
-                source=vi.source or "vault",
-                document_id=vi.file_path,
-                tags=vi.tags or [],
-                metadata=vi.item_metadata or {},
-            )
-        )
-
-    return items
-
-
 # =============================================================================
 # API Endpoints
 # =============================================================================
@@ -811,7 +727,6 @@ async def get_unified_timeline(
     - Documents (upload metadata)
     - Manual timeline events
     - Calendar events (court dates)
-    - Vault items (evidence with 3 timestamps)
     - Cloud timeline (events.json) - merged in
 
     **Date Axes:**
@@ -827,7 +742,7 @@ async def get_unified_timeline(
     # Parse date range
     now = utc_now()
     start_date = _parse_relative_date(request.start_date, now - timedelta(days=365))
-    end_date = _parse_relative_date(request.end_date, now)
+    end_date = _parse_relative_date(request.end_date, now, end_of_day=True)
 
     all_items: list[TimelineItem] = []
 
@@ -851,18 +766,6 @@ async def get_unified_timeline(
         if ItemType.CALENDAR_EVENT in request.item_types:
             cal_events = await _load_db_calendar_events(session, user.user_id, start_date, end_date, request.date_axis)
             all_items.extend(cal_events)
-
-        if ItemType.VAULT_ITEM in request.item_types:
-            vault_items = await _load_db_vault_items(
-                session,
-                user.user_id,
-                start_date,
-                end_date,
-                request.date_axis,
-                request.evidence_only,
-                request.incident_id,
-            )
-            all_items.extend(vault_items)
 
     # Merge cloud timeline events from user's cloud storage (events.json)
     if ItemType.CLOUD_EVENT in request.item_types:
@@ -934,58 +837,43 @@ async def get_date_range_info(
 
     Useful for setting up the timeline slider/selector on the frontend.
     """
-    async with get_db_session() as session:
-        # Documents (tenant vault.db manifest, never the retired SQL tables)
-        from app.services.vault_upload_service import get_vault_service
+    # Documents (tenant vault.db manifest, never the retired SQL tables)
+    from app.services.vault_upload_service import get_vault_service
 
-        try:
-            vault_docs = await get_vault_service().get_user_documents(user.user_id)
-        except Exception:
-            vault_docs = []
-        doc_entry_dates = [d for d in (_coerce_timeline_dt(doc.uploaded_at) for doc in vault_docs) if d]
-        doc_event_dates = [d for d in (_coerce_timeline_dt(doc.event_date) for doc in vault_docs) if d]
-        doc_record_dates = [d for d in (_coerce_timeline_dt(doc.received_date) for doc in vault_docs) if d]
-        doc_min = min(doc_entry_dates) if doc_entry_dates else None
-        doc_max = max(doc_entry_dates) if doc_entry_dates else None
+    try:
+        vault_docs = await get_vault_service().get_user_documents(user.user_id)
+    except Exception:
+        vault_docs = []
+    doc_entry_dates = [d for d in (_coerce_timeline_dt(doc.uploaded_at) for doc in vault_docs) if d]
+    doc_event_dates = [d for d in (_coerce_timeline_dt(doc.event_date) for doc in vault_docs) if d]
+    doc_record_dates = [d for d in (_coerce_timeline_dt(doc.received_date) for doc in vault_docs) if d]
+    doc_min = min(doc_entry_dates) if doc_entry_dates else None
+    doc_max = max(doc_entry_dates) if doc_entry_dates else None
 
-        # Timeline events (vault overlays)
-        from app.services.timeline_store import list_events_for_user_id
+    # Timeline events (vault overlays)
+    from app.services.timeline_store import list_events_for_user_id
 
-        _tl_events = await list_events_for_user_id(user.user_id)
-        _tl_dates = [e.event_date for e in _tl_events if e.event_date]
-        evt_min = min(_tl_dates) if _tl_dates else None
-        evt_max = max(_tl_dates) if _tl_dates else None
+    _tl_events = await list_events_for_user_id(user.user_id)
+    _tl_dates = [e.event_date for e in _tl_events if e.event_date]
+    evt_min = min(_tl_dates) if _tl_dates else None
+    evt_max = max(_tl_dates) if _tl_dates else None
 
-        # Vault items (all three timestamps)
-        vault_result = await session.execute(
-            select(
-                func.min(VaultItem.event_time),
-                func.max(VaultItem.event_time),
-                func.min(VaultItem.record_time),
-                func.max(VaultItem.record_time),
-                func.min(VaultItem.semptify_entry_time),
-                func.max(VaultItem.semptify_entry_time),
-            ).where(VaultItem.user_id == user.user_id)
-        )
-        vault_row = vault_result.first()
+    all_event = doc_event_dates + [evt_min, evt_max]
+    all_record = doc_record_dates
+    all_entry = [doc_min, doc_max, evt_min, evt_max]
 
-        # Combine all
-        all_event = doc_event_dates + [evt_min, evt_max] + (list(vault_row[0:2]) if vault_row else [])
-        all_record = doc_record_dates + (list(vault_row[2:4]) if vault_row else [])
-        all_entry = [doc_min, doc_max, evt_min, evt_max] + (list(vault_row[4:6]) if vault_row else [])
+    valid_event = [d for d in all_event if d]
+    valid_record = [d for d in all_record if d]
+    valid_entry = [d for d in all_entry if d]
 
-        valid_event = [d for d in all_event if d]
-        valid_record = [d for d in all_record if d]
-        valid_entry = [d for d in all_entry if d]
-
-        return DateRangeInfo(
-            earliest_event=_format_date(min(valid_event)) if valid_event else None,
-            latest_event=_format_date(max(valid_event)) if valid_event else None,
-            earliest_record=_format_date(min(valid_record)) if valid_record else None,
-            latest_record=_format_date(max(valid_record)) if valid_record else None,
-            earliest_entry=_format_date(min(valid_entry)) if valid_entry else None,
-            latest_entry=_format_date(max(valid_entry)) if valid_entry else None,
-        )
+    return DateRangeInfo(
+        earliest_event=_format_date(min(valid_event)) if valid_event else None,
+        latest_event=_format_date(max(valid_event)) if valid_event else None,
+        earliest_record=_format_date(min(valid_record)) if valid_record else None,
+        latest_record=_format_date(max(valid_record)) if valid_record else None,
+        earliest_entry=_format_date(min(valid_entry)) if valid_entry else None,
+        latest_entry=_format_date(max(valid_entry)) if valid_entry else None,
+    )
 
 
 # =============================================================================

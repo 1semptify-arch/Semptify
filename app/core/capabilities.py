@@ -4,9 +4,9 @@ Capability System — Per-user Feature Module Access Control
 
 Public API:
     seed_capability_defaults(user_id, role, session)  — call on first login
-    get_user_capabilities(user_id, session)            — returns set of active module_names
+    get_user_capabilities(user_id, session)            — returns set of active, unexpired module_names
     can_load_module(user_id, module_name, session)     — True if user has access
-    grant_capability(user_id, module_name, granted_by, session)
+    grant_capability(user_id, module_name, session, granted_by=None, source="admin_grant", *, expires_at=None)
     revoke_capability(user_id, module_name, session)
 
 Architecture:
@@ -19,12 +19,13 @@ Architecture:
 
 import logging
 from collections.abc import Callable
+from datetime import datetime
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.utc import utc_now
+from app.core.utc import to_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ _CACHE_TTL = 3600  # 1 hour — capability sets are stable within a session
 
 
 def _cache_key(user_id: str) -> str:
-    return f"capabilities:{user_id}"
+    return f"capabilities:v2:{user_id}"
 
 
 async def _cache_get(user_id: str) -> set[str] | None:
@@ -83,7 +84,22 @@ async def _cache_invalidate(user_id: str) -> None:
             return
         await redis.delete(_cache_key(user_id))
     except Exception as exc:
-        logger.debug("Capability cache invalidation skipped: %s", exc)
+        logger.warning(
+            "Capability cache invalidation failed; cached capabilities may be stale until TTL: %s",
+            type(exc).__name__,
+        )
+
+
+def _dialect_insert(dialect_name: str):
+    if dialect_name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+
+        return insert
+    if dialect_name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+
+        return insert
+    raise RuntimeError(f"Capability writes require SQLite or PostgreSQL, got {dialect_name or 'unknown dialect'}")
 
 
 # =============================================================================
@@ -99,8 +115,13 @@ async def seed_capability_defaults(
     """
     Seed user_capabilities with role defaults on first login.
 
-    Only inserts rows that don't already exist — safe to call on every login.
-    Returns the number of new rows inserted.
+    Only inserts rows that don't already exist in any state — safe to call on
+    every login and safe under concurrent first-login seeding because the
+    insert relies on the database uniqueness invariant rather than a
+    read-then-insert check. An inactive row is an authoritative revocation
+    tombstone: seeding never reactivates it or inserts a replacement active
+    row. Restoring a revoked module requires an explicit grant. Returns the
+    number of new rows inserted.
     """
     from app.core.product_manifest import CAPABILITY_DEFAULTS, MANIFEST
     from app.models.models import UserCapability
@@ -110,31 +131,33 @@ async def seed_capability_defaults(
     if defaults == ["__all__"]:
         defaults = [e.module_path for e in MANIFEST.all()]
 
-    existing_result = await session.execute(
-        select(UserCapability.module_name).where(
-            UserCapability.user_id == user_id,
-            UserCapability.is_active == True,
-        )
-    )
-    existing = {row[0] for row in existing_result.fetchall()}
+    defaults = list(dict.fromkeys(defaults))
 
-    inserted = 0
-    for module_name in defaults:
-        if module_name not in existing:
-            session.add(
-                UserCapability(
-                    user_id=user_id,
-                    module_name=module_name,
-                    is_active=True,
-                    source="role_default",
-                    granted_at=utc_now(),
-                    updated_at=utc_now(),
-                )
-            )
-            inserted += 1
+    if not defaults:
+        return 0
 
+    now = utc_now()
+    rows = [
+        {
+            "user_id": user_id,
+            "module_name": module_name,
+            "is_active": True,
+            "source": "role_default",
+            "granted_at": now,
+            "updated_at": now,
+        }
+        for module_name in defaults
+    ]
+
+    dialect_name = session.bind.dialect.name if session.bind is not None else ""
+    insert = _dialect_insert(dialect_name)
+    stmt = insert(UserCapability.__table__).values(rows)
+    stmt = stmt.on_conflict_do_nothing(index_elements=["user_id", "module_name"])
+    result = await session.execute(stmt)
+    await session.commit()
+
+    inserted = result.rowcount if result.rowcount is not None and result.rowcount >= 0 else 0
     if inserted:
-        await session.commit()
         await _cache_invalidate(user_id)
         logger.info("Seeded %d capability defaults for user %s (role=%s)", inserted, user_id, role)
 
@@ -146,8 +169,13 @@ async def get_user_capabilities(
     session: AsyncSession,
 ) -> set[str]:
     """
-    Return the set of active module_names for a user.
+    Return the set of active, unexpired module_names for a user.
     Reads from Redis cache first; falls back to DB.
+
+    Time-limited grants are not cached: a fixed-TTL cache entry would otherwise
+    keep granting access after expires_at passes. Once every active row is
+    permanent (or every time-limited row has expired), the stable set may be
+    cached normally.
     """
     cached = await _cache_get(user_id)
     if cached is not None:
@@ -155,15 +183,22 @@ async def get_user_capabilities(
 
     from app.models.models import UserCapability
 
+    now = utc_now()
     result = await session.execute(
-        select(UserCapability.module_name).where(
+        select(UserCapability.module_name, UserCapability.expires_at).where(
             UserCapability.user_id == user_id,
-            UserCapability.is_active == True,
+            UserCapability.is_active,
+            or_(
+                UserCapability.expires_at.is_(None),
+                UserCapability.expires_at > now,
+            ),
         )
     )
-    modules = {row[0] for row in result.fetchall()}
+    rows = result.fetchall()
+    modules = {row[0] for row in rows}
 
-    await _cache_set(user_id, modules)
+    if not any(row[1] is not None for row in rows):
+        await _cache_set(user_id, modules)
     return modules
 
 
@@ -186,39 +221,51 @@ async def grant_capability(
     session: AsyncSession,
     granted_by: str | None = None,
     source: str = "admin_grant",
+    *,
+    expires_at: datetime | None = None,
 ) -> None:
     """
     Grant a capability to a user. Upserts the row (inserts or re-activates).
     Invalidates the Redis cache.
+
+    Expiry semantics are explicit on every grant:
+    - ``expires_at=None`` (the default) means a permanent grant. Regranting
+      without an expiry clears any prior time limit, even if that limit had
+      already passed.
+    - ``expires_at=<datetime>`` means a time-limited grant. Regranting with an
+      expiry replaces the prior expiry, and the row stops granting access once
+      that replacement expiry passes. Naive datetimes are treated as UTC,
+      matching ``DateTimeTZ`` storage semantics.
     """
     from app.models.models import UserCapability
 
-    result = await session.execute(
-        select(UserCapability).where(
-            UserCapability.user_id == user_id,
-            UserCapability.module_name == module_name,
-        )
+    normalized_expires_at = to_utc(expires_at) if expires_at is not None else None
+    now = utc_now()
+    values = {
+        "user_id": user_id,
+        "module_name": module_name,
+        "is_active": True,
+        "source": source,
+        "granted_by": granted_by,
+        "granted_at": now,
+        "updated_at": now,
+        "expires_at": normalized_expires_at,
+    }
+    dialect_name = session.bind.dialect.name if session.bind is not None else ""
+    insert = _dialect_insert(dialect_name)
+    stmt = insert(UserCapability.__table__).values(values)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["user_id", "module_name"],
+        set_={
+            "is_active": True,
+            "source": source,
+            "granted_by": granted_by,
+            "updated_at": now,
+            "expires_at": normalized_expires_at,
+        },
     )
-    existing = result.scalar_one_or_none()
 
-    if existing:
-        existing.is_active = True
-        existing.source = source
-        existing.granted_by = granted_by
-        existing.updated_at = utc_now()
-    else:
-        session.add(
-            UserCapability(
-                user_id=user_id,
-                module_name=module_name,
-                is_active=True,
-                source=source,
-                granted_by=granted_by,
-                granted_at=utc_now(),
-                updated_at=utc_now(),
-            )
-        )
-
+    await session.execute(stmt)
     await session.commit()
     await _cache_invalidate(user_id)
     logger.info("Capability granted: user=%s module=%s source=%s by=%s", user_id, module_name, source, granted_by)
@@ -242,11 +289,13 @@ async def revoke_capability(
             UserCapability.module_name == module_name,
         )
     )
-    cap = result.scalar_one_or_none()
+    caps = list(result.scalars().all())
 
-    if cap:
-        cap.is_active = False
-        cap.updated_at = utc_now()
+    if caps:
+        revoked_at = utc_now()
+        for cap in caps:
+            cap.is_active = False
+            cap.updated_at = revoked_at
         await session.commit()
         await _cache_invalidate(user_id)
         logger.info("Capability revoked: user=%s module=%s by=%s", user_id, module_name, revoked_by)
@@ -272,9 +321,17 @@ def require_capability(module_name: str) -> Callable:
         router = APIRouter(dependencies=[Depends(require_capability("app.modules.fems.router"))])
 
     Rules:
+    - Identity resolves through the same credential sources as get_current_user:
+      server-side session cookie, Bearer session id, X-Session-Id header, then
+      the HMAC-signed semptify_uid cookie.
+    - Anonymous requests still pass here so public-information endpoints remain
+      open and endpoints with their own auth dependency can reject downstream.
+    - Capability rows are keyed to the authenticated principal, not an
+      impersonated acting-as target; resource ownership stays downstream.
     - Admin role always passes — admins have __all__.
-    - If user has no capability rows yet (not seeded), falls back to ALLOW
-      so existing users are not locked out before their defaults are seeded.
+    - Authenticated non-admin users fail closed when the module is not active,
+      including when they have no rows yet or every row is inactive. First-login
+      provisioning is the OAuth/default-seeding path, not a gate bypass.
     - If the capability row exists and is_active=False, returns 403.
     """
 
@@ -282,20 +339,26 @@ def require_capability(module_name: str) -> Callable:
         request: Request,
         db: AsyncSession = Depends(_get_db),
     ) -> None:
-        user_id: str | None = request.cookies.get("semptify_uid")
-        if not user_id:
-            return  # No user — let auth dependency handle it downstream
+        # Import inside the gate: security re-exports require_capability for
+        # backwards compatibility, so a module-level import would be circular.
+        from app.core.security import resolve_request_identity, security_bearer
+
+        credentials = await security_bearer(request)
+        user = resolve_request_identity(
+            request,
+            semptify_session=request.cookies.get("semptify_session"),
+            semptify_uid=request.cookies.get("semptify_uid"),
+            semptify_idle=request.cookies.get("semptify_idle"),
+            credentials=credentials,
+        )
+        if user is None:
+            return  # No authenticated identity — let auth dependency handle it downstream
+
+        user_id = user.user_id
 
         # Admin bypass — admins have __all__
-        try:
-            from app.core.user_id import parse_user_id
-
-            _, role, _ = parse_user_id(user_id)
-            if role == "admin":
-                return
-        except Exception:
-            # User ID parse failed, will check capabilities normally
-            pass
+        if user.role.value == "admin":
+            return
 
         # Check overlay first — overlay grants always win
         overlay = await _overlay_get(user_id)
@@ -303,10 +366,6 @@ def require_capability(module_name: str) -> Callable:
             return
 
         capabilities = await get_user_capabilities(user_id, db)
-
-        # No rows at all = not yet seeded = allow through (graceful degradation)
-        if not capabilities:
-            return
 
         if module_name not in capabilities:
             logger.warning("Capability gate blocked: user=%s module=%s", user_id[:6], module_name)
@@ -402,17 +461,26 @@ async def detach_overlay(
     """
     Admin removes the overlay from a user's session.
     The user immediately loses the temporary modules.
+
+    Raises RuntimeError when Redis cannot confirm the delete. Returning success
+    in that case would be dishonest: the overlay key could become visible again
+    when Redis recovers and silently re-grant temporary modules.
     """
     try:
         from app.core.redis_client import get_redis
 
         redis = await get_redis()
-        if redis is None:
-            return
+    except Exception as exc:
+        raise RuntimeError(f"Failed to detach overlay: {exc}") from exc
+
+    if redis is None:
+        raise RuntimeError("Redis unavailable — overlay detach cannot be confirmed")
+
+    try:
         await redis.delete(_overlay_key(target_user_id))
         logger.info("Overlay detached: target=%s by=%s", target_user_id[:6], detached_by[:6])
     except Exception as exc:
-        logger.warning("Overlay detach skipped: %s", exc)
+        raise RuntimeError(f"Failed to detach overlay: {exc}") from exc
 
 
 async def get_overlay_modules(target_user_id: str) -> list[str]:

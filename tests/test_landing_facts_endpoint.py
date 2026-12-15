@@ -24,7 +24,7 @@ async def landing_facts(db_session):
 
     verified = ContextFact(
         subject="landing",
-        jurisdiction="US",
+        jurisdiction="MN",
         claim="More than 80% of landlords have a lawyer in eviction court.",
         source_url="https://example.test/nccrc",
         source_name="Test Source",
@@ -37,7 +37,7 @@ async def landing_facts(db_session):
     )
     unverified = ContextFact(
         subject="landing",
-        jurisdiction="US",
+        jurisdiction="MN",
         claim="Landlords use AI to set your rent.",
         source_url="https://example.test/rent",
         source_name="Rent Test",
@@ -50,7 +50,7 @@ async def landing_facts(db_session):
     )
     expired = ContextFact(
         subject="landing",
-        jurisdiction="US",
+        jurisdiction="MN",
         claim="This claim is expired.",
         source_url="https://example.test/expired",
         source_name="Expired",
@@ -64,6 +64,12 @@ async def landing_facts(db_session):
     await db_session.commit()
     for f in [verified, unverified, expired]:
         await db_session.refresh(f)
+
+    # get_verified_landing_facts caches per jurisdiction for 30 minutes;
+    # clear it so earlier requests in the session cannot serve stale facts.
+    from app.modules.context_engine import cache as facts_cache
+
+    facts_cache._landing_facts_cache.clear()
     return {"verified": verified, "unverified": unverified, "expired": expired}
 
 

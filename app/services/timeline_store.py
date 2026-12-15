@@ -31,13 +31,13 @@ tags, is_evidence, created_at. Datetimes are `datetime` objects;
 """
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from app.core.id_gen import make_id
 from app.core.overlay_types import OverlayType
-from app.core.utc import utc_now
 from app.core.user_context import UserContext, build_context_for_user_id
+from app.core.utc import parse_iso, to_utc, utc_now
 from app.sdk.vault import (
     VaultDbError,
     mutate_remote_ensured,
@@ -95,9 +95,9 @@ def _parse_dt(value) -> datetime | None:
     if not value:
         return None
     if isinstance(value, datetime):
-        return value
+        return to_utc(value)
     try:
-        return datetime.fromisoformat(str(value))
+        return parse_iso(str(value))
     except ValueError:
         return None
 
@@ -150,7 +150,7 @@ async def list_events(user: UserContext) -> list[SimpleNamespace]:
     await migrate_overlay_events(user)
     rows = await _list_rows(user)
     views = [_view(row, user.get_effective_user_id()) for row in rows]
-    views.sort(key=lambda v: v.event_date or v.created_at or datetime.min, reverse=True)
+    views.sort(key=lambda v: v.event_date or v.created_at or datetime.min.replace(tzinfo=UTC), reverse=True)
     return views
 
 
@@ -171,16 +171,18 @@ async def count_events_for_user_id(user_id: str) -> int:
     return len(await list_events_for_user_id(user_id))
 
 
-async def create_event(user: UserContext, event_type: str, title: str, event_date: datetime | None = None, **fields) -> SimpleNamespace:
-    """Create a timeline event row. `fields` accepts any column key:
-    description, event_date_end, event_status, parent_event_id,
+def build_event_insert(event_type: str, title: str, event_date: datetime | None = None, **fields) -> tuple[str, dict, str]:
+    """Build one timeline-event insert without opening the vault.
+
+    Returns ``(event_id, values, now)``. This pure row-construction helper is
+    shared by the single-event writer and compound capture writers so both
+    projections of the same table contract cannot drift. `fields` accepts any
+    column key: description, event_date_end, event_status, parent_event_id,
     sequence_number, source_extraction_id, footnote_number, highlight_color,
     urgency, is_deadline, is_evidence, document_id, who_involved, location,
-    attached_document_ids, tags. `source_document_id` aliases to
-    document_id. Keys outside the table's columns are ignored."""
-    effective_id = user.get_effective_user_id()
-    storage = _get_storage(user)
-
+    attached_document_ids, tags. `source_document_id` aliases to document_id.
+    Keys outside the table's columns are ignored.
+    """
     if "source_document_id" in fields and "document_id" not in fields:
         fields["document_id"] = fields.pop("source_document_id")
 
@@ -203,6 +205,14 @@ async def create_event(user: UserContext, event_type: str, title: str, event_dat
         elif key in ("is_deadline", "is_evidence"):
             value = int(bool(value))
         values[key] = value
+    return event_id, values, now
+
+
+async def create_event(user: UserContext, event_type: str, title: str, event_date: datetime | None = None, **fields) -> SimpleNamespace:
+    """Create a timeline event row. See build_event_insert for the field contract."""
+    effective_id = user.get_effective_user_id()
+    storage = _get_storage(user)
+    event_id, values, now = build_event_insert(event_type, title, event_date, **fields)
 
     columns = list(values.keys())
     placeholders = ",".join("?" for _ in columns)
@@ -210,7 +220,7 @@ async def create_event(user: UserContext, event_type: str, title: str, event_dat
     def work(conn):
         conn.row_factory = _dict_factory
         conn.execute(
-            f"INSERT INTO timeline_events (id, {', '.join(columns)}, created_at, updated_at)"  # nosec B608 — columns are whitelisted _EVENT_COLUMNS keys; placeholders are generated `?` marks; values parameterized
+            f"INSERT INTO timeline_events (id, {', '.join(columns)}, created_at, updated_at)"  # noqa: S608  # nosec B608 — columns are whitelisted _EVENT_COLUMNS keys; placeholders are generated `?` marks; values parameterized
             f" VALUES (?, {placeholders}, ?, ?)",
             (event_id, *[values[c] for c in columns], now, now),
         )
@@ -264,7 +274,7 @@ def _insert_event_row(conn, event_id: str, payload: dict, fallback_created: str 
             values[key] = value.isoformat()
     columns = list(values.keys())
     cur = conn.execute(
-        f"INSERT OR IGNORE INTO timeline_events (id, {', '.join(columns)}, created_at, updated_at)"
+        f"INSERT OR IGNORE INTO timeline_events (id, {', '.join(columns)}, created_at, updated_at)"  # noqa: S608
         f" VALUES (?, {', '.join('?' for _ in columns)}, ?, ?)",
         (event_id, *[values[c] for c in columns], created, payload.get("updated_at") or created),
     )

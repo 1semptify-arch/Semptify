@@ -46,16 +46,13 @@ async def create_oauth_state(
     provider: str,
     role: str,
     callback_url: str,
-    force_fresh: bool = False,
 ) -> str:
     """
     Create a CSRF-safe OAuth state token and persist it.
 
     Returns the state string to include in the OAuth redirect URL.
     """
-    logger.info(
-        "create_oauth_state: provider=%s role=%s callback=%s force_fresh=%s", provider, role, callback_url, force_fresh
-    )
+    logger.info("create_oauth_state: provider=%s role=%s callback=%s", provider, role, callback_url)
 
     now = utc_now()
     max_retries = 5
@@ -68,22 +65,13 @@ async def create_oauth_state(
             logger.error("create_oauth_state: failed to generate state: %s", e)
             raise
 
-        # Create OAuthState with force_fresh if field exists (migration might not have run yet)
-        oauth_state_dict = {
-            "id": state,
-            "provider": provider,
-            "role": role,
-            "created_at": now,
-            "expires_at": now + timedelta(minutes=15),
-        }
-
-        # Only add force_fresh if the field exists in the model
-        try:
-            oauth_state_dict["force_fresh"] = force_fresh
-            oauth_state = OAuthState(**oauth_state_dict)
-        except Exception:
-            # Migration hasn't run yet, create without force_fresh field
-            oauth_state = OAuthState(**{k: v for k, v in oauth_state_dict.items() if k != "force_fresh"})
+        oauth_state = OAuthState(
+            id=state,
+            provider=provider,
+            role=role,
+            created_at=now,
+            expires_at=now + timedelta(minutes=15),
+        )
 
         try:
             db.add(oauth_state)
@@ -127,7 +115,6 @@ async def consume_oauth_state(db: AsyncSession, state: str) -> dict:
         "provider": row.provider,
         "role": getattr(row, "role", "tenant") or "tenant",
         "callback_url": getattr(row, "callback_url", None),
-        "force_fresh": getattr(row, "force_fresh", False),
     }
 
     logger.info("consume_oauth_state: valid state consumed for provider=%s role=%s", data["provider"], data["role"])
@@ -143,18 +130,15 @@ async def consume_oauth_state(db: AsyncSession, state: str) -> dict:
 # ============================================================================
 
 
-def build_oauth_url(
-    config: OnboardingConfig, provider: str, state: str, callback_url: str, force_fresh: bool = False
-) -> str:
+def build_oauth_url(config: OnboardingConfig, provider: str, state: str, callback_url: str) -> str:
     """
     Build the provider-specific OAuth authorization URL.
     """
     logger.info(
-        "build_oauth_url: provider=%s state=%s callback=%s force_fresh=%s",
+        "build_oauth_url: provider=%s state=%s callback=%s",
         provider,
         state[:12] + "***",
         callback_url,
-        force_fresh,
     )
 
     try:
@@ -174,7 +158,6 @@ def build_oauth_url(
     if provider == "google_drive":
         if not settings.google_drive_client_id:
             raise ValueError("Google Drive client ID not configured")
-        prompt_value = "consent select_account" if force_fresh else "consent"
         params = {
             "client_id": settings.google_drive_client_id,
             "redirect_uri": callback_url,
@@ -182,7 +165,7 @@ def build_oauth_url(
             "scope": " ".join(oauth_config["scopes"]),
             "state": state,
             "access_type": "offline",
-            "prompt": prompt_value,
+            "prompt": "consent",
         }
     elif provider == "dropbox":
         if not settings.dropbox_app_key:
@@ -368,7 +351,6 @@ async def find_or_create_user(
     provider: str,
     provider_subject: str,
     role: str,
-    state_data: dict,
 ) -> tuple:
     """
     Find existing user by provider subject, or create a new one.
@@ -386,17 +368,9 @@ async def find_or_create_user(
     existing_row = result.first()  # Use first() to handle multiple results
     existing = existing_row[0] if existing_row else None  # Extract User model from Row
 
-    # Check for fresh session parameter to bypass existing user lookup
-    # Handle missing force_fresh field gracefully until migration runs
-    force_fresh = state_data.get("force_fresh", False)
-
-    if existing and not force_fresh:
+    if existing:
         logger.info("Matched existing user %s by provider subject", existing.id[:6] + "***")
         return existing.id, False
-
-    if existing and force_fresh:
-        logger.info("Force fresh: bypassing existing user %s for new ID generation", existing.id[:6] + "***")
-        # Don't return existing user - continue to create new user below
 
     # New user
     if role not in ALLOWED_ROLES:
@@ -504,9 +478,8 @@ async def handle_onboarding_callback(
     provider_subject = identity["provider_subject"]
 
     # 4. Find or create user
-    # find_or_create_user matches by provider subject — returning users reuse their account.
-    # force_fresh is only True when explicitly requested (e.g. "Switch Account" button).
-    user_id, is_new = await find_or_create_user(db, provider, provider_subject, role, state_data)
+    # Provider-subject matching is invariant: one storage subject owns one Semptify identity.
+    user_id, is_new = await find_or_create_user(db, provider, provider_subject, role)
 
     # 5. Save session + cache token
     await save_session(db, user_id, provider, access_token, refresh_token, expires_in)

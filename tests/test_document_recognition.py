@@ -203,6 +203,31 @@ class TestDocumentRecognitionEngine:
         assert result.confidence > 0.8
         assert len(result.amounts) >= 1
 
+    def test_receipt_summary_uses_precourt_record_language(self):
+        """Receipt summary must use recordkeeping language, not courtroom-weight terms."""
+        text = """
+        RENT RECEIPT
+
+        Date: January 3, 2025
+        Receipt #: 2025-0103
+
+        RECEIVED FROM: David Chen
+
+        Amount Paid: $1,350.00
+        Payment Method: Check
+
+        Thank you for your payment.
+        """
+
+        result = recognize_document(text, "receipt.pdf")
+
+        assert result.doc_type == DocumentType.RECEIPT
+        summary = result.summary.lower()
+        assert "rent records" in summary
+        assert "paper trail" in summary
+        for banned in ("proof", "prove", "proven", "evidence"):
+            assert banned not in summary
+
     # === ENTITY EXTRACTION TESTS ===
 
     def test_extract_dates(self, engine):

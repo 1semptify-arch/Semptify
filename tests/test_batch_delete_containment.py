@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.core import batch_operations
-from app.core.batch_operations import BatchOperationType, get_batch_processor
+from app.core.batch_operations import get_batch_processor, get_supported_batch_operation_types
 from app.core.module_contracts import contract_registry
 
 
@@ -21,17 +21,15 @@ def setup_test_database():
 
 
 def test_delete_is_not_a_batch_operation_type():
-    values = {member.value for member in BatchOperationType}
-
-    assert "delete" not in values
-    assert not hasattr(BatchOperationType, "DELETE")
+    assert not hasattr(batch_operations, "BatchOperationType")
+    assert "delete" not in get_supported_batch_operation_types()
 
 
 def test_core_create_rejects_delete_before_creating_operation():
     processor = get_batch_processor()
     operation_count_before = len(processor.operations)
 
-    with pytest.raises(ValueError, match="delete"):
+    with pytest.raises(ValueError, match="Unsupported operation type: delete"):
         batch_operations.create_batch_operation(
             "delete",
             "GUtest1234",
@@ -45,7 +43,7 @@ def test_no_delete_handler_or_pretend_success_function_is_registered():
     processor = get_batch_processor()
 
     assert not hasattr(batch_operations, "batch_delete_handler")
-    assert all(operation_type.value != "delete" for operation_type in processor.handlers)
+    assert all(operation_type != "delete" for operation_type in processor.handlers)
     assert all(handler.__name__ != "batch_delete_handler" for handler in processor.handlers.values())
 
 
@@ -65,7 +63,7 @@ def test_create_endpoint_rejects_delete_without_success_response():
         )
 
     assert exc_info.value.status_code == 400
-    assert "Invalid operation type" in exc_info.value.detail
+    assert "Unsupported operation type" in exc_info.value.detail
 
 
 def test_prepare_batch_delete_route_is_removed():
@@ -94,5 +92,5 @@ def test_batch_module_contract_artifact_does_not_advertise_delete():
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
 
     assert "batch_prepare_batch_delete" not in contract["layout"]
-    assert "10 registered function groups" in contract["layout"]
+    assert "7 registered function groups" in contract["layout"]
     assert "/delete/prepare" not in contract["process_description"]

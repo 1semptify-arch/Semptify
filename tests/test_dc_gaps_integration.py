@@ -12,6 +12,8 @@ resolves to SEMPTIFY_LOCAL_STORAGE_ROOT via DEV_TOKEN, so writes and reads
 share one tree.
 """
 
+import logging
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -160,6 +162,44 @@ async def test_dc_review_state_and_share(godmode_client, monkeypatch):
     assert r.status_code == 200
     assert r.json()["manual_status"] == "verified"
     assert r.json()["field_confirm_state"]["landlord_name"] == "confirmed"
+
+
+@pytest.mark.anyio
+async def test_dc_set_document_type_success_survives_eager_log_formatting(godmode_client, monkeypatch):
+    """A success-path log record must remain printf-valid for real log consumers."""
+    import importlib
+
+    from app.core.log_redaction import install_log_redaction
+
+    dc_router = importlib.import_module("app.modules.document_center.router")
+    install_log_redaction()
+
+    class EagerFormattingHandler(logging.Handler):
+        """Minimal stand-in for log pipelines that format before catching errors."""
+
+        def emit(self, record):
+            self.format(record)
+
+    handler = EagerFormattingHandler()
+    dc_logger = dc_router.logger
+    old_level = dc_logger.level
+    dc_logger.addHandler(handler)
+    dc_logger.setLevel(logging.INFO)
+    try:
+        client = godmode_client
+        vault_id = await _upload_lease(monkeypatch)
+
+        response = await client.post(
+            f"/api/dc/document/{vault_id}/type",
+            json={"document_type": "lease"},
+        )
+    finally:
+        dc_logger.removeHandler(handler)
+        dc_logger.setLevel(old_level)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    assert response.json()["document_type"] == "lease"
 
 
 @pytest.mark.anyio

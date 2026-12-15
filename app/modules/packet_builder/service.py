@@ -288,10 +288,28 @@ async def _store_packet_spec(spec: dict[str, Any], overlay_manager: Any | None =
             payload=spec,
             metadata={"mode": spec["mode"], "user_id": spec["user_id"]},
         )
-        await overlay_manager.create_overlay(request)
+        response = await overlay_manager.create_overlay(request)
+        if not getattr(response, "success", False):
+            logger.warning(
+                "Packet %s overlay persistence failed; using in-memory fallback (error_reference=%s)",
+                packet_id,
+                getattr(response, "error_reference", None),
+            )
+            _PACKET_STORE[packet_id] = spec
     except Exception as exc:
         logger.warning("Failed to persist packet %s as overlay: %s", packet_id, exc)
         _PACKET_STORE[packet_id] = spec
+
+
+def _spec_owned_by_user(spec: dict[str, Any] | None, packet_id: str, user_id: str) -> dict[str, Any] | None:
+    """Return a packet spec only when its declared owner is the requester."""
+    if not isinstance(spec, dict):
+        return None
+    owner_user_id = spec.get("user_id")
+    if not isinstance(owner_user_id, str) or not owner_user_id or owner_user_id != user_id:
+        logger.warning("Refusing packet %s because ownership is missing or mismatched", packet_id)
+        return None
+    return spec
 
 
 async def _load_packet_spec(packet_id: str, user_id: str) -> dict[str, Any] | None:
@@ -307,11 +325,11 @@ async def _load_packet_spec(packet_id: str, user_id: str) -> dict[str, Any] | No
                 ):
                     payload = overlay.payload
                     if isinstance(payload, dict) and payload.get("packet_id") == packet_id:
-                        return payload
+                        return _spec_owned_by_user(payload, packet_id, user_id)
         except Exception as exc:
             logger.warning("Failed to load packet %s from overlay: %s", packet_id, exc)
 
-    return _PACKET_STORE.get(packet_id)
+    return _spec_owned_by_user(_PACKET_STORE.get(packet_id), packet_id, user_id)
 
 
 async def _get_document_bytes(user_id: str, doc: Any) -> bytes | None:
@@ -339,11 +357,11 @@ async def _get_document_bytes(user_id: str, doc: Any) -> bytes | None:
     return None
 
 
-# Default DOCUMENT_KEY palette — mirrors the canonical table in
-# app/modules/unified_overlays/router.py so a packet decodes offline even
-# when no DOCUMENT_KEY overlay was ever stored.
+# Default DOCUMENT_KEY palette for generated packets — decodes offline even
+# when no DOCUMENT_KEY overlay was ever stored. Yellow uses pre-court plain
+# language per ADR-0005.
 _DEFAULT_LEGEND: dict[str, str] = {
-    "yellow": "Key evidence",
+    "yellow": "Key detail",
     "red": "Contradiction",
     "blue": "Date or deadline",
     "green": "Money",
@@ -409,6 +427,104 @@ def _annotation_text(annotation: dict[str, Any]) -> str:
     if ann_type == "tracked_edit":
         return f"{payload.get('original_text', '')} -> {payload.get('new_text', '')}"
     return ""
+
+
+def _humanize_overlay_label(value: Any, default: str = "") -> str:
+    text = str(value or "").strip().replace("_", " ")
+    return text or default
+
+
+def _format_extraction_date(entry: Any) -> str:
+    if entry is None:
+        return ""
+    if not isinstance(entry, dict):
+        return str(entry).strip()
+    date = str(entry.get("date") or "").strip()
+    label = _humanize_overlay_label(entry.get("label") or entry.get("description"), "date")
+    if date and label:
+        return f"{date} - {label}"
+    return date
+
+
+def _format_extraction_amount(entry: Any) -> str:
+    if entry is None:
+        return ""
+    if not isinstance(entry, dict):
+        return str(entry).strip()
+    label = _humanize_overlay_label(entry.get("label") or entry.get("description"), "amount")
+    amount = entry.get("amount")
+    currency = str(entry.get("currency") or "").strip().upper()
+    if isinstance(amount, int | float) and not isinstance(amount, bool):
+        if currency == "USD":
+            amount_text = f"${amount:,.2f}"
+        elif currency:
+            amount_text = f"{amount:,.2f} {currency}"
+        else:
+            amount_text = f"{amount:,.2f}"
+    else:
+        amount_text = "" if amount is None else str(amount).strip()
+    period = _humanize_overlay_label(entry.get("period"))
+    if not amount_text:
+        return ""
+    text = f"{label}: {amount_text}"
+    if period:
+        text = f"{text} ({period})"
+    return text
+
+
+def _format_extraction_party(entry: Any) -> str:
+    if entry is None:
+        return ""
+    if not isinstance(entry, dict):
+        return str(entry).strip()
+    name = str(entry.get("name") or "").strip()
+    role = _humanize_overlay_label(entry.get("role"))
+    if name and role:
+        return f"{name} ({role})"
+    return name
+
+
+def _join_extraction_entries(entries: Any, formatter: Any) -> str:
+    if not isinstance(entries, list):
+        return ""
+    rendered = [text for text in (formatter(entry) for entry in entries) if text]
+    if not rendered:
+        return ""
+    visible = rendered[:12]
+    text = "; ".join(visible)
+    remaining = len(rendered) - len(visible)
+    if remaining:
+        text = f"{text}; and {remaining} more"
+    return text
+
+
+def _descriptive_extraction_lines(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """Render only the canonical descriptive extraction fields for packet metadata."""
+    if not isinstance(payload, dict):
+        return []
+
+    lines: list[tuple[str, str]] = []
+    document_type = _humanize_overlay_label(payload.get("document_type"))
+    if document_type:
+        lines.append(("Document type", document_type))
+
+    summary = str(payload.get("summary") or "").strip()
+    if summary:
+        lines.append(("In plain words", summary))
+
+    dates = _join_extraction_entries(payload.get("dates"), _format_extraction_date)
+    if dates:
+        lines.append(("Dates it mentions", dates))
+
+    amounts = _join_extraction_entries(payload.get("amounts"), _format_extraction_amount)
+    if amounts:
+        lines.append(("Amounts it mentions", amounts))
+
+    parties = _join_extraction_entries(payload.get("parties"), _format_extraction_party)
+    if parties:
+        lines.append(("People and organizations named", parties))
+
+    return lines
 
 
 def _render_summary_pdf_fallback(spec: dict[str, Any]) -> bytes:
@@ -562,13 +678,13 @@ def _render_summary_pdf(spec: dict[str, Any]) -> bytes:
                     )
                 )
             elif meta_type == "document_extraction":
-                terms = payload.get("key_terms", []) or []
-                story.append(
-                    Paragraph(
-                        f"Extracted terms: {_safe_text(', '.join(str(t) for t in terms))}",
-                        styles["Normal"],
+                for line_label, line_text in _descriptive_extraction_lines(payload):
+                    story.append(
+                        Paragraph(
+                            f"{_safe_text(line_label)}: {_safe_text(line_text)}",
+                            styles["Normal"],
+                        )
                     )
-                )
 
         if annotations:
             ann_rows = [["Type", "Content"]]

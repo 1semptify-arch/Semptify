@@ -590,7 +590,7 @@ _register(
     prefix="/api/search",
     tags=("Global Search",),
     tier=ProductTier.CORE,
-    dev_notes="Canonical global search API. Distinct from app.services.vault_search (vault deep-search service with its own FunctionGroupContract) and app.core.postgres_fts (PostgreSQL FTS utility). Not duplicates — three different layers.",
+    dev_notes="Canonical metadata-only global search API. Document results read tenant-owned vault manifest metadata on demand; no server-side document-content index. Distinct from app.services.vault_search and the legacy/unused app.core.postgres_fts utility.",
 )
 _register("app.modules.pdf_tools.router", tags=("PDF Tools",), tier=ProductTier.CORE)
 _register(
@@ -1024,7 +1024,7 @@ _register(
     prefix="/api/batch",
     tags=("Batch Operations",),
     tier=ProductTier.ADMIN,
-    log_message="Batch Operations router connected - Bulk document management active",
+    log_message="Batch Operations router connected - orchestration shell active (no handlers registered)",
 )
 _register("app.modules.registry.router", tags=("Document Registry",), tier=ProductTier.ADMIN)
 _register("app.modules.tenancy_hub.router", tags=("Tenancy Hub",), tier=ProductTier.ADMIN)
@@ -1324,9 +1324,15 @@ _register(
 _register(
     "app.modules.export_import.router",
     prefix="/api/export-import",
-    tags=("Data Export/Import",),
+    tags=("Legacy Export/Import",),
     tier=ProductTier.DEV,
-    log_message="Data Export/Import router connected - GDPR-compliant data management active",
+    lifecycle="deprecated",
+    dev_notes=(
+        "Zero-possession containment: legacy export/import job endpoints return HTTP 410 before reading request data; "
+        "no server-side artifacts or import storage. Canonical tenant-owned document export is /api/vault/export. "
+        "Final removal/replacement remains a product decision."
+    ),
+    log_message="Legacy Export/Import router connected - quarantined; canonical document export is /api/vault/export",
 )
 _register(
     "app.modules.testing.router",

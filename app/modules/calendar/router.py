@@ -19,8 +19,7 @@ from app.core.security import StorageUser, yellow_access
 from app.core.utc import utc_now
 from app.models.unified_overlay_models import UnifiedOverlay
 from app.modules.calendar import service
-from app.services.calendar_sync import _parse_datetime as _parse_dt
-from app.services.calendar_sync import sync_calendar_for_user
+from app.services.calendar_sync import _parse_datetime as _parse_dt, sync_calendar_for_user
 
 logger = logging.getLogger(__name__)
 
@@ -279,49 +278,6 @@ async def upcoming_deadlines(
     )
 
 
-@router.get("/{event_id}", response_model=CalendarEventResponse)
-async def get_event(
-    event_id: str,
-    user: StorageUser = Depends(yellow_access),
-):
-    """Get a specific calendar event."""
-    overlay = await service.get_event(user, event_id)
-    if overlay is None:
-        raise HTTPException(status_code=404, detail="Event not found")
-    return _model_to_response(overlay)
-
-
-@router.patch("/{event_id}", response_model=CalendarEventResponse)
-async def update_event(
-    event_id: str,
-    updates: CalendarEventUpdate,
-    user: StorageUser = Depends(yellow_access),
-):
-    """Update a calendar event."""
-    update_data = updates.model_dump(exclude_unset=True)
-
-    # Parse datetime fields if provided
-    if "start_datetime" in update_data and update_data["start_datetime"]:
-        update_data["start_datetime"] = _parse_datetime(update_data["start_datetime"])
-    if "end_datetime" in update_data and update_data["end_datetime"]:
-        update_data["end_datetime"] = _parse_datetime(update_data["end_datetime"])
-
-    overlay = await service.update_event(user, event_id, update_data)
-    if overlay is None:
-        raise HTTPException(status_code=404, detail="Event not found")
-    return _model_to_response(overlay)
-
-
-@router.delete("/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_event(
-    event_id: str,
-    user: StorageUser = Depends(yellow_access),
-):
-    """Delete a calendar event."""
-    if not await service.delete_event(user, event_id):
-        raise HTTPException(status_code=404, detail="Event not found")
-
-
 # =============================================================================
 # Document Hub Integration - Auto-sync dates from uploaded documents
 # =============================================================================
@@ -353,8 +309,8 @@ async def get_events_from_documents(
     Use POST /sync-documents to add them.
     """
     hub = get_document_hub()
-    doc_events = hub.get_calendar_events(user.user_id)
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
+    doc_events = await hub.get_calendar_events(user.user_id, case_data=case_data)
 
     # Convert to CalendarEventResponse format
     events = []
@@ -432,9 +388,10 @@ async def get_deadline_summary(
     - Urgency classification
     """
     hub = get_document_hub()
-    deadline_info = hub.get_deadline_info(user.user_id)
-    hearing_info = hub.get_hearing_info(user.user_id)
-    action_items = hub.get_action_items(user.user_id, urgent_only=True)
+    case_data = await hub.get_case_data(user.user_id)
+    deadline_info = await hub.get_deadline_info(user.user_id, case_data=case_data)
+    hearing_info = await hub.get_hearing_info(user.user_id, case_data=case_data)
+    action_items = await hub.get_action_items(user.user_id, urgent_only=True, case_data=case_data)
 
     # Get calendar deadlines
     now = utc_now()
@@ -537,3 +494,46 @@ async def send_deadline_notifications(
         "email_service_status": email_status,
         "message": f"Sent {notifications_sent} deadline notifications.",
     }
+
+
+@router.get("/{event_id}", response_model=CalendarEventResponse)
+async def get_event(
+    event_id: str,
+    user: StorageUser = Depends(yellow_access),
+):
+    """Get a specific calendar event."""
+    overlay = await service.get_event(user, event_id)
+    if overlay is None:
+        raise HTTPException(status_code=404, detail="Event not found")
+    return _model_to_response(overlay)
+
+
+@router.patch("/{event_id}", response_model=CalendarEventResponse)
+async def update_event(
+    event_id: str,
+    updates: CalendarEventUpdate,
+    user: StorageUser = Depends(yellow_access),
+):
+    """Update a calendar event."""
+    update_data = updates.model_dump(exclude_unset=True)
+
+    # Parse datetime fields if provided
+    if "start_datetime" in update_data and update_data["start_datetime"]:
+        update_data["start_datetime"] = _parse_datetime(update_data["start_datetime"])
+    if "end_datetime" in update_data and update_data["end_datetime"]:
+        update_data["end_datetime"] = _parse_datetime(update_data["end_datetime"])
+
+    overlay = await service.update_event(user, event_id, update_data)
+    if overlay is None:
+        raise HTTPException(status_code=404, detail="Event not found")
+    return _model_to_response(overlay)
+
+
+@router.delete("/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_event(
+    event_id: str,
+    user: StorageUser = Depends(yellow_access),
+):
+    """Delete a calendar event."""
+    if not await service.delete_event(user, event_id):
+        raise HTTPException(status_code=404, detail="Event not found")

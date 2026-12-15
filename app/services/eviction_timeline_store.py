@@ -21,13 +21,13 @@ updated_at). `event_date`/`created_at`/`updated_at` are datetimes.
 """
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from app.core.id_gen import make_id
 from app.core.overlay_types import OverlayType
-from app.core.utc import utc_now
 from app.core.user_context import UserContext, build_context_for_user_id
+from app.core.utc import parse_iso, to_utc, utc_now
 from app.core.vault_paths import VAULT_TIMELINE_EVENTS_FILE
 from app.models.unified_overlay_models import CreateOverlayRequest
 from app.services.storage import get_provider
@@ -53,9 +53,9 @@ def _parse_dt(value) -> datetime | None:
     if not value:
         return None
     if isinstance(value, datetime):
-        return value
+        return to_utc(value)
     try:
-        return datetime.fromisoformat(str(value))
+        return parse_iso(str(value))
     except ValueError:
         return None
 
@@ -72,8 +72,8 @@ def _view(overlay, effective_id: str) -> SimpleNamespace:
         source_document_id=p.get("source_document_id"),
         content_overlay_id=p.get("content_overlay_id"),
         jurisdiction=p.get("jurisdiction") or "MN",
-        created_at=_parse_dt(p.get("created_at")) or overlay.created_at,
-        updated_at=_parse_dt(p.get("updated_at")) or overlay.updated_at,
+        created_at=_parse_dt(p.get("created_at")) or _parse_dt(overlay.created_at),
+        updated_at=_parse_dt(p.get("updated_at")) or _parse_dt(overlay.updated_at),
     )
 
 
@@ -94,7 +94,7 @@ async def list_events(user: UserContext) -> list[SimpleNamespace]:
     await migrate_legacy_events(user)
     overlays = await _list_overlays(user)
     views = [_view(o, user.get_effective_user_id()) for o in overlays]
-    views.sort(key=lambda v: v.event_date or v.created_at or datetime.min, reverse=True)
+    views.sort(key=lambda v: v.event_date or v.created_at or datetime.min.replace(tzinfo=UTC), reverse=True)
     return views
 
 

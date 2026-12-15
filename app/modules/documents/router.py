@@ -23,8 +23,10 @@ from app.core.auto_refresh import ensure_valid_token
 from app.core.capabilities import require_capability
 from app.core.database import get_db
 from app.core.event_bus import EventType, event_bus
+from app.core.log_redaction import safe_exception_log_details
 from app.core.security import StorageUser, green_access, yellow_access
 from app.core.utc import utc_now
+from app.services.document_intelligence import get_document_intelligence
 from app.services.document_pipeline import DocumentType, ProcessingStatus, get_document_pipeline
 from app.services.law_engine import get_law_engine
 
@@ -37,17 +39,6 @@ try:
 
 except ImportError:
     HAS_VAULT_SERVICE = False
-
-
-# Import document intelligence for unified analysis
-
-try:
-    from .service import get_document_intelligence
-
-    HAS_INTELLIGENCE = True
-
-except ImportError:
-    HAS_INTELLIGENCE = False
 
 
 # Import document distributor for module integration
@@ -139,6 +130,42 @@ def _safe_media_type(mime_type: str | None) -> str:
     if mime_type and _MEDIA_TYPE_RE.fullmatch(mime_type):
         return mime_type
     return "application/octet-stream"
+
+
+_DESCRIPTIVE_DATE_ENTRY_KEYS = frozenset({"date", "label", "source_text"})
+_DESCRIPTIVE_AMOUNT_ENTRY_KEYS = frozenset({"amount", "label", "currency", "period"})
+_DESCRIPTIVE_PARTY_ENTRY_KEYS = frozenset({"name", "role"})
+_URGENCY_SUMMARY_PREFIX_RE = re.compile(
+    r"^⚠️\s+(?:URGENT:\s+Deadline\s+has\s+PASSED!"
+    r"|CRITICAL:\s+Only\s+\d+\s+days\s+to\s+respond!"
+    r"|URGENT:\s+\d+\s+days\s+to\s+respond\.)\s*"
+)
+
+
+def _descriptive_summary(summary: str | None) -> str | None:
+    """Remove machine-added urgency framing from an otherwise descriptive summary."""
+    if summary is None:
+        return None
+    return _URGENCY_SUMMARY_PREFIX_RE.sub("", summary, count=1)
+
+
+def _canonical_extraction_entries(
+    entries: list | None,
+    allowed_keys: frozenset[str],
+    *,
+    description_as_label: bool = False,
+) -> list:
+    """Reduce extracted entries to the descriptive overlay shape."""
+    canonical = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            canonical.append(entry)
+            continue
+        item = {key: entry[key] for key in allowed_keys if key in entry}
+        if description_as_label and not item.get("label") and entry.get("description") is not None:
+            item["label"] = entry["description"]
+        canonical.append(item)
+    return canonical
 
 
 # =============================================================================
@@ -421,7 +448,6 @@ class UrgentDocumentResponse(BaseModel):
 @router.post("/process", response_model=UnifiedUploadResponse)
 async def process_document(
     vault_id: str = Form(..., description="Vault document ID (already uploaded to vault)"),
-    case_number: str | None = Form(None, description="Ephemeral case-number hint for this processing pass"),
     user: StorageUser = Depends(yellow_access),
     db: AsyncSession = Depends(get_db),
 ):
@@ -437,13 +463,18 @@ async def process_document(
     2. ✅ LAW CROSS-REFERENCE - Match with applicable tenant laws
     3. ✅ INTELLIGENCE ANALYSIS - Urgency, action items
     4. ✅ VAULT OVERLAY WRITE - persist extraction only in user-owned storage
-    5. ✅ DISTRIBUTE - Send to in-memory module integration surfaces
+    5. ✅ DISTRIBUTE - Emit receipt-only module notifications; module data reads
+       rehydrate transiently from the tenant-owned vault overlays
     6. ✅ EMIT EVENTS - Brain, event bus
-    7. ✅ INDEX FOR SEARCH - Add to process-local inverted index
+
+    Document bytes, extracted text, and summaries are not copied into any
+    server-side search index; search reads tenant-owned vault metadata on demand.
 
     Note: vault upload auto-registers documents with a SEM registry ID. There is
     no server-side case/IP enrichment step — privacy containment keeps case
-    associations in the tenant's own vault overlays.
+    associations in the tenant's own vault overlays. Case numbers are derived
+    only when they appear in the document text; this endpoint has no
+    caller-supplied case-number field.
 
     Upload first: POST /api/vault/upload → returns vault_id
     Then process: POST /api/documents/process with vault_id
@@ -492,7 +523,7 @@ async def process_document(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error("Vault retrieval failed: %s", e)
+        logger.error("Vault retrieval failed: %s", safe_exception_log_details(e))
         raise HTTPException(
             status_code=502,
             detail={
@@ -558,7 +589,7 @@ async def process_document(
 
     # =========================================================================
 
-    if HAS_INTELLIGENCE and doc.full_text:
+    if doc.full_text:
         try:
             intelligence = get_document_intelligence()
 
@@ -604,22 +635,31 @@ async def process_document(
     if doc.status == ProcessingStatus.CLASSIFIED:
         try:
             pre_write_overlay_ids = set(await _get_extraction_overlay_ids(vault_doc, user_id, session_token))
+            extraction_text = doc.full_text or ""
             extraction_payload = {
                 "extraction_status": "complete",
                 "document_type": doc.doc_type.value if doc.doc_type else "unknown",
                 "document_type_confidence": doc.confidence,
-                "summary": doc.summary,
-                "dates": doc.key_dates or [],
-                "amounts": doc.key_amounts or [],
-                "parties": doc.key_parties or [],
+                "summary": _descriptive_summary(doc.summary),
+                "dates": _canonical_extraction_entries(
+                    doc.key_dates,
+                    _DESCRIPTIVE_DATE_ENTRY_KEYS,
+                    description_as_label=True,
+                ),
+                "amounts": _canonical_extraction_entries(
+                    doc.key_amounts,
+                    _DESCRIPTIVE_AMOUNT_ENTRY_KEYS,
+                    description_as_label=True,
+                ),
+                "parties": _canonical_extraction_entries(doc.key_parties, _DESCRIPTIVE_PARTY_ENTRY_KEYS),
+                "page_count": getattr(vault_doc, "page_count", None),
+                "word_count": len((doc.full_text or "").split()),
                 "text": doc.full_text or "",
-                "key_terms": doc.key_terms or [],
-                "law_references": doc.law_references or [],
-                "urgency_level": urgency_level,
                 "extracted_at": utc_now().isoformat(),
                 "extraction_method": "documents_process_ephemeral",
             }
             await vault_service.mark_processed(
+                owner_user_id=user_id,
                 vault_id=vault_id,
                 extracted_data=extraction_payload,
                 access_token=session_token,
@@ -633,7 +673,7 @@ async def process_document(
                     "Vault extraction overlay write produced no readable extraction overlay for %s", vault_id
                 )
         except Exception as e:
-            logger.warning("Vault extraction overlay write failed (non-critical): %s", e)
+            logger.warning("Vault extraction overlay write failed (non-critical): %s", safe_exception_log_details(e))
 
     # =========================================================================
 
@@ -649,34 +689,9 @@ async def process_document(
                 document_id=doc.id,
                 user_id=user_id,
                 registry_id=registry_id,
-                filename=doc.filename,
-                mime_type=mime_type,
-                file_size=len(content),
-                storage_path=doc.storage_path if hasattr(doc, "storage_path") else None,
-                content_hash=content_hash,
                 doc_type=doc.doc_type.value if doc.doc_type else None,
                 confidence=doc.confidence or 0.0,
-                title=doc.title,
-                summary=doc.summary,
-                full_text=doc.full_text,
-                key_dates=doc.key_dates,
-                key_parties=doc.key_parties,
-                key_amounts=doc.key_amounts,
-                key_terms=doc.key_terms,
-                case_numbers=[case_number] if case_number else [],
-                law_references=doc.law_references,
-                matched_statutes=matched_statutes,
-                urgency_level=urgency_level,
-                action_items=doc.intelligence_result.get("insights", {}).get("action_items", [])
-                if doc.intelligence_result
-                else [],
-                timeline_events=doc.intelligence_result.get("insights", {}).get("timeline_events", [])
-                if doc.intelligence_result
-                else [],
-                is_duplicate=is_duplicate,
-                integrity_verified=integrity_verified,
-                forgery_score=forgery_score,
-                requires_review=requires_review,
+
             )
 
             logger.info(f"Document {doc.id} distributed to Briefcase, Form Data, Court Packet")
@@ -748,45 +763,7 @@ async def process_document(
 
     # =========================================================================
 
-    # STEP 8: INDEX FOR SEARCH (Add to inverted index for fast full-text search)
-
-    # =========================================================================
-
-    try:
-        from app.core.search_engine import get_search_engine
-
-        search_engine = get_search_engine()
-        indexed = search_engine.index_document(
-            document_id=doc.id,
-            user_id=user_id,
-            title=doc.title or doc.filename,
-            content=doc.full_text or doc.summary or "",
-            metadata={
-                "filename": doc.filename,
-                "doc_type": doc.doc_type.value if doc.doc_type else "unknown",
-                "mime_type": mime_type,
-                "content_hash": content_hash,
-                "vault_id": vault_id,
-                "registry_id": registry_id,
-                "urgency_level": urgency_level,
-                "law_references": doc.law_references if hasattr(doc, "law_references") else [],
-                "is_duplicate": is_duplicate,
-            },
-            file_type=doc.doc_type.value if doc.doc_type else mime_type.split("/")[-1] if mime_type else "unknown",
-            tags=doc.key_terms if hasattr(doc, "key_terms") and doc.key_terms else [],
-        )
-
-        if indexed:
-            logger.info(f"🔍 Document indexed for search: {doc.id}")
-        else:
-            logger.warning("Search indexing returned false for %s", doc.id)
-
-    except Exception as e:
-        logger.warning("Search indexing failed (non-critical): %s", e)
-
-    # =========================================================================
-
-    # STEP 9: FILEDORED POST-PROCESSING (Virtual Organization)
+    # STEP 8: FILEDORED POST-PROCESSING (Virtual Organization)
 
     # =========================================================================
 
@@ -1238,22 +1215,6 @@ async def thumbnail_document(
     )
 
 
-@router.get("/{doc_id}/download")
-async def download_document(
-    doc_id: str, user: StorageUser = Depends(yellow_access), db: AsyncSession = Depends(get_db)
-):
-    """Download the original document bytes from the user's vault."""
-
-    from fastapi.responses import Response
-
-    vault_doc, content = await _read_owned_vault_content(doc_id, user, db)
-    return Response(
-        content=content,
-        media_type=_safe_media_type(vault_doc.mime_type),
-        headers={"Content-Disposition": _content_disposition("attachment", vault_doc.filename)},
-    )
-
-
 @router.get("/export/download")
 async def export_documents(
     doc_type: str | None = Query(None, description="Filter by document type"),
@@ -1416,6 +1377,22 @@ async def export_documents(
             media_type="application/zip",
             headers={"Content-Disposition": f"attachment; filename=semptify_documents_{timestamp}.zip"},
         )
+
+
+@router.get("/{doc_id}/download")
+async def download_document(
+    doc_id: str, user: StorageUser = Depends(yellow_access), db: AsyncSession = Depends(get_db)
+):
+    """Download the original document bytes from the user's vault."""
+
+    from fastapi.responses import Response
+
+    vault_doc, content = await _read_owned_vault_content(doc_id, user, db)
+    return Response(
+        content=content,
+        media_type=_safe_media_type(vault_doc.mime_type),
+        headers={"Content-Disposition": _content_disposition("attachment", vault_doc.filename)},
+    )
 
 
 @router.get("/timeline/", response_model=list[TimelineEvent])

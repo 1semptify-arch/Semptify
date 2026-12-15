@@ -53,7 +53,6 @@
             <label style="display:flex; align-items:center; gap:0.25rem;"><input type="checkbox" class="type-filter" value="document" checked> Documents</label>
             <label style="display:flex; align-items:center; gap:0.25rem;"><input type="checkbox" class="type-filter" value="timeline_event" checked> Events</label>
             <label style="display:flex; align-items:center; gap:0.25rem;"><input type="checkbox" class="type-filter" value="calendar_event" checked> Calendar</label>
-            <label style="display:flex; align-items:center; gap:0.25rem;"><input type="checkbox" class="type-filter" value="vault_item" checked> Vault</label>
             <label style="display:flex; align-items:center; gap:0.25rem;"><input type="checkbox" class="type-filter" value="rent_payment" checked> Rent</label>
             <label style="display:flex; align-items:center; gap:0.25rem;"><input type="checkbox" class="type-filter" value="cloud_event" checked> Cloud</label>
         </div>
@@ -131,7 +130,6 @@
         const subtype = it.item_subtype || '';
         if (type === 'document') return '●';
         if (type === 'rent_payment') return '●';
-        if (type === 'vault_item') return it.is_evidence ? '●' : '○';
         if (type === 'calendar_event') {
             if (subtype === 'hearing') return '▸';
             if (subtype === 'deadline' || subtype === 'rent_due' || subtype === 'late_fee') return '◆';
@@ -154,7 +152,6 @@
             document: 'Document',
             timeline_event: 'Event',
             calendar_event: 'Calendar',
-            vault_item: 'Vault',
             rent_payment: 'Rent',
             cloud_event: 'Cloud'
         };

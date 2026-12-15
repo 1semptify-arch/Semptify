@@ -30,6 +30,23 @@ from app.sdk.vault.folder_spec import TENANT_VAULT, VaultFolderSpec
 logger = logging.getLogger("semptify.vault.sdk")
 
 
+def _resolve_vault_subfolder(subfolder: str | None) -> str:
+    """Resolve a vault subfolder argument to a canonical folder path.
+
+    Relative inputs (``"documents"``, ``""``/``None``) resolve under
+    ``VAULT_ROOT``; canonical absolute paths under ``SEMPTIFY_ROOT`` pass
+    through unchanged for trusted internal callers. The external module
+    facade is responsible for boundary enforcement before calling in — this
+    resolver only guarantees a well-formed path with no duplicate slashes.
+    """
+    normalized = normalize_cloud_path(subfolder) if subfolder else ""
+    if not normalized:
+        return VAULT_ROOT
+    if normalized == SEMPTIFY_ROOT or normalized.startswith(f"{SEMPTIFY_ROOT}/"):
+        return normalized
+    return f"{VAULT_ROOT}/{normalized}"
+
+
 # ============================================================================
 # Result Types
 # ============================================================================
@@ -270,7 +287,7 @@ class VaultClient:
             mime_type: Optional MIME type
         """
         storage = self._get_storage()
-        dest_path = f"{VAULT_ROOT}/{subfolder}"
+        dest_path = _resolve_vault_subfolder(subfolder)
         # First-use folder creation: a lazy-declared subfolder materializes
         # the first time something writes into it (see
         # app.core.vault_folder_requirements). create_folder is idempotent.
@@ -288,23 +305,18 @@ class VaultClient:
     async def download(self, subfolder: str, filename: str) -> bytes:
         """Download a file from a vault subfolder."""
         storage = self._get_storage()
-        file_path = f"{VAULT_ROOT}/{subfolder}/{filename}"
+        file_path = f"{_resolve_vault_subfolder(subfolder)}/{filename}"
         return await storage.download_file(file_path)
 
     async def list_files(self, subfolder: str):
         """List files in a vault subfolder or canonical absolute vault path."""
         storage = self._get_storage()
-        normalized = normalize_cloud_path(subfolder)
-        if normalized == SEMPTIFY_ROOT or normalized.startswith(f"{SEMPTIFY_ROOT}/"):
-            folder_path = normalized
-        else:
-            folder_path = f"{VAULT_ROOT}/{normalized.lstrip('/')}"
-        return await storage.list_files(folder_path)
+        return await storage.list_files(_resolve_vault_subfolder(subfolder))
 
     async def delete(self, subfolder: str, filename: str) -> bool:
         """Delete a file from a vault subfolder."""
         storage = self._get_storage()
-        file_path = f"{VAULT_ROOT}/{subfolder}/{filename}"
+        file_path = f"{_resolve_vault_subfolder(subfolder)}/{filename}"
         return await storage.delete_file(file_path)
 
     async def folder_exists(self, folder_path: str) -> bool:

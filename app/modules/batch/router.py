@@ -1,8 +1,8 @@
 """
-Batch Operations API - Bulk Document Management
-============================================
+Batch Operations API
+====================
 
-Provides batch operations for document management with progress tracking.
+Provides batch operation orchestration for explicitly registered handlers.
 """
 
 import logging
@@ -13,11 +13,11 @@ from pydantic import BaseModel, Field
 
 from app.core.batch_operations import (
     BatchOperationStatus,
-    BatchOperationType,
     cancel_batch_operation,
     create_batch_operation,
     get_batch_operation,
     get_batch_statistics,
+    get_supported_batch_operation_types,
     get_user_batch_operations,
     start_batch_operation,
 )
@@ -35,9 +35,7 @@ router = APIRouter()
 class BatchRequest(BaseModel):
     """Batch operation request."""
 
-    operation_type: str = Field(
-        ..., description="Operation type: upload, export, import, move, copy, tag, analyze, preview"
-    )
+    operation_type: str = Field(..., description="Operation type with a registered batch handler")
     items: list[dict[str, Any]] = Field(..., description="List of items to process")
     settings: dict[str, Any] | None = Field(None, description="Operation settings")
 
@@ -53,12 +51,6 @@ class BatchResponse(BaseModel):
     message: str | None = None
 
 
-class BatchItemRequest(BaseModel):
-    """Single batch item."""
-
-    type: str = Field(..., description="Item type")
-    data: dict[str, Any] = Field(..., description="Item data")
-
 
 # =============================================================================
 # Batch Operations Endpoints
@@ -70,24 +62,12 @@ async def create_batch_operation_endpoint(
     request: BatchRequest, user: StorageUser = Depends(red_access), _=Depends(require_capability("admin_batch_ops"))
 ):
     """
-    Create a new batch operation.
-
-    Supported operations:
-    - upload: Bulk document upload
-    - export: Bulk document export
-    - import: Bulk document import
-    - move: Bulk document move
-    - copy: Bulk document copy
-    - tag: Bulk document tagging
-    - analyze: Bulk document analysis
-    - preview: Bulk preview generation
+    Create a new batch operation for a type with a registered handler.
     """
     try:
         # Validate operation type
-        try:
-            BatchOperationType(request.operation_type)
-        except ValueError:
-            raise HTTPException(status_code=400, detail=f"Invalid operation type: {request.operation_type}")
+        if request.operation_type not in get_supported_batch_operation_types():
+            raise HTTPException(status_code=400, detail=f"Unsupported operation type: {request.operation_type}")
 
         # Validate items
         if not request.items:
@@ -199,6 +179,7 @@ async def get_user_batch_operations_endpoint(
     - pending
     - running
     - completed
+    - partially_completed
     - failed
     - cancelled
     - paused
@@ -251,6 +232,9 @@ async def get_batch_statistics_endpoint(
         user_stats = {
             "total_operations": len(user_operations),
             "completed_operations": len([op for op in user_operations if op["status"] == "completed"]),
+            "partially_completed_operations": len(
+                [op for op in user_operations if op["status"] == "partially_completed"]
+            ),
             "failed_operations": len([op for op in user_operations if op["status"] == "failed"]),
             "running_operations": len([op for op in user_operations if op["status"] == "running"]),
             "pending_operations": len([op for op in user_operations if op["status"] == "pending"]),
@@ -264,159 +248,6 @@ async def get_batch_statistics_endpoint(
 
 
 # =============================================================================
-# Batch Upload Endpoints
-# =============================================================================
-
-
-@router.post("/upload/prepare")
-async def prepare_batch_upload(
-    files_info: list[BatchItemRequest],
-    user: StorageUser = Depends(red_access),
-    _=Depends(require_capability("admin_batch_ops")),
-):
-    """
-    Prepare a batch upload operation.
-
-    This endpoint validates files and returns upload URLs/parameters
-    for the actual upload process.
-    """
-    try:
-        if len(files_info) > 100:
-            raise HTTPException(status_code=400, detail="Maximum 100 files per batch upload")
-
-        # Validate each file
-        validated_files = []
-        for file_info in files_info:
-            if not file_info.data.get("filename"):
-                raise HTTPException(status_code=400, detail="Filename is required for each file")
-
-            # Add validation logic here
-            validated_files.append({"type": file_info.type, "data": file_info.data, "validated": True})
-
-        # Create batch upload operation
-        operation_id = create_batch_operation(
-            operation_type="upload",
-            user_id=user.user_id,
-            items=validated_files,
-            settings={
-                "batch_size": 10,
-                "delay_between_batches": 0.5,
-                "max_file_size": 50 * 1024 * 1024,  # 50MB
-            },
-        )
-
-        return {
-            "success": True,
-            "operation_id": operation_id,
-            "files_count": len(validated_files),
-            "upload_settings": {
-                "max_file_size": "50MB",
-                "allowed_types": ["pdf", "doc", "docx", "jpg", "png", "txt"],
-                "chunk_size": "8MB",
-            },
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Prepare batch upload failed: {e}")
-        raise HTTPException(status_code=500, detail="Failed to prepare batch upload")
-
-
-@router.post("/upload/execute/{operation_id}")
-async def execute_batch_upload(operation_id: str, user: StorageUser = Depends(red_access)):
-    """
-    Execute a prepared batch upload operation.
-    """
-    try:
-        # Check if operation exists and belongs to user
-        operation = get_batch_operation(operation_id)
-        if not operation:
-            raise HTTPException(status_code=404, detail="Batch operation not found")
-
-        if operation["user_id"] != user.user_id:
-            raise HTTPException(status_code=403, detail="Access denied")
-
-        if operation["operation_type"] != "upload":
-            raise HTTPException(status_code=400, detail="Operation is not a batch upload")
-
-        # Start the batch upload
-        success = await start_batch_operation(operation_id)
-
-        if not success:
-            raise HTTPException(status_code=409, detail="Upload cannot be started")
-
-        return {
-            "success": True,
-            "operation_id": operation_id,
-            "message": "Batch upload started",
-            "websocket_channel": f"batch_operation_{operation_id}",
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Execute batch upload failed: {e}")
-        raise HTTPException(status_code=500, detail="Failed to execute batch upload")
-
-
-# =============================================================================
-# Batch Export Endpoints
-# =============================================================================
-
-
-@router.post("/export/prepare")
-async def prepare_batch_export(
-    document_ids: list[str],
-    export_format: str = Query("zip", description="Export format: zip, pdf, csv"),
-    user: StorageUser = Depends(red_access),
-):
-    """
-    Prepare a batch export operation.
-    """
-    try:
-        if len(document_ids) > 1000:
-            raise HTTPException(status_code=400, detail="Maximum 1000 documents per batch export")
-
-        # Create export items
-        export_items = []
-        for doc_id in document_ids:
-            export_items.append(
-                {
-                    "type": "document",
-                    "data": {
-                        "document_id": doc_id,
-                        "include_metadata": True,
-                        "include_content": True,
-                        "include_previews": export_format == "zip",
-                    },
-                }
-            )
-
-        # Create batch export operation
-        operation_id = create_batch_operation(
-            operation_type="export",
-            user_id=user.user_id,
-            items=export_items,
-            settings={"format": export_format, "batch_size": 50, "delay_between_batches": 1.0, "compression_level": 6},
-        )
-
-        return {
-            "success": True,
-            "operation_id": operation_id,
-            "documents_count": len(document_ids),
-            "export_format": export_format,
-            "estimated_size": f"{len(document_ids) * 2}MB",  # Rough estimate
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Prepare batch export failed: {e}")
-        raise HTTPException(status_code=500, detail="Failed to prepare batch export")
-
-
-# =============================================================================
 # Utility Endpoints
 # =============================================================================
 
@@ -426,59 +257,7 @@ async def get_supported_operations():
     """
     Get list of supported batch operations.
     """
-    return {
-        "operations": [
-            {
-                "type": "upload",
-                "name": "Bulk Upload",
-                "description": "Upload multiple documents at once",
-                "max_items": 100,
-                "settings": ["batch_size", "delay_between_batches", "max_file_size"],
-            },
-            {
-                "type": "export",
-                "name": "Bulk Export",
-                "description": "Export multiple documents",
-                "max_items": 1000,
-                "settings": ["format", "compression_level", "include_previews"],
-            },
-            {
-                "type": "move",
-                "name": "Bulk Move",
-                "description": "Move multiple documents",
-                "max_items": 500,
-                "settings": ["destination_folder", "preserve_structure"],
-            },
-            {
-                "type": "copy",
-                "name": "Bulk Copy",
-                "description": "Copy multiple documents",
-                "max_items": 500,
-                "settings": ["destination_folder", "preserve_metadata"],
-            },
-            {
-                "type": "tag",
-                "name": "Bulk Tag",
-                "description": "Tag multiple documents",
-                "max_items": 1000,
-                "settings": ["tags", "replace_existing"],
-            },
-            {
-                "type": "analyze",
-                "name": "Bulk Analysis",
-                "description": "Analyze multiple documents",
-                "max_items": 100,
-                "settings": ["analysis_type", "depth"],
-            },
-            {
-                "type": "preview",
-                "name": "Bulk Preview Generation",
-                "description": "Generate previews for multiple documents",
-                "max_items": 200,
-                "settings": ["preview_type", "quality", "size"],
-            },
-        ]
-    }
+    return {"operations": [{"type": operation_type} for operation_type in get_supported_batch_operation_types()]}
 
 
 # Declared LAST: FastAPI matches routes in declaration order, so this

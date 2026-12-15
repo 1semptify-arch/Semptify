@@ -7,14 +7,16 @@ Provides typed access to all Semptify services for tenant rights protection.
 Usage:
     from sdk import SemptifyClient
 
-    client = SemptifyClient(base_url="http://localhost:8000")
-    client.auth.login(provider="google_drive")
+    client = SemptifyClient(
+        base_url="http://localhost:8000",
+        signed_cookie="<user_id>.<server-issued-signature>",
+    )
 
     # Upload a document
     doc = client.documents.upload("eviction_notice.pdf")
 
     # Get AI analysis
-    analysis = client.copilot.analyze(doc.id)
+    analysis = client.copilot.analyze_case()
 """
 
 from .auth import AuthClient
@@ -28,11 +30,14 @@ from .exceptions import (
     NotFoundError,
     RateLimitError,
     SemptifyError,
+    SemptifyPermissionError,
     ServerError,
+    StorageRequiredError,
+    UnsupportedOperationError,
     ValidationError,
 )
 from .timeline import TimelineClient
-from .vault import VaultClient
+from .vault import VaultClient, VaultDocument
 
 __version__ = "5.0.0"
 __all__ = [
@@ -44,10 +49,14 @@ __all__ = [
     "ComplaintClient",
     "BriefcaseClient",
     "VaultClient",
+    "VaultDocument",
     "SemptifyError",
     "AuthenticationError",
+    "SemptifyPermissionError",
     "NotFoundError",
     "ValidationError",
     "RateLimitError",
     "ServerError",
+    "StorageRequiredError",
+    "UnsupportedOperationError",
 ]

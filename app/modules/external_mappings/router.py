@@ -14,7 +14,7 @@ from datetime import datetime
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
-from app.core.security import get_current_user
+from app.core.security import yellow_access
 from app.services import external_mapping_store as store
 
 logger = logging.getLogger(__name__)
@@ -104,7 +104,7 @@ class AgencyCreate(BaseModel):
 
 
 @mappings_router.post("/mapping")
-async def create_external_mapping(mapping: MappingCreate, current_user=Depends(get_current_user)):
+async def create_external_mapping(mapping: MappingCreate, current_user=Depends(yellow_access)):
     """Create a new external mapping."""
     try:
         # Check for duplicates
@@ -120,8 +120,8 @@ async def create_external_mapping(mapping: MappingCreate, current_user=Depends(g
             mapping_type=mapping.mapping_type,
             external_system=mapping.external_system,
             external_id=mapping.external_id,
-            semptify_entity_type=mapping.septify_entity_type,
-            semptify_entity_id=mapping.septify_entity_id,
+            semptify_entity_type=mapping.semptify_entity_type,
+            semptify_entity_id=mapping.semptify_entity_id,
             display_name=mapping.display_name,
             description=mapping.description,
             external_url=mapping.external_url,
@@ -141,7 +141,7 @@ async def create_external_mapping(mapping: MappingCreate, current_user=Depends(g
 async def list_user_mappings(
     mapping_type: str | None = Query(None, description="Filter by mapping type"),
     status: str = Query("active", description="Filter by status"),
-    current_user=Depends(get_current_user),
+    current_user=Depends(yellow_access),
 ):
     """List all mappings for the current user."""
     try:
@@ -163,7 +163,7 @@ async def list_user_mappings(
 
 
 @mappings_router.get("/mapping/{mapping_id}")
-async def get_mapping_detail(mapping_id: int, current_user=Depends(get_current_user)):
+async def get_mapping_detail(mapping_id: int, current_user=Depends(yellow_access)):
     """Get detailed information about a specific mapping."""
     try:
         mapping = await store.get_mapping(current_user, mapping_id)
@@ -185,7 +185,7 @@ async def update_mapping(
     mapping_id: int,
     status: str = Body(..., embed=True),
     verification_source: str | None = Body(None, embed=True),
-    current_user=Depends(get_current_user),
+    current_user=Depends(yellow_access),
 ):
     """Update mapping status and verification."""
     try:
@@ -215,7 +215,7 @@ async def update_mapping(
 
 
 @mappings_router.post("/court-case")
-async def create_court_case_mapping(case: CourtCaseCreate, current_user=Depends(get_current_user)):
+async def create_court_case_mapping(case: CourtCaseCreate, current_user=Depends(yellow_access)):
     """Create a court case mapping with detailed legal information."""
     try:
         # Check for duplicates
@@ -240,8 +240,8 @@ async def create_court_case_mapping(case: CourtCaseCreate, current_user=Depends(
             trial_date=case.trial_date,
             case_portal_url=case.case_portal_url,
             document_filing_url=case.document_filing_url,
-            semptify_complaint_id=case.septify_complaint_id,
-            semptify_timeline_event_ids=case.septify_timeline_event_ids,
+            semptify_complaint_id=case.semptify_complaint_id,
+            semptify_timeline_event_ids=case.semptify_timeline_event_ids,
         )
 
         # Also create a general mapping
@@ -251,7 +251,7 @@ async def create_court_case_mapping(case: CourtCaseCreate, current_user=Depends(
             external_system=case.court_system,
             external_id=case.case_number,
             semptify_entity_type="complaint",
-            semptify_entity_id=case.septify_complaint_id,
+            semptify_entity_id=case.semptify_complaint_id,
             display_name=f"{case.case_type.title()} Case {case.case_number}",
             description=f"Case in {case.court_system.replace('_', ' ').title()}",
             external_url=case.case_portal_url,
@@ -271,7 +271,7 @@ async def create_court_case_mapping(case: CourtCaseCreate, current_user=Depends(
 async def list_court_cases(
     case_type: str | None = Query(None, description="Filter by case type"),
     case_status: str | None = Query(None, description="Filter by case status"),
-    current_user=Depends(get_current_user),
+    current_user=Depends(yellow_access),
 ):
     """List court case mappings for the current user."""
     try:
@@ -298,7 +298,7 @@ async def list_court_cases(
 
 
 @mappings_router.post("/property")
-async def create_property_mapping(property: PropertyCreate, current_user=Depends(get_current_user)):
+async def create_property_mapping(property: PropertyCreate, current_user=Depends(yellow_access)):
     """Create a property mapping with parcel and address details."""
     try:
         # Check for duplicates
@@ -321,7 +321,7 @@ async def create_property_mapping(property: PropertyCreate, current_user=Depends
             county_assessor_url=property.county_assessor_url,
             county_recorder_url=property.county_recorder_url,
             gis_map_url=property.gis_map_url,
-            semptify_lease_doc_id=property.septify_lease_doc_id,
+            semptify_lease_doc_id=property.semptify_lease_doc_id,
             is_primary_residence=property.is_primary_residence,
         )
 
@@ -332,7 +332,7 @@ async def create_property_mapping(property: PropertyCreate, current_user=Depends
             external_system=f"{property.county}_county",
             external_id=property.parcel_id,
             semptify_entity_type="document",
-            semptify_entity_id=property.septify_lease_doc_id,
+            semptify_entity_id=property.semptify_lease_doc_id,
             display_name=property.street_address,
             description=f"Property in {property.city}, {property.state}",
             external_url=property.county_assessor_url,
@@ -352,7 +352,7 @@ async def create_property_mapping(property: PropertyCreate, current_user=Depends
 async def list_properties(
     county: str | None = Query(None, description="Filter by county"),
     is_primary: bool | None = Query(None, description="Filter by primary residence"),
-    current_user=Depends(get_current_user),
+    current_user=Depends(yellow_access),
 ):
     """List property mappings for the current user."""
     try:
@@ -379,7 +379,7 @@ async def list_properties(
 
 
 @mappings_router.post("/agency")
-async def create_agency_mapping(agency: AgencyCreate, current_user=Depends(get_current_user)):
+async def create_agency_mapping(agency: AgencyCreate, current_user=Depends(yellow_access)):
     """Create an agency complaint mapping."""
     try:
         # Check for duplicates
@@ -397,8 +397,8 @@ async def create_agency_mapping(agency: AgencyCreate, current_user=Depends(get_c
             submission_method=agency.submission_method,
             agency_portal_url=agency.agency_portal_url,
             tracking_url=agency.tracking_url,
-            semptify_complaint_id=agency.septify_complaint_id,
-            semptify_document_ids=agency.septify_document_ids,
+            semptify_complaint_id=agency.semptify_complaint_id,
+            semptify_document_ids=agency.semptify_document_ids,
         )
 
         # Also create a general mapping
@@ -408,7 +408,7 @@ async def create_agency_mapping(agency: AgencyCreate, current_user=Depends(get_c
             external_system=agency.agency_code,
             external_id=agency.complaint_number,
             semptify_entity_type="complaint",
-            semptify_entity_id=agency.septify_complaint_id,
+            semptify_entity_id=agency.semptify_complaint_id,
             display_name=f"{agency.agency_name} Complaint {agency.complaint_number}",
             description=f"{agency.complaint_type.title()} complaint filed with {agency.agency_name}",
             external_url=agency.tracking_url,
@@ -428,7 +428,7 @@ async def create_agency_mapping(agency: AgencyCreate, current_user=Depends(get_c
 async def list_agency_mappings(
     agency_code: str | None = Query(None, description="Filter by agency code"),
     complaint_type: str | None = Query(None, description="Filter by complaint type"),
-    current_user=Depends(get_current_user),
+    current_user=Depends(yellow_access),
 ):
     """List agency mappings for the current user."""
     try:
@@ -458,7 +458,7 @@ async def list_agency_mappings(
 async def search_mappings(
     query: str = Query(..., description="Search query"),
     mapping_type: str | None = Query(None, description="Filter by mapping type"),
-    current_user=Depends(get_current_user),
+    current_user=Depends(yellow_access),
 ):
     """Search mappings by external ID, display name, or description."""
     try:

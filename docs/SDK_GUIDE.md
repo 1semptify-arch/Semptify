@@ -55,7 +55,20 @@ operations — the tenant's folder tree inside their own cloud storage.
 - Zero dependencies on FastAPI, SQLAlchemy, middleware, or navigation.
 - All paths come from `app.core.vault_paths` (the SSOT).
 - Takes the provider name, access token, and user ID directly — no lookups.
-- Methods: `create_folders()`, `health_check()`, `repair()`.
+- Lifecycle methods: `create_folders()`, `verify_folders()`,
+  `health_check()`, `repair()`.
+- File operations, all structured around `(subfolder, filename)`:
+  - `upload(subfolder, filename, content, mime_type=None)` — writes bytes,
+    creating the destination folder chain on first use.
+  - `download(subfolder, filename) -> bytes`
+  - `list_files(subfolder)` — lists one folder (non-recursive).
+  - `delete(subfolder, filename) -> bool` — single-file delete only; there
+    is no recursive folder delete on this client.
+- `subfolder` is normally relative to the vault document root
+  (`"documents"`, `"certificates"`, `""` for the root itself). Canonical
+  absolute paths under `Semptify5.0` pass through unchanged — that
+  passthrough exists for trusted internal callers, and it is exactly why
+  the external facade (section 3) must enforce the boundary itself.
 - Pre-built folder specs: `TENANT_VAULT`, `ADVOCATE_VAULT`, `LEGAL_VAULT`,
   `RESEARCH_VAULT` (advocate/legal specs are for the separate add-on repo;
   this app is tenant-only).
@@ -72,6 +85,11 @@ vault = VaultClient(
     folder_spec=TENANT_VAULT,
 )
 result = await vault.create_folders()
+
+await vault.upload("documents", "lease.pdf", content)
+content = await vault.download("documents", "lease.pdf")
+files = await vault.list_files("documents")
+await vault.delete("documents", "lease.pdf")
 ```
 
 Storage tiers: **USER** (Google Drive / Dropbox / OneDrive — the tenant owns
@@ -94,10 +112,32 @@ outside their sandbox.
 | Client | Permission enforced | What it does |
 |---|---|---|
 | `overlay_client.py` | `overlay.read` / `overlay.write` | Read and create record overlays for the acting user |
-| `vault_client.py` | `vault.read` / `vault.write` | Vault file operations via the internal `VaultClient`, with audit logging |
+| `vault_client.py` | `vault.read` / `vault.write` | Vault file operations via the internal `VaultClient`, with audit logging and a hard boundary (see below) |
 | `document_client.py` | `document.read` (write is rarely granted) | List and read the user's documents |
 | `timeline_client.py` | `timeline.read` / `timeline.write` | Read and append timeline events |
 | `notification_client.py` | `notification.send` | Send the user a notification, audited under the module's name |
+
+### External vault boundary
+
+The external `vault_client.py` facade is deliberately narrower than the
+internal `VaultClient`:
+
+- Modules address files with one path — either a canonical path under
+  `Semptify5.0/Vault` or a vault-relative path like `documents/lease.pdf`.
+  The facade normalizes once, strips the canonical `VAULT_ROOT/` prefix,
+  and splits the remainder into the internal client's
+  `(subfolder, filename)` shape before calling `upload`/`download`/`delete`.
+- Canonical Semptify paths **outside** `Semptify5.0/Vault` — including the
+  hidden `.semptify` system tree (auth tokens, manifests, `vault.db`) — are
+  rejected, never silently rebased into a nested vault folder. Traversal
+  segments (`.`/`..`) are rejected as well.
+- `list_files` never exposes `.semptify` system material: such requests are
+  rejected and provider results are filtered defensively.
+- `delete_file` is single-file only — there is no recursive folder delete
+  on the external surface.
+- Operations: `list_files(folder_path="")`, `read_file(file_path)`,
+  `upload_file(file_path, content, mime_type=None)`,
+  `delete_file(file_path)`.
 
 ## 4. Navigation SDK — `app/sdk/navigation/`
 

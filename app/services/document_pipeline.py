@@ -10,6 +10,7 @@ extraction output belong in the user's vault/overlays.
 
 import hashlib
 import logging
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -139,9 +140,11 @@ class DocumentPipeline:
     """
     Ephemeral document processing pipeline.
 
-    The in-memory index is process-local compatibility state only. It is never
-    loaded from or written to server-side storage; vault-linked documents can
-    be re-read from the user's own storage when bytes are needed again.
+    The in-memory index is process-local, in-flight compatibility state only.
+    It is never loaded from or written to server-side storage, and ``process()``
+    evicts the index entry when processing reaches success or failure. The
+    returned document is a detached transient result owned by the caller;
+    durable bytes and extraction output belong in the user's vault/overlays.
     """
 
     def __init__(self, data_dir: str = "data/documents"):
@@ -235,14 +238,24 @@ class DocumentPipeline:
 
         Bytes may be supplied by the caller for the duration of this call. If
         omitted, they are re-read from the linked vault document. Neither the
-        bytes nor the analysis payload are written to server-side storage.
+        bytes nor the analysis payload are written to server-side storage. The
+        pipeline-owned index entry is evicted when this call reaches success or
+        failure; the returned document is the caller-owned transient result.
         """
-        doc = self._documents.get(doc_id)
-        if not doc:
+        stored_doc = self._documents.get(doc_id)
+        if not stored_doc:
             raise ValueError(f"Document not found: {doc_id}")
 
-        doc.status = ProcessingStatus.ANALYZING
+        stored_doc.status = ProcessingStatus.ANALYZING
 
+        try:
+            doc = deepcopy(stored_doc)
+            return await self._process_detached_document(doc, content=content)
+        finally:
+            self._documents.pop(doc_id, None)
+
+    async def _process_detached_document(self, doc: TenancyDocument, *, content: bytes | None) -> TenancyDocument:
+        """Process a caller-owned transient document outside the memory index."""
         try:
             if content is None:
                 content = await self._read_vault_content(doc)
@@ -468,6 +481,9 @@ class DocumentPipeline:
         - Automatic timeline event generation
         - Action items with deadlines
         - Urgency assessment
+
+        The result is returned to the caller only; it is never cached on the
+        pipeline-owned document record.
         """
         doc = self._documents.get(doc_id)
         if not doc:
@@ -488,11 +504,6 @@ class DocumentPipeline:
                 document_id=doc.id,
             )
 
-            # Store intelligence result on document
-            doc.intelligence_result = result.to_dict()
-            doc.urgency_level = result.urgency.value
-            doc.action_items = [a.to_dict() for a in result.action_items]
-
             return result.to_dict()
 
         except Exception as e:
@@ -509,19 +520,19 @@ class DocumentPipeline:
 
         for doc in self.get_user_documents(user_id):
             if doc.status == ProcessingStatus.CLASSIFIED and doc.full_text:
-                # Get intelligence if not already cached
-                if not doc.intelligence_result:
-                    await self.get_intelligence(doc.id)
+                intelligence = await self.get_intelligence(doc.id)
+                urgency_level = (intelligence.get("urgency") or {}).get("level") if intelligence else None
+                action_items = (intelligence.get("insights") or {}).get("action_items") if intelligence else []
 
-                if doc.urgency_level and doc.urgency_level in ["critical", "high"]:
+                if urgency_level in ["critical", "high"]:
                     urgent_docs.append(
                         {
                             "id": doc.id,
                             "filename": doc.filename,
                             "doc_type": doc.doc_type.value if doc.doc_type else "unknown",
                             "title": doc.title,
-                            "urgency_level": doc.urgency_level,
-                            "action_items": doc.action_items or [],
+                            "urgency_level": urgency_level,
+                            "action_items": action_items or [],
                             "uploaded_at": doc.uploaded_at.isoformat() if doc.uploaded_at else None,
                         }
                     )

@@ -200,8 +200,6 @@ _MODULES_WITH_CONTRACTS: tuple[str, ...] = (
     "app.services.duplicate_detection_service",
     "app.services.filedored_service",
     "app.services.timeline_chronology",
-    "app.services.vault_ingestion",
-    "app.services.vault_search",
     "app.core.semptify_internal_sdk",
 )
 
