@@ -1,3 +1,26 @@
+## Session — 2026-12-16 — Legacy Phase2SDK retired and deleted (devin/task-retire-legacy-phase2sdk)
+
+**Context:** Brad ruled that the legacy `Phase2SDK` surface should be fully retired, not parked and not given a replacement bootstrap. It was an unpackaged pre-manifest helper kit whose old password-auth implication was incompatible with storage-OAuth identity and whose remaining API-key constructor argument was not authentication. Live repo inspection found no production caller: references were limited to the SDK file, three dedicated test suites, and the SDK guide.
+
+**Done:**
+- Deleted `app/sdk/phase2_sdk.py` outright; no compatibility shim, password login, API-key login, browser-OAuth bootstrap, capability-ticket login, or documented session-injection path was added.
+- Deleted the three legacy behavior suites that existed only to test that kit: `tests/test_phase2_sdk_batch.py`, `tests/test_phase2_sdk_search.py`, and `tests/test_phase2_sdk_legal_case.py`.
+- Removed the stale `app/sdk/phase2_sdk.py` pointer from `docs/SDK_GUIDE.md`.
+- Added `tests/test_phase2_sdk_retirement.py`, a source guard proving the module is absent and no live app/docs surface references the retired SDK names.
+
+**Verified:**
+- Python 3.11.9 compile: `app/main.py` + `tests/test_phase2_sdk_retirement.py` PASS.
+- Focused pytest: `tests/test_phase2_sdk_retirement.py` 2/2 PASS.
+- SDK/package regression set: retirement + package-import + module-SDK + external-SDK contract tests 62/62 PASS.
+- `python -m compileall -q app` PASS.
+- Post-change grep found no live `phase2_sdk` / `Phase2SDK` / `HousingRightsSDK` / `create_housing_sdk` references outside the retirement guard.
+
+**Lock impact:** none — no database schema, API route, auth flow, session semantics, storage contract, frontend contract, environment variable, or deployment shape changed. Runtime impact should be zero because the deleted kit had no in-repo production caller. Unknown unpackaged external copies are intentionally unsupported by Brad's retirement ruling.
+
+**Known broken/pending:**
+- The post-PR389 integration train still contains branches that modified `app/sdk/phase2_sdk.py`. Those modify/delete conflicts should resolve toward deletion because Brad explicitly superseded the dependency ordering on 2026-12-16.
+- `.agents/skills/testing-semptify-local/SKILL.md` is a broken file URL in this worktree; logged separately, not fixed here.
+
 ## Session — 2026-12-14 — Merge-train semantic-drift repair: full suite green (merge-train/2026-12-14)
 
 **Changed:** Repaired the ~48 full-suite failures caused by semantic drift across the 157 merged branches — each fix tracks the NEWER merged contract, not the stale test. App-code fixes: `grant_capability` now persists `expires_at` on insert and conflict-update (`app/core/capabilities.py`); token-refresh failure logging uses `safe_exception_log_details` (`app/core/security.py`); OAuth callback error paths use provider-label/public-message constants and the generic-exception branch returns the same JS-redirect `HTMLResponse` as the HTTPException branch (`app/modules/storage/router.py`); `_fetch_document_content` takes `access_token` and the dead `index.delete` call was removed from `delete_document` (`app/modules/vault/router.py`); the upload log line uses `safe_filename` not the raw user filename (`app/services/vault_upload_service.py`); the external vault facade file ops now share `_relative_vault_path`/`_split_file_path` — canonical `Semptify5.0/Vault` paths, bare vault-relative paths, and vault-root files accepted; traversal, `.semptify` hidden material, and canonical paths outside the Vault root rejected (`app/sdk/external/vault_client.py`); `index.html` cover div lost its duplicate `role="main"`; `module_contract.json` regenerated for the vault `metadata` field. Restored the 9 professional `role_configs/*.json` (admin, advocate, agency, developer, donor_supporter, legal, manager, multi_client_advocate, researcher) — they are the data driver for `role_config.py` vault provisioning and `role_surfacing.py` landing content under the 2026-11-19 role revival; `tests/conftest.py` sets `LOAD_PROFILE=local_dev_semantic` so embedding-backed retrieval tests get the real model, and `authenticated_client` seeds capability defaults to match first-login provisioning. Deleted `tests/test_vault_delete_cache_invalidation.py` — obsolete: `VaultDocumentIndex` is now a tenant-owned vault.db manifest with no process-memory doc cache to invalidate.
