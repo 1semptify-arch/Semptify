@@ -1,0 +1,118 @@
+{
+  "module_name": "Legal Intel",
+  "layout": "app/modules/legal_intel/ — 3 registered function groups (legal_intel_entity_lookup, legal_intel_pattern_analysis, legal_intel_records). Derived record: page layout not yet described.",
+  "inputs": [
+    {
+      "name": "attorney",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "attorney_id",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "bar_number",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "case",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "docket",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "entity",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "entity_id",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "entity_name",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "registered_agent",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "relationship",
+      "type": "field",
+      "required": false
+    }
+  ],
+  "input_audit": [
+    {
+      "input_name": "attorney",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "attorney_id",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "bar_number",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "case",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "docket",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "entity",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "entity_id",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "entity_name",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "registered_agent",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "relationship",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    }
+  ],
+  "preview_state": null,
+  "review_state": null,
+  "output_type": "other",
+  "output_how": "Registered function groups return named outputs (attorney, clusters, entities, patterns, record) via the module's routes/services.",
+  "output_where": "/api/legal-intel/attorneys, /api/legal-intel/cases, /api/legal-intel/cases/{case_id}/dockets, /api/legal-intel/entities, /api/legal-intel/intel/attorney/by-bar/{bar_number}, /api/legal-intel/intel/clusters/shell-llcs, /api/legal-intel/intel/entity/by-name/{entity_name}, /api/legal-intel/intel/patterns/attorney/{attorney_id}, /api/legal-intel/intel/patterns/entity/{entity_id}, /api/legal-intel/relationships (prefixes: /api/legal-intel)",
+  "output_why": "Serves the Legal Intel functions declared in its FunctionGroupContracts.",
+  "process_description": "CANONICAL entity/attorney lookup — 'who owns this LLC'. Find entities by name or registered agent and attorneys by bar number, with SOS identifiers and accountability-ledger links. CANONICAL cross-entity court-pattern analysis. Per-attorney default/settlement rates and motion timing, per-entity litigation footprint and counsel, and shell-LLC clustering by shared registered agent or address. Facts from public-record dockets — not legal conclusions. CANONICAL ingest and browse of legal-intel records — entities, attorneys, cases, docket entries, and relationships — sourced from public records. Operator workbench data, never tenant documents.",
+  "process_context": "Derived record. Invoked via the legal_intel module's registered routes and dependencies.",
+  "narrative_events": [],
+  "flow": []
+}

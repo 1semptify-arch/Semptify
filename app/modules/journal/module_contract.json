@@ -168,7 +168,7 @@
   "preview_state": null,
   "review_state": null,
   "output_type": "other",
-  "output_how": "Registered function groups return named outputs (attached_document_count, deleted, entries, entry, entry_id, journal_entry_id, recent_entries, timeline_event_id, total, total_entries, urgent_entries) via the module's routes/services.",
+  "output_how": "Registered function groups return named outputs (attached_document_count, deleted, entries, entry, entry_id, journal_entry_id, recent_entries, timeline_event_id…) via the module's routes/services.",
   "output_where": "app.modules.journal function outputs",
   "output_why": "Serves the Journal functions declared in its FunctionGroupContracts.",
   "process_description": "CANONICAL create a free-form journal entry. Tenants log conversations, incidents, repair requests, and notes with a title, content, timestamp, and optional tags. CANONICAL quick-capture write. Normalizes legacy capture aliases, persists the tenant narrative as a journal entry and its timeline projection in one tenant-vault transaction, verifies referenced attachment ids exist in the same vault, and fails without partial journal/timeline rows. CANONICAL list of journal entries for a user. Returns entries sorted by occurrence time, newest first, with optional filters and pagination. CANONICAL get a single journal entry by ID. Enforces ownership. CANONICAL update a journal entry. Enforces ownership. CANONICAL delete a journal entry. Enforces ownership. CANONICAL dashboard summary of journal entries. Returns total count, urgent count, and the most recent entries.",
