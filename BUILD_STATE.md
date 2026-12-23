@@ -19453,6 +19453,168 @@ sessions); embedded images are dropped from edited exports (noted to user).
   `intake-9ca5051f`; raw exception text in overlay service response messages
   logged as `intake-fb75fb97`.
 
+## 2026-12-14 - Internal fixer-loop and backstage simplicity doctrine codified (devin)
+
+- **Canon:** `CORE_CONTEXT.md` now carries Brad's back-of-house fixer-loop
+  doctrine under the existing "built into the code, not posted on a wall"
+  values section: orient, narrow, act, record, learn.
+- **Boundary:** the doctrine is internal build guidance only. It explicitly
+  bars use as a headline, slogan, merit badge, feature claim, or public
+  "we do / we don't" self-description. Public surfaces may state only the
+  facts needed for use, safety, or legal clarity, in plain form and proper
+  place; trust must be demonstrated by behavior, not claimed in copy.
+- **Backstage simplicity clarification:** pillars, modules, doctrines, and
+  build codes shape the machine but are not user-facing concepts. Interface
+  language names the user's situation and next step, not Semptify's
+  architecture. Public statements about how Semptify behaves are build
+  commitments first, not promotional assets. Simple is not a visual style;
+  simple means easily used, easily understood, and working — if a stressed
+  person must learn Semptify before using it, the design failed.
+- **Builder discipline:** the doctrine also frames failure as data for agents
+  and builders: reproduce, trace upstream, fix the root cause, verify live
+  behavior, and record the lesson rather than hiding failure behind
+  downstream compensation or confident copy.
+- **Verified:** `CORE_CONTEXT.md` was confirmed as canonical Tier-1 session
+  context through `REQUIRED_READING.md` and `.devin/rules/00-core-context.md`;
+  no new markdown file was created; no runtime code changed. `venv311` is
+  Python 3.11.9 and `python -m py_compile app/main.py app/core/navigation.py`
+  passed after the doctrine edit.
+
+## 2026-12-15 - Tenant welcome page rebuilt for backstage simplicity (welcome-backstage-simplicity-20261215, devin)
+
+- **Scoped slice:** rebuilt only `static/public/welcome.html`; onboarding flow,
+  preamble routing, vault behavior, provider choice, storage behavior, and all
+  runtime Python were intentionally unchanged. Exact public copy remains subject
+  to Brad approval before ship.
+- **What changed:** removed user-facing RECORD/KNOW/ACT pillar teaching, bordered
+  action-card composition, generic "Get Started" framing, duplicated explanatory
+  sections, dead navigation JavaScript, and the low-contrast/busy visual shape.
+  The page now leads with one stressed-tenant goal — keep one important notice,
+  photo, or message findable — then three plain steps, one primary action
+  (`Connect storage to begin` → existing `/preamble` route), a visible `/help`
+  escape at the top, and a compact not-a-law-firm/legal-aid clarification.
+- **Backstage doctrine applied:** pillars remain implementation structure, not
+  user language. The user is not asked to learn Semptify before use. Negative
+  phrasing is limited to facts needed for use or safety (`No separate username
+  or password`; files remain in user storage), not self-praise.
+- **Zen pass:** GOAL — a stressed tenant can understand the first useful step
+  and either enter the existing setup path or reach urgent help. MINIMUM SET —
+  purpose line, urgent-help route, short step list, one primary action,
+  safety/storage fact, legal boundary, canonical footer. JUSTIFIED EXTRAS —
+  skip link for accessibility; checkpoint cookie because the existing preamble
+  route requires it. SUBTRACTIONS — pillar labels/cards, redundant outcome
+  section, dead JS, duplicate explanation, unused mono font load. VERDICT —
+  ship for Brad copy review, not public release without that approval.
+- **Eye-path audit:** mobile and desktop both move brand/purpose → urgent-help
+  escape → first action context → chronological steps 1/2/3 → one primary CTA →
+  legal boundary → canonical footer. No earlier-step control sits below a
+  later-step control; there is only one primary action.
+- **Live verification:** exercised at `http://127.0.0.1:8039/welcome.html`
+  with cache-busting URLs. Mobile 375px and desktop 1280px screenshots captured
+  (`E:\Temp\semptify-welcome-mobile-final-verified2-20261214-230425.png`,
+  `E:\Temp\semptify-welcome-desktop-final-verified2-20261214-230126.png`).
+  No horizontal overflow (`scrollWidth == innerWidth` at both widths); primary
+  CTA fully visible in the first 375x800 viewport; click-through reached
+  `/onboarding/providers` with `semptify_checkpoint=acknowledged`; browser
+  console error list empty. CTA/step-number measured contrast 6.87:1; help link
+  measured 10.80:1 against its actual zone background.
+- **Failure-as-data fix during verification:** hover over the CTA initially
+  exposed a real contrast bug — the global `a:hover` rule out-specified the
+  local `.cta-button` color and turned the label dark-on-dark. The fix is a
+  root-cause CSS state fix (`.cta-button:hover` now preserves inverse text),
+  verified live with computed styles (`rgb(253,253,252)` text on hover).
+- **Automated checks:** static copy/token checks PASS (no pillar labels, no
+  card class, no promotional cost/account framing, one CTA); `git diff --check`
+  PASS; `python -m pytest tests/test_ssot_architecture.py -q --no-cov`
+  8/8 PASS. No Python files changed, so no Python compile artifact was
+  applicable beyond the already verified app runtime.
+- **Known limitation / next slice:** the injected universal footer still carries
+  dense repeated legal/AI notice copy and dominates the lower page. It was not
+  changed because this task was scoped to `static/public/welcome.html` only;
+  it should be audited as its own canonical-footer slice.
+
+
+## 2026-12-15 - Root landing rebuilt around tenant first step (root-backstage-simplicity-20261215 + public-registry-template-exposure-20261215, devin)
+
+- **Scoped slice:** rebuilt `app/templates/index.html` only for the public `/`
+  landing surface, plus a small SSOT exposure in `app/main.py` so the template
+  can use canonical route/page registries instead of hardcoded paths. Bill
+  pages, help pages, situation-guide content, onboarding flow, vault behavior,
+  shell chrome, footer copy, and provider selection were intentionally unchanged.
+  Exact public copy remains subject to Brad approval before ship.
+- **What changed:** removed the magazine-cover landing composition, cover-story
+  priority, cover photo, audience department list, internal "document,
+  understand, act" phrasing, merit-badge/self-praise copy (`No cost`, `No ads`,
+  `No tracking`, "If we can't verify it, we don't print it"), repeated bill CTAs,
+  and the six-item page nav. `/` now leads with one tenant goal — keep a housing
+  record straight — a visible `/help` escape, one primary entry action
+  (`Connect storage to begin` → `/preamble`), one factual storage/auth note,
+  four plain-language situation entries, and a small supporting rail for the
+  public bill and public comments. One header nav link remains: `Tenant rights`.
+- **Backstage doctrine applied:** pillars and internal build codes no longer
+  appear as user-facing teaching on the landing page. The page does not praise
+  Semptify or advertise what it does not do; it states only what a person needs
+  to understand the next use decision. Public work remains reachable, but it no
+  longer dominates the tenant's first step.
+- **SSOT correction:** `app/main.py` now exposes the existing
+  `PortalPageRegistry` as `portal_pages` and exposes root-relative
+  `url_path_for` to the main Jinja environment. The rebuilt template uses
+  `navigation.get_stage()` for help/preamble/law-library paths, `portal_pages`
+  for `/bill` and `/your-voice`, and `url_path_for('situation_guide_page')` for
+  dynamic guide links. Rendered hrefs verified root-relative (`/preamble`,
+  `/help`, `/guide/eviction`, `/bill`, `/your-voice`), not host-absolute.
+- **Zen pass:** GOAL — a stressed renter landing at `/` can understand one
+  useful first step and either begin the record path or reach situation/help
+  without learning Semptify architecture. MINIMUM SET — tenant-purpose line,
+  urgent-help escape, one primary entry action, factual storage/auth note,
+  situation entries, help overflow, minimal public-work access, canonical
+  footer. JUSTIFIED EXTRAS — `For renters` audience cue for self-identification;
+  one `Tenant rights` header link because rights lookup is a primary arrival
+  intent and it avoids an empty navigation landmark; public bill/comment links
+  because `/` is still the public site root, demoted to the rail. SUBTRACTIONS —
+  magazine cover story/photo, audience departments, repeated bill links,
+  self-praise claims, pillar teaching, five of six nav items, duplicate rail
+  links, bordered pill-style sidebar links. VERDICT — ship for Brad copy review,
+  not public release without that approval.
+- **Eye-path audit:** mobile and desktop both move brand/purpose → urgent-help
+  escape → primary entry action → storage fact → situation choices → help
+  overflow → supporting public links/footer. The urgent escape precedes setup;
+  no earlier-step control sits below a later-step control. Desktop poster fits
+  before the fixed footer: situation zone bottom 667px, `More help options`
+  bottom 651px, footer top 693px at 1280x800.
+- **Live verification:** exercised exact final runtime on a fresh uvicorn
+  process at `http://127.0.0.1:8040/` (port 8040 used because the pre-existing
+  8039 process did not reload the `app/main.py` change). Mobile 375px and
+  desktop 1280px screenshots captured
+  (`E:\Temp\root-backstage-mobile-375-final3-20261215-20261214-234504.png`,
+  `E:\Temp\root-backstage-desktop-1280-final3-20261215-20261214-234455.png`).
+  No horizontal overflow at either width; browser console error list empty.
+  Click-through verification passed: primary action reached
+  `/onboarding/providers`; the in-content urgent-help link reached `/help`
+  rather than storage setup; the first situation row reached `/guide/eviction`.
+  ARIA snapshot exposed the intended landmarks and named links.
+- **Failure-as-data fix during verification:** the first desktop poster pass
+  still overflowed behind the fixed footer because the oversized headline and
+  four-row vertical situation stack consumed the work zone. The root-cause
+  layout fix reduced the desktop headline, put desktop situation alternatives
+  in two columns, removed pill-style sidebar links, and subtracted duplicate
+  rail entries rather than hiding overflow or shrinking text indiscriminately.
+- **Automated checks:** static copy/link checks PASS (no pillar line, no
+  cost/ads/tracking self-praise, no banned account/free/login copy in the
+  template, one primary action, no hardcoded bill/voice/guide hrefs);
+  `venv311` Python 3.11.9 `python -m py_compile app/main.py` PASS;
+  `python -m pytest tests/test_ssot_architecture.py -q --no-cov` 8/8 PASS;
+  `git diff --check` PASS. CTA contrast measured 6.87:1 in the base state and
+  9.75:1 on hover with inverse text preserved (`rgb(253,253,252)`).
+- **Known limitations / next slices:** `/welcome.html` is now a duplicate entry
+  surface and needs a retire/redirect decision rather than further parallel
+  copy. `/onboarding/providers` remains legacy-styled and carries provider
+  storage copy, but onboarding/vault internals are NO-TOUCH without scoped
+  authorization. The authenticated `/preamble` reconnect chain still throws
+  returning users toward OAuth instead of explaining what is happening. The
+  universal footer and universal shell navigation still need their own
+  canonical simplicity slices. These were not changed here.
+
 ## 2026-12-14 - OmniRoute setup workbook removal (PR #390, devin)
 
 - **Removed:** `tools/omniroute_setup_workbook.html`, an obsolete interactive
