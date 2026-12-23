@@ -71,10 +71,8 @@ def extract_text_layer(file_bytes: bytes, filename: str) -> str | None:
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext == "pdf":
         try:
-            try:
-                import pypdf
-            except ImportError:
-                import PyPDF2 as pypdf
+            import pypdf
+
             reader = pypdf.PdfReader(io.BytesIO(file_bytes))
             text = "\n\n".join(p.extract_text() or "" for p in reader.pages)
             return text if _meaningful_words(text) > _MEANINGFUL_WORD_FLOOR else None
