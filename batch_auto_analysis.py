@@ -11,7 +11,7 @@ import json
 import asyncio
 from pathlib import Path
 from typing import List, Dict, Any
-import PyPDF2
+import pypdf
 import logging
 
 logging.basicConfig(level=logging.INFO)
@@ -75,7 +75,7 @@ class BatchAutoModeAnalyzer:
         text = []
         try:
             with open(pdf_path, 'rb') as pdf_file:
-                pdf_reader = PyPDF2.PdfReader(pdf_file)
+                pdf_reader = pypdf.PdfReader(pdf_file)
                 for page_num, page in enumerate(pdf_reader.pages[:5]):  # First 5 pages
                     try:
                         text.append(page.extract_text())

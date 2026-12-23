@@ -308,13 +308,13 @@ class TimelineExtractor:
                         text_parts.append(page_text)
                 return "\n".join(text_parts)
         except Exception:
-            # Fallback: try PyPDF2
+            # Fallback: try pypdf
             try:
                 import io
 
-                import PyPDF2
+                import pypdf
 
-                reader = PyPDF2.PdfReader(io.BytesIO(content_bytes))
+                reader = pypdf.PdfReader(io.BytesIO(content_bytes))
                 text_parts = []
                 for page in reader.pages:
                     text_parts.append(page.extract_text() or "")
