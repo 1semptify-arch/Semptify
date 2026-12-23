@@ -39,11 +39,13 @@ def godmode_vault(tmp_path, monkeypatch):
 
     monkeypatch.setattr("app.services.storage.tsa.stamp_document_hash", fake_stamp_document_hash)
 
+    # stub-detector: ignore -- test double skips vault overlay writes
     async def skip_overlay_write(self, *args, **kwargs):
         return None
 
     monkeypatch.setattr(VaultUploadService, "_create_unified_overlay", skip_overlay_write)
 
+    # stub-detector: ignore -- test double skips event bus publishes
     async def skip_event_publish(*args, **kwargs):
         return None
 

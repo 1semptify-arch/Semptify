@@ -707,6 +707,7 @@ async def test_get_documents(builder, monkeypatch):
             assert user_id == "GUtest1234"
             return vault_docs
 
+    # stub-detector: ignore -- test double returns no stored summary
     async def _fake_read_summary(user_id, vault_id):
         return None
 
@@ -990,6 +991,7 @@ async def test_build_case_user_not_found(monkeypatch, fixed_now):
     mock_session.execute = AsyncMock(return_value=empty_result)
 
     class _EmptyVaultService:
+        # stub-detector: ignore -- empty vault double asserts the no-documents branch
         async def get_user_documents(self, user_id):
             return []
 
