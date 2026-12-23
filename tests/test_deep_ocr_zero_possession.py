@@ -317,7 +317,7 @@ async def test_deep_ocr_overlay_exception_logging_is_class_only(tmp_path, monkey
 
     from app.services.semantic_context_engine import SemanticContextEngine
 
-    # stub-detector: ignore
+    # stub-detector: ignore -- test double returns no semantic dates for the OCR path
     def no_semantic_dates(_self, _raw_text, _doc_type):
         return []
 
