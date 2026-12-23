@@ -161,10 +161,6 @@ a store.
   `python -m app.sdk.generate_module my_module "My Module" "Description" --category legal --has-ui`
 - `app/sdk/flask_converter.py` — converts a Flask app file into a Semptify
   module skeleton.
-- `app/sdk/phase2_sdk.py` — an earlier, broader kit (document preview,
-  batch operations, security, testing helpers). It predates the
-  manifest/permission model — prefer the module + external SDK above for
-  new work.
 
 ---
 
