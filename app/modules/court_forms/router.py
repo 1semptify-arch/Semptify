@@ -823,8 +823,8 @@ async def get_autofill_data(
     - GENERAL: Generic form fields
     """
     hub = get_document_hub()
-    autofill = hub.get_form_autofill(user.user_id, form_type)
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
+    autofill = await hub.get_form_autofill(user.user_id, form_type, case_data=case_data)
 
     return {
         "form_type": form_type,
@@ -873,8 +873,8 @@ async def generate_form_from_documents(
 
     # Layer 2: Document extraction — case number, hearing date, financials
     hub = get_document_hub()
-    doc_autofill = hub.get_form_autofill(user.user_id, "GENERAL")
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
+    doc_autofill = await hub.get_form_autofill(user.user_id, "GENERAL", case_data=case_data)
 
     # Merge document data without overwriting vault data
     for key, value in doc_autofill.items():
@@ -964,15 +964,15 @@ async def preview_document_data(
     - Suggested defenses and counterclaims based on document types
     """
     hub = get_document_hub()
-    case_data = hub.get_case_data(user.user_id)
+    case_data = await hub.get_case_data(user.user_id)
 
     # Get autofill for each form type
     form_autofills = {
-        "HOU301_answer": hub.get_form_autofill(user.user_id, "HOU301"),
-        "HOU302_dismiss": hub.get_form_autofill(user.user_id, "HOU302"),
-        "HOU303_continuance": hub.get_form_autofill(user.user_id, "HOU303"),
-        "HOU304_counterclaim": hub.get_form_autofill(user.user_id, "HOU304"),
-        "GENERAL": hub.get_form_autofill(user.user_id, "GENERAL"),
+        "HOU301_answer": await hub.get_form_autofill(user.user_id, "HOU301", case_data=case_data),
+        "HOU302_dismiss": await hub.get_form_autofill(user.user_id, "HOU302", case_data=case_data),
+        "HOU303_continuance": await hub.get_form_autofill(user.user_id, "HOU303", case_data=case_data),
+        "HOU304_counterclaim": await hub.get_form_autofill(user.user_id, "HOU304", case_data=case_data),
+        "GENERAL": await hub.get_form_autofill(user.user_id, "GENERAL", case_data=case_data),
     }
 
     return {

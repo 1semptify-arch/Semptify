@@ -3,8 +3,8 @@
 stub_detector.py
 
 Scans a Python codebase for genuine stubs -- functions/methods whose body is
-still a placeholder (pass, ..., raise NotImplementedError, or a bare
-return of an empty literal) -- and writes them out as tasks, in the same
+still a placeholder (pass, ..., raise NotImplementedError, a bare return, or
+a return of an empty value) -- and writes them out as tasks, in the same
 shape your agent_orchestrator_tasks.json already uses.
 
 Why this version instead of a keyword search:
@@ -33,10 +33,24 @@ Built-in fixes (per the false-positive categories found):
      try block either (a function that is 100% just "except: return {}"
      with nothing else going on is still flagged).
   5. Every flag is a real AST node (ast.Pass, ast.Ellipsis constant,
-     ast.Raise with NotImplementedError, or a lone ast.Return of an empty
-     literal) -- never a text/regex match -- so there's nothing to
-     "verify the line actually matches the pattern" for; the parser
-     already guarantees it.
+     ast.Raise with NotImplementedError, or a function body that only
+     returns an empty value) -- never a text/regex match -- so there's
+     nothing to "verify the line actually matches the pattern" for; the
+     parser already guarantees it.
+
+Intentional no-op exemption contract:
+    Put this comment on the line immediately before the function definition:
+
+        # stub-detector: ignore -- <specific reason>
+
+    The reason is required. A bare pragma, a malformed pragma, or a pragma
+    on a function that is not a stub candidate is itself a finding because
+    either one would make the exemption audit unreliable. Accepted
+    exemptions are printed in the detector output with file, line, function,
+    suppression reason, and the author-written rationale. The comment must
+    be a standalone comment line; inline trailing comments are not magic.
+    Bare `return` is treated the same as `return None`: both are empty
+    returns, and shape alone must not bypass this audit.
 
 Usage:
     python stub_detector.py <root_dir> [--out stub_tasks.json] [--list-todos]
@@ -57,6 +71,7 @@ import argparse
 import ast
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -117,7 +132,7 @@ STUB_REASONS = {
     "pass": "function body is only `pass`",
     "ellipsis": "function body is only `...`",
     "not_implemented": "raises NotImplementedError",
-    "empty_return": "function body is only a bare return of an empty literal",
+    "empty_return": "function body only returns an empty value",
 }
 
 
@@ -192,6 +207,20 @@ def iter_py_files(root: Path):
                 yield Path(dirpath) / filename
 
 
+def is_empty_literal(value) -> bool:
+    """Return True for None and empty collection literals in AST form."""
+    if isinstance(value, ast.Constant) and value.value is None:
+        return True
+    if isinstance(value, ast.List | ast.Dict | ast.Tuple | ast.Set):
+        return not (value.elts if hasattr(value, "elts") else getattr(value, "keys", []))
+    return False
+
+
+def is_empty_return_value(value) -> bool:
+    """Return True for a bare return or a return of an empty literal."""
+    return value is None or is_empty_literal(value)
+
+
 def body_is_stub(body):
     """
     Given a function's list of AST statements, return a reason string if it's
@@ -213,6 +242,28 @@ def body_is_stub(body):
     if not stmts:
         return None  # nothing left to judge (shouldn't happen for valid code)
 
+    # `value = <empty>; return value` is only a spelling variation of
+    # `return <empty>`. Recognize the direct assignment/annotation form so a
+    # temporary variable cannot bypass the intentional-empty audit.
+    if len(stmts) == 2 and isinstance(stmts[1], ast.Return):
+        first, second = stmts
+        target = None
+        assigned = None
+        if isinstance(first, ast.Assign) and len(first.targets) == 1:
+            target = first.targets[0]
+            assigned = first.value
+        elif isinstance(first, ast.AnnAssign):
+            target = first.target
+            assigned = first.value
+        if (
+            assigned is not None
+            and isinstance(target, ast.Name)
+            and isinstance(second.value, ast.Name)
+            and second.value.id == target.id
+            and is_empty_literal(assigned)
+        ):
+            return STUB_REASONS["empty_return"]
+
     if len(stmts) == 1:
         stmt = stmts[0]
 
@@ -230,15 +281,7 @@ def body_is_stub(body):
                         all_handlers_empty = False
                         break
                     val = hbody[0].value
-                    is_empty = (
-                        val is None
-                        or (isinstance(val, ast.Constant) and val.value is None)
-                        or (
-                            isinstance(val, ast.List | ast.Dict | ast.Tuple | ast.Set)
-                            and not (val.elts if hasattr(val, "elts") else getattr(val, "keys", []))
-                        )
-                    )
-                    if not is_empty:
+                    if not is_empty_return_value(val):
                         all_handlers_empty = False
                         break
                 if all_handlers_empty:
@@ -262,14 +305,7 @@ def body_is_stub(body):
                 return STUB_REASONS["not_implemented"]
 
         if isinstance(stmt, ast.Return):
-            val = stmt.value
-            if val is None:
-                return None  # bare `return` alone isn't necessarily a stub
-            if isinstance(val, ast.Constant) and val.value is None:
-                return STUB_REASONS["empty_return"]
-            if isinstance(val, ast.List | ast.Dict | ast.Tuple | ast.Set) and not (
-                val.elts if hasattr(val, "elts") else getattr(val, "keys", [])
-            ):
+            if is_empty_return_value(stmt.value):
                 return STUB_REASONS["empty_return"]
 
     return None
@@ -290,7 +326,11 @@ def find_enclosing_except(node, tree):
     return False
 
 
-IGNORE_PRAGMA = "# stub-detector: ignore"
+IGNORE_PRAGMA_USAGE = "# stub-detector: ignore -- <specific reason>"
+IGNORE_PRAGMA_RE = re.compile(
+    r"^#\s*stub-detector:\s*ignore(?:\s+--\s+(?P<reason>.*?))?\s*$"
+)
+MIN_IGNORE_PRAGMA_REASON_CHARS = 12
 
 
 class StubVisitor(ast.NodeVisitor):
@@ -299,14 +339,36 @@ class StubVisitor(ast.NodeVisitor):
         self.tree = tree
         self.source_lines = source_lines
         self.findings = []
+        self.exemptions = []
         self._in_import_error_handler = 0
 
-    def _is_ignored(self, node):
-        """Check the line immediately above the function definition for an ignore pragma."""
+    def _ignore_pragma(self, node):
+        """Parse a standalone ignore pragma on the line immediately above a def."""
         if not self.source_lines or node.lineno < 2:
-            return False
-        prev_line = self.source_lines[node.lineno - 2]
-        return IGNORE_PRAGMA in prev_line
+            return None
+        prev_line = self.source_lines[node.lineno - 2].strip()
+        if not prev_line.startswith("#"):
+            return None
+        if "stub-detector:" not in prev_line or "ignore" not in prev_line:
+            return None
+
+        match = IGNORE_PRAGMA_RE.match(prev_line)
+        if not match:
+            return {
+                "valid": False,
+                "error": f"malformed pragma; use '{IGNORE_PRAGMA_USAGE}' as a standalone comment",
+            }
+
+        reason = (match.group("reason") or "").strip()
+        if len(reason) < MIN_IGNORE_PRAGMA_REASON_CHARS:
+            return {
+                "valid": False,
+                "error": (
+                    f"missing or too-short reason; use '{IGNORE_PRAGMA_USAGE}' "
+                    f"with at least {MIN_IGNORE_PRAGMA_REASON_CHARS} characters"
+                ),
+            }
+        return {"valid": True, "reason": reason}
 
     def _check(self, node):
         # Abstract base class methods are intentionally empty.
@@ -318,18 +380,26 @@ class StubVisitor(ast.NodeVisitor):
         if self._in_import_error_handler > 0:
             return
 
-        # Allow an explicit pragma to mark an intentionally empty helper.
-        if self._is_ignored(node):
+        pragma = self._ignore_pragma(node)
+        if pragma and not pragma["valid"]:
+            self.findings.append(
+                {
+                    "file": self.filename,
+                    "line": node.lineno,
+                    "function": node.name,
+                    "reason": f"invalid stub-detector exemption: {pragma['error']}",
+                }
+            )
             return
 
         reason = body_is_stub(node.body)
-        if reason is None:
-            return
 
         # Alembic merge migrations have empty upgrade()/downgrade() bodies
         # by design — this is the correct pattern, not a stub.
-        if node.name in ALEMBIC_SKIP_FN_NAMES and ("alembic" in self.filename and "versions" in self.filename):
-            return
+        if reason is not None and node.name in ALEMBIC_SKIP_FN_NAMES and (
+            "alembic" in self.filename and "versions" in self.filename
+        ):
+            reason = None
 
         # If the stub-triggering statement is itself inside an except block,
         # and the function has other real statements outside that block,
@@ -337,7 +407,35 @@ class StubVisitor(ast.NodeVisitor):
         if reason == STUB_REASONS["empty_return"]:
             last_stmt = node.body[-1]
             if find_enclosing_except(last_stmt, node) and len(node.body) > 1:
-                return
+                reason = None
+
+        if pragma:
+            if reason is None:
+                self.findings.append(
+                    {
+                        "file": self.filename,
+                        "line": node.lineno,
+                        "function": node.name,
+                        "reason": (
+                            "invalid stub-detector exemption: exemption is unused; "
+                            "remove the pragma because this function is not a stub candidate"
+                        ),
+                    }
+                )
+            else:
+                self.exemptions.append(
+                    {
+                        "file": self.filename,
+                        "line": node.lineno,
+                        "function": node.name,
+                        "exemption_reason": pragma["reason"],
+                        "suppressed_reason": reason,
+                    }
+                )
+            return
+
+        if reason is None:
+            return
 
         self.findings.append(
             {
@@ -366,7 +464,7 @@ class StubVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def scan_file(path: Path, root: Path, list_todos=False):
+def scan_file(path: Path, root: Path, list_todos=False, exemptions=None):
     try:
         source = path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError):
@@ -379,6 +477,8 @@ def scan_file(path: Path, root: Path, list_todos=False):
 
     visitor = StubVisitor(str(path.relative_to(root)), tree, source.splitlines())
     visitor.visit(tree)
+    if exemptions is not None:
+        exemptions.extend(visitor.exemptions)
 
     todos = []
     if list_todos:
@@ -414,9 +514,10 @@ def main():
 
     all_findings = []
     all_todos = []
+    all_exemptions = []
 
     for path in iter_py_files(root):
-        findings, todos = scan_file(path, root, list_todos=args.list_todos)
+        findings, todos = scan_file(path, root, list_todos=args.list_todos, exemptions=all_exemptions)
         all_findings.extend(findings)
         all_todos.extend(todos)
 
@@ -441,6 +542,15 @@ def main():
     print(f"Found {len(tasks)} real stub(s). Wrote {args.out}")
     for t in tasks:
         print(f"  {t['file']}:{t['line']}  {t['function']}()  -- {t['reason']}")
+
+    if all_exemptions:
+        print(f"Audited {len(all_exemptions)} intentional exemption(s):")
+        for exemption in all_exemptions:
+            print(
+                f"  {exemption['file']}:{exemption['line']}  {exemption['function']}()  "
+                f"-- {exemption['exemption_reason']} "
+                f"[suppressed: {exemption['suppressed_reason']}]"
+            )
 
     if args.list_todos:
         todo_path = Path("todo_comments.json")

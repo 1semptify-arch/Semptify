@@ -131,7 +131,6 @@ def create_router(config: OnboardingConfig) -> APIRouter:
     @router.get("/auth/{provider}")
     async def onboarding_oauth_start(
         provider: str,
-        force_fresh: bool = Query(False),
         db: AsyncSession = Depends(get_db),
         request: Request = None,
     ):
@@ -142,7 +141,7 @@ def create_router(config: OnboardingConfig) -> APIRouter:
         """
         role = "tenant"
         logger.info("=== OAUTH REQUEST RECEIVED ===")
-        logger.info("onboarding_oauth_start: provider=%s force_fresh=%s", provider, force_fresh)
+        logger.info("onboarding_oauth_start: provider=%s", provider)
         logger.info("Request URL: %s", str(request.url) if request else "No request")
         logger.info("Request headers: %s", dict(request.headers) if request else "No headers")
 
@@ -166,8 +165,8 @@ def create_router(config: OnboardingConfig) -> APIRouter:
         callback_url = f"{base_url}{config.route_prefix}/callback/{provider}"
 
         try:
-            state = await oauth_ops.create_oauth_state(db, provider, role, callback_url, force_fresh)
-            auth_url = oauth_ops.build_oauth_url(config, provider, state, callback_url, force_fresh)
+            state = await oauth_ops.create_oauth_state(db, provider, role, callback_url)
+            auth_url = oauth_ops.build_oauth_url(config, provider, state, callback_url)
         except Exception as exc:
             logger.exception("OAuth initiation failed: provider=%s role=%s error=%s", provider, role, exc)
             raise HTTPException(status_code=500, detail="OAuth initiation failed") from exc

@@ -3,15 +3,15 @@
   "layout": "app/modules/resource_intake/ — called by build guardrails (tools/checks/resource_intake_check.py) and admin tools. Writes the compiled Information Composer resource pool to data/composer_resources.json. Does not render tenant-facing output.",
   "inputs": [
     {
-      "name": "candidate",
-      "type": "ResourceCandidate (Pydantic)",
-      "expected_size": "one JSON object",
-      "required": true
-    },
-    {
       "name": "approved_by",
       "type": "string (human name)",
       "expected_size": "short text",
+      "required": true
+    },
+    {
+      "name": "candidate",
+      "type": "ResourceCandidate (Pydantic)",
+      "expected_size": "one JSON object",
       "required": true
     },
     {
@@ -23,14 +23,14 @@
   ],
   "input_audit": [
     {
-      "input_name": "candidate",
-      "source": "typed",
-      "note": "Submitted by a human operator via the intake API or build tool; schema-validated with explicit ai_assisted provenance."
-    },
-    {
       "input_name": "approved_by",
       "source": "typed",
       "note": "Human approver name recorded at approval time; hard gate, cannot be empty."
+    },
+    {
+      "input_name": "candidate",
+      "source": "typed",
+      "note": "Submitted by a human operator via the intake API or build tool; schema-validated with explicit ai_assisted provenance."
     },
     {
       "input_name": "pool_path",
@@ -44,7 +44,7 @@
   "output_how": "Pydantic validation followed by JSON dump to data/composer_resources.json.",
   "output_where": "data/composer_resources.json on disk; read by the Information Composer at runtime.",
   "output_why": "Provides the Information Composer with a human-verified resource pool whose AI-assisted and human-authored provenance is explicit and visibly labeled, satisfying the Part 3 sourcing contract.",
-  "process_description": "Ingests a candidate resource, validates it against the sourcing contract, tracks fact-check and human-approval states, and writes approved resources to a compiled JSON pool.",
+  "process_description": "CANONICAL operator-facing Part 3 intake flow spanning ResourceIntakeEngine.ingest(), tag(), fact_check(), route_for_approval(), approve(), reject(), and release(). Stages a ResourceCandidate with explicit ai_assisted provenance and a visible matching label, preserves provenance through tagging and fact-check bookkeeping, requires Verified status before human approval, records approved_by or rejects the candidate, and releases only approved resources into the compiled Composer pool. This internal operator/build flow does not render tenant-facing output. CANONICAL: Loads data/composer_resources.json and confirms every released item is human-approved, fact-checked, and carries truthful ai_assisted provenance with a visible matching label. This is the build-time gate for the Part 3 resource sourcing contract.",
   "process_context": "Runs when an operator/admin submits a candidate resource for the Information Composer or when the build guardrail validates the compiled pool.",
   "narrative_events": [
     {
@@ -62,5 +62,10 @@
       "object": "the candidate resource",
       "context_clause": "because its provenance was missing or inconsistent, or it failed fact-check"
     }
-  ]
+  ],
+  "derivation_freeze": {
+    "layout": "Hand-authored: module is called by build guardrails and admin tools, not a page surface; derivation would misdescribe its role.",
+    "output_how": "Hand-authored: Pydantic validation then JSON dump to data/composer_resources.json; the FGC carries no output-mechanism detail.",
+    "output_where": "Hand-authored: data/composer_resources.json on disk read by the Information Composer; derivation would lose the real destination."
+  }
 }

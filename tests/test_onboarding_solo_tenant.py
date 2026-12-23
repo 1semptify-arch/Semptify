@@ -92,12 +92,26 @@ def test_user_ids_decode_real_role():
         assert uid[1] == letter, f"generate_user_id({role}) minted letter {uid[1]}, want {letter}"
 
 
-def test_only_tenant_role_config_remains():
-    """The pro-role configs are gone — the role plugin registry in this
-    repo defines tenant only. Future roles live in the add-on repo."""
+def test_role_configs_match_canonical_role_set():
+    """ROLE REVIVAL (Brad, 2026-11-19): professional roles live in this repo
+    again, so their role_configs JSONs returned as the data driver for vault
+    provisioning (role_config.py) and landing surfacing (role_surfacing.py).
+    Onboarding itself stays tenant-only — the configs are not a role picker.
+    The directory must contain exactly the canonical role set and nothing else."""
     config_dir = REPO_ROOT / "app/modules/onboarding/role_configs"
     configs = {p.name for p in config_dir.glob("*.json")}
-    assert configs == {"tenant.json"}
+    assert configs == {
+        "tenant.json",
+        "advocate.json",
+        "multi_client_advocate.json",
+        "legal.json",
+        "manager.json",
+        "admin.json",
+        "agency.json",
+        "developer.json",
+        "researcher.json",
+        "donor_supporter.json",
+    }
 
 
 def test_role_selection_page_is_gone():

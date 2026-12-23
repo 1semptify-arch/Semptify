@@ -25,16 +25,14 @@ from app.services.storage.base import StorageProvider
 
 logger = logging.getLogger(__name__)
 
-PRIVACY_FIELDS = ("profile_visible", "case_data_visible", "analytics_opt_in")
+PRIVACY_FIELDS = ("profile_visible", "case_data_visible")
 NOTIFICATION_FIELDS = ("email_alerts", "deadline_reminders")
 
-# Defaults apply only when nothing has been saved yet. Analytics stays
-# opt-in (off) per the privacy posture; deadline reminders default on so a
-# missed deadline is never the silent default.
+# Defaults apply only when nothing has been saved yet. Deadline reminders
+# default on so a missed deadline is never the silent default.
 DEFAULT_PRIVACY: dict[str, bool] = {
     "profile_visible": False,
     "case_data_visible": False,
-    "analytics_opt_in": False,
 }
 DEFAULT_NOTIFICATIONS: dict[str, bool] = {
     "email_alerts": True,

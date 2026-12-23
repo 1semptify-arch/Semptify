@@ -3,7 +3,7 @@
 import pytest
 
 from app.core.utc import utc_now
-from app.services.azure_ai import DocumentType, ExtractedDocument
+from app.services.azure_ai import AzureAIService, DocumentType, ExtractedDocument
 
 
 def _fake_extracted(text: str, filename: str) -> ExtractedDocument:
@@ -36,10 +36,10 @@ async def test_pipeline_process_is_ephemeral_and_writes_nothing(tmp_path, monkey
 
     pipeline = pipeline_module.DocumentPipeline(data_dir=str(workdir / "data" / "documents"))
 
-    async def fake_analyze(content: bytes, filename: str, mime_type: str):
+    async def fake_analyze(self, content: bytes, filename: str, mime_type: str):
         return _fake_extracted(content.decode("utf-8"), filename)
 
-    monkeypatch.setattr(pipeline.azure_ai, "analyze_document", fake_analyze)
+    monkeypatch.setattr(AzureAIService, "analyze_document", fake_analyze)
 
     text = "LEASE AGREEMENT\nMonthly rent: $950.00\nTenant Example"
     doc = await pipeline.ingest_and_process(
@@ -55,6 +55,11 @@ async def test_pipeline_process_is_ephemeral_and_writes_nothing(tmp_path, monkey
     assert doc.status == pipeline_module.ProcessingStatus.CLASSIFIED
     assert doc.id == "docvaultzero1"
     assert doc.full_text == text
+
+    # Terminal processing evicts the pipeline-owned memory index entry while
+    # preserving the caller-owned processing result.
+    assert pipeline.get_document(doc.id) is None
+    assert pipeline.get_user_documents("GUzero001") == []
 
     # No document bytes, fallback index, or auto-created case files were written.
     assert not (workdir / "data" / "documents").exists()
@@ -116,10 +121,10 @@ async def test_pipeline_reprocess_reads_vault_bytes_without_local_copy(tmp_path,
 
     pipeline = pipeline_module.DocumentPipeline(data_dir=str(workdir / "data" / "documents"))
 
-    async def fake_analyze(content: bytes, filename: str, mime_type: str):
+    async def fake_analyze(self, content: bytes, filename: str, mime_type: str):
         return _fake_extracted(content.decode("utf-8"), filename)
 
-    monkeypatch.setattr(pipeline.azure_ai, "analyze_document", fake_analyze)
+    monkeypatch.setattr(AzureAIService, "analyze_document", fake_analyze)
 
     doc = await pipeline.ingest(
         user_id="GUzero002",
@@ -135,6 +140,104 @@ async def test_pipeline_reprocess_reads_vault_bytes_without_local_copy(tmp_path,
 
     assert processed.status == pipeline_module.ProcessingStatus.CLASSIFIED
     assert processed.full_text == text
+    assert processed is not doc
+    assert doc.full_text is None
+    assert pipeline.get_document(doc.id) is None
     assert fake_vault.calls and fake_vault.calls[0][0] == "docvaultzero2"
     assert not (workdir / "data" / "documents").exists()
     assert not (workdir / "data" / "cases").exists()
+
+
+@pytest.mark.anyio
+async def test_pipeline_process_failure_evicts_memory_index(tmp_path, monkeypatch):
+    """A failed processing call still evicts the pipeline-owned memory record."""
+    workdir = tmp_path / "runtime"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    import app.services.document_pipeline as pipeline_module
+
+    monkeypatch.setattr(pipeline_module, "HAS_CONTEXT_LOOP", False)
+    monkeypatch.setattr(pipeline_module, "HAS_MODULE_HUB", False)
+
+    pipeline = pipeline_module.DocumentPipeline(data_dir=str(workdir / "data" / "documents"))
+
+    async def fail_analyze(self, content: bytes, filename: str, mime_type: str):
+        raise RuntimeError("sentinel processing failure")
+
+    monkeypatch.setattr(AzureAIService, "analyze_document", fail_analyze)
+
+    text = "LEASE AGREEMENT\nTenant Example"
+    ingested = await pipeline.ingest(
+        user_id="GUzero003",
+        filename="lease.txt",
+        content=text.encode(),
+        mime_type="text/plain",
+        vault_id="docvaultfail1",
+        storage_provider="local",
+        storage_path="Semptify5.0/vault/docvaultfail1_lease.txt",
+    )
+
+    processed = await pipeline.process(ingested.id, content=text.encode())
+
+    assert processed.status == pipeline_module.ProcessingStatus.FAILED
+    assert processed.summary == "Processing failed"
+    assert processed.full_text is None
+    assert processed is not ingested
+    assert pipeline.get_document(ingested.id) is None
+    assert pipeline.get_user_documents("GUzero003") == []
+
+
+@pytest.mark.anyio
+async def test_pipeline_intelligence_result_is_not_cached_in_memory(tmp_path, monkeypatch):
+    """Intelligence output is returned to callers without being cached on the document record."""
+    workdir = tmp_path / "runtime"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    import app.services.document_pipeline as pipeline_module
+
+    pipeline = pipeline_module.DocumentPipeline(data_dir=str(workdir / "data" / "documents"))
+    monkeypatch.setattr(pipeline_module, "HAS_INTELLIGENCE", True)
+
+    text = "LEASE AGREEMENT\nTenant Example"
+    action_items = [{"title": "Answer the court notice"}]
+
+    class FakeResult:
+        def to_dict(self):
+            return {
+                "urgency": {"level": "high"},
+                "insights": {"action_items": action_items},
+            }
+
+    class FakeIntelligence:
+        async def analyze(self, text: str, filename: str, document_id: str | None = None):
+            assert text == "LEASE AGREEMENT\nTenant Example"
+            return FakeResult()
+
+    monkeypatch.setattr(pipeline_module, "get_document_intelligence", lambda: FakeIntelligence(), raising=False)
+
+    doc = await pipeline.ingest(
+        user_id="GUzero004",
+        filename="lease.txt",
+        content=text.encode(),
+        mime_type="text/plain",
+        vault_id="docvaultintel1",
+        storage_provider="local",
+        storage_path="Semptify5.0/vault/docvaultintel1_lease.txt",
+    )
+    doc.status = pipeline_module.ProcessingStatus.CLASSIFIED
+    doc.full_text = text
+
+    result = await pipeline.get_intelligence(doc.id)
+
+    assert result is not None
+    assert result["urgency"]["level"] == "high"
+    assert doc.intelligence_result is None
+    assert doc.urgency_level is None
+    assert doc.action_items is None
+
+    urgent = await pipeline.get_urgent_documents("GUzero004")
+    assert len(urgent) == 1
+    assert urgent[0]["urgency_level"] == "high"
+    assert urgent[0]["action_items"] == action_items

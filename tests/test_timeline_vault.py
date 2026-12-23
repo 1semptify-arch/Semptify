@@ -1,6 +1,6 @@
 """Functional tests for timeline events in the user vault SQLite store."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -84,6 +84,20 @@ async def test_events_are_isolated_per_user(store_env):
 
 
 @pytest.mark.asyncio
+async def test_list_events_normalizes_legacy_naive_datetimes(store_env):
+    user = _FakeUser("user-naive-legacy")
+    naive = datetime(2026, 1, 2, 12, 0)
+    aware = datetime(2026, 1, 3, 12, 0, tzinfo=UTC)
+
+    await timeline_store.create_event(user, "notice", "legacy naive", naive)
+    await timeline_store.create_event(user, "notice", "aware", aware)
+
+    events = await timeline_store.list_events(user)
+    assert [e.title for e in events] == ["aware", "legacy naive"]
+    assert all(e.event_date.tzinfo is not None for e in events)
+
+
+@pytest.mark.asyncio
 async def test_find_event_dedupe(store_env):
     user = _FakeUser("user-3")
     now = utc_now()
@@ -141,14 +155,14 @@ class _FakeDB:
 
 
 def _legacy_row(row_id: str, **overrides):
-    base = dict(
-        id=row_id, event_type="notice", title="Legacy Event", description=None,
-        event_date=utc_now(), event_date_end=None, event_status=None,
-        parent_event_id=None, sequence_number=0, source_extraction_id=None,
-        footnote_number=None, highlight_color=None, urgency="normal",
-        is_deadline=False, document_id=None, who_involved=None, location=None,
-        attached_document_ids=None, tags=None, is_evidence=False, created_at=None,
-    )
+    base = {
+        "id": row_id, "event_type": "notice", "title": "Legacy Event", "description": None,
+        "event_date": utc_now(), "event_date_end": None, "event_status": None,
+        "parent_event_id": None, "sequence_number": 0, "source_extraction_id": None,
+        "footnote_number": None, "highlight_color": None, "urgency": "normal",
+        "is_deadline": False, "document_id": None, "who_involved": None, "location": None,
+        "attached_document_ids": None, "tags": None, "is_evidence": False, "created_at": None,
+    }
     base.update(overrides)
     return SimpleNamespace(**base)
 

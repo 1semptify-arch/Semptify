@@ -208,8 +208,8 @@ async def test_case_data_overlay_category_and_type(
 
 @pytest.mark.anyio
 async def test_incident_integer_ids_allocate_per_user(test_user_id, vault_env):
-    """incident_id stays an int and allocates max+1 per user — URL paths and
-    VaultItem.related_incident_id links depend on it."""
+    """incident_id stays an int and allocates max+1 per user so legacy integer
+    URL paths keep resolving."""
     first = await incident_store.create_incident(vault_env["user"], title="a")
     second = await incident_store.create_incident(vault_env["user"], title="b")
 

@@ -127,6 +127,9 @@ class Settings:
         # Re-resolve DATABASE_URL at instantiation so tests can override it via
         # os.environ without re-importing the settings module.
         self.database_url = _resolve_database_url()
+        # REDIS_URL is optional: blank selects memory/fallback behavior in dev,
+        # while production can opt into the documented shared Redis backend.
+        self.redis_url = os.getenv("REDIS_URL", "").strip()
 
         # Comma-separated allowlist of user IDs that may access the FCA readiness
         # feature while it is feature-flagged. Empty means feature-flag system only.

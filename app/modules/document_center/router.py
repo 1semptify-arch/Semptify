@@ -65,9 +65,9 @@ router = APIRouter(tags=["Document Center"])
 
 # The document-type vocabulary has exactly one owner: app.core.document_types.
 # Do not fork this list in routers, migrations, or UI code.
-from app.core.document_types import DOCUMENT_TYPES as _DOCUMENT_TYPES_SSOT
+from app.core.document_types import DOCUMENT_TYPE_KEYS
 
-ALLOWED_DOCUMENT_TYPES: frozenset[str] = frozenset(_DOCUMENT_TYPES_SSOT)
+ALLOWED_DOCUMENT_TYPES: frozenset[str] = frozenset(DOCUMENT_TYPE_KEYS)
 
 # Locked verification-state vocabulary — mirrors the vault.db
 # `documents.verification_state` CHECK constraint (schema handoff). Every DC
@@ -717,7 +717,7 @@ async def dc_reprocess_deep_ocr(vault_id: str, request: Request) -> JSONResponse
 
         vault_service = get_vault_service()
 
-        doc = await vault_service.get_document(user_id, vault_id)
+        doc = await vault_service.get_document(owner_user_id=user_id, vault_id=vault_id)
         if not doc:
             return JSONResponse(status_code=404, content={"error": "document_not_found"})
         if doc.user_id != user_id:

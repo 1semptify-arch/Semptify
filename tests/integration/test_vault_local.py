@@ -1,47 +1,51 @@
-import asyncio
-import contextlib
-import shutil
+"""Focused god-mode probe for vault dedupe persistence.
 
-from app.core.database import init_db
-from app.services.vault_upload_service import get_vault_service
+"Local" in this file means the dev god-mode LocalDiskProvider backing a
+cloud-provider user id inside an isolated SEMPTIFY_LOCAL_STORAGE_ROOT. It does
+not mean the explicit server-local provider mode or the removed pre-teardown
+server-side vault/user/hash index tables.
+"""
+
+import pytest
+
+from app.core.vault_paths import VAULT_DB_FILE
+from app.services.storage.local_disk import DEV_TOKEN
+from app.services.vault_upload_service import VaultUploadService
+
+TEST_UID = "GUprobe002"
+CONTENT = b"god-mode vault duplicate probe\n"
 
 
-async def run():
-    # Clean test dir
-    test_dir = "data/test_local_vault"
-    with contextlib.suppress(Exception):
-        shutil.rmtree(test_dir)
+@pytest.mark.anyio
+async def test_duplicate_upload_is_resolved_through_tenant_vault_db(godmode_vault):
+    first_service, root = godmode_vault
 
-    # Initialize database tables for test (SQLite)
-    await init_db()
-
-    svc = get_vault_service()
-    svc._local_dir = test_dir
-
-    user_id = "testuser"
-    filename = "greeting.txt"
-    content = b"hello semptify"
-    mime_type = "text/plain"
-
-    print("Uploading first time...")
-    doc1 = await svc.upload(
-        user_id=user_id, filename=filename, content=content, mime_type=mime_type, storage_provider="local"
+    first = await first_service.upload(
+        user_id=TEST_UID,
+        filename="probe.txt",
+        content=CONTENT,
+        mime_type="text/plain",
+        source_module="integration_probe",
+        storage_provider="google_drive",
+        access_token=DEV_TOKEN,
     )
-    print("First upload:", doc1.vault_id, doc1.storage_path, doc1.provider_file_id)
+    assert (root / first.storage_path).is_file()
+    assert (root / VAULT_DB_FILE).is_file()
 
-    print("Downloading content...")
-    got = await svc.get_document_content(doc1.vault_id)
-    print("Downloaded bytes:", got)
-
-    print("Uploading duplicate content...")
-    doc2 = await svc.upload(
-        user_id=user_id, filename=filename, content=content, mime_type=mime_type, storage_provider="local"
+    independent_service = VaultUploadService()
+    duplicate = await independent_service.upload(
+        user_id=TEST_UID,
+        filename="probe-duplicate-name.txt",
+        content=CONTENT,
+        mime_type="text/plain",
+        source_module="integration_probe",
+        storage_provider="google_drive",
+        access_token=DEV_TOKEN,
     )
-    print("Duplicate upload returned:", doc2.vault_id, doc2.storage_path, doc2.provider_file_id)
 
-    print("Done")
+    assert duplicate.vault_id == first.vault_id
+    assert duplicate.storage_path == first.storage_path
+    assert duplicate.sha256_hash == first.sha256_hash
 
-
-if __name__ == "__main__":
-    asyncio.run(run())
-    asyncio.run(run())
+    documents = await independent_service.get_user_documents(TEST_UID, access_token=DEV_TOKEN)
+    assert [doc.vault_id for doc in documents] == [first.vault_id]

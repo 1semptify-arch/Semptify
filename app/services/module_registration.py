@@ -33,8 +33,10 @@ async def on_eviction_pack_received(pack: InfoPack):
     """
     Handle info pack received by Eviction Defense module.
 
-    When an eviction notice, court summons, or related document is uploaded,
-    this function receives the extracted data and initializes the case.
+    The pack is a transient routing trigger. This handler initializes the
+    eviction case-builder service and notifies the user; durable case data
+    remains in canonical vault, timeline, and calendar stores rather than a
+    parallel process-memory case object.
     """
     logger.info(f"📦 Eviction Defense received pack: {pack.pack_type.value}")
 
@@ -42,74 +44,32 @@ async def on_eviction_pack_received(pack: InfoPack):
     try:
         from app.services.eviction.case_builder import get_case_builder
 
-        case_builder = get_case_builder()
+        await get_case_builder()
 
-        # Initialize or update the eviction case with the pack data
-        case = case_builder.get_or_create_case(pack.user_id)
+        # Notify user that the eviction document was detected. Do not claim a
+        # durable case was built here; the pack is only a routing trigger.
+        from app.sdk.navigation.client import get_path
 
-        # Apply data from the pack
-        if pack.data.get("landlord_name"):
-            case.landlord_name = pack.data["landlord_name"]
+        notification = {
+            "title": "Eviction Document Detected",
+            "message": "We detected an eviction-related document. Check your response deadlines next.",
+            "level": "info",
+        }
+        deadlines_path = get_path("act_eviction_defense_calculate_deadlines")
+        if deadlines_path:
+            notification["action"] = {
+                "label": "Calculate deadlines",
+                "url": deadlines_path,
+            }
 
-        if pack.data.get("tenant_name"):
-            case.tenant_name = pack.data["tenant_name"]
-
-        if pack.data.get("property_address"):
-            case.property_address = pack.data["property_address"]
-
-        if pack.data.get("case_number"):
-            case.case_number = pack.data["case_number"]
-
-        if pack.data.get("hearing_date"):
-            case.hearing_date = pack.data["hearing_date"]
-
-        if pack.data.get("hearing_time"):
-            case.hearing_time = pack.data["hearing_time"]
-
-        if pack.data.get("court_location"):
-            case.court_location = pack.data["court_location"]
-
-        if pack.data.get("amount_claimed"):
-            case.amount_claimed = pack.data["amount_claimed"]
-
-        if pack.data.get("reason"):
-            case.eviction_reason = pack.data["reason"]
-
-        # Link the source document
-        if pack.source_document_id:
-            case.documents.append(
-                {
-                    "id": pack.source_document_id,
-                    "type": pack.data.get("document_type"),
-                    "added_at": pack.created_at.isoformat(),
-                }
-            )
-
-        # Calculate deadlines based on document type
-        from datetime import datetime, timedelta
-
-        if pack.pack_type == PackType.COURT_CASE and pack.data.get("hearing_date"):
-            # Answer is typically due before hearing
-            hearing = datetime.fromisoformat(pack.data["hearing_date"])
-            case.answer_deadline = (hearing - timedelta(days=3)).isoformat()
-
-        # Notify user that case was initialized
         await event_bus.publish(
             EventType.NOTIFICATION,
-            {
-                "title": "Eviction Case Detected",
-                "message": "We've started building your defense based on the uploaded document.",
-                "level": "info",
-                "action": {
-                    "label": "Review Case",
-                    "url": "/eviction/case",
-                },
-            },
+            notification,
             source="eviction_defense",
             user_id=pack.user_id,
         )
 
-        logger.info(f"✅ Eviction case initialized for user {pack.user_id}")
+        logger.info("✅ Eviction case builder initialized for user %s", pack.user_id[:8])
 
     except Exception as e:
         logger.error(f"Failed to process eviction pack: {e}")
@@ -124,16 +84,10 @@ async def on_eviction_update_received(update: ModuleUpdate):
         # Check if it's an eviction-related event
         event_type = update.data.get("event_type", "")
         if "eviction" in event_type.lower() or "court" in event_type.lower():
-            # Add to case timeline
-            try:
-                from app.services.eviction.case_builder import get_case_builder
-
-                case_builder = get_case_builder()
-                case = case_builder.get_case(update.user_id)
-                if case:
-                    case.timeline.append(update.data)
-            except Exception as e:
-                logger.error(f"Failed to add timeline event to case: {e}")
+            logger.debug(
+                "Eviction-related timeline update acknowledged for user %s; case projections read the canonical timeline store",
+                update.user_id[:8],
+            )
 
 
 # =============================================================================

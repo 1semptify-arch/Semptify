@@ -6,6 +6,7 @@ Tracks all document access, modifications, and security events.
 """
 
 import ipaddress
+import itertools
 import json
 import logging
 import os
@@ -216,10 +217,15 @@ class AuditEvent:
         }
 
 
+_SHARED_AUDIT_LOGGER_NAME = "semptify.audit"
+_INSTANCE_LOGGER_COUNTER = itertools.count(1)
+
+
 class AuditLogger:
     """Centralized audit logging system."""
 
     def __init__(self, log_file: str | None = None):
+        uses_shared_logger = log_file is None
         self.log_file = log_file or "logs/audit.log"
         self.events: list[AuditEvent] = []
         self.max_events = 10000  # Keep last 10k events in memory
@@ -227,20 +233,36 @@ class AuditLogger:
         # Ensure log directory exists
         os.makedirs(os.path.dirname(self.log_file), exist_ok=True)
 
+        if uses_shared_logger:
+            logger_name = _SHARED_AUDIT_LOGGER_NAME
+        else:
+            logger_name = f"{_SHARED_AUDIT_LOGGER_NAME}.instance.{next(_INSTANCE_LOGGER_COUNTER)}"
+
         # Setup audit logger
-        self.logger = logging.getLogger("semptify.audit")
+        self.logger = logging.getLogger(logger_name)
         self.logger.setLevel(logging.INFO)
+        self.logger.propagate = uses_shared_logger
 
-        # Create file handler
-        handler = logging.FileHandler(self.log_file)
-        handler.setLevel(logging.INFO)
+        log_path = os.path.abspath(self.log_file)
+        handler = next(
+            (
+                existing
+                for existing in self.logger.handlers
+                if isinstance(existing, logging.FileHandler) and os.path.abspath(existing.baseFilename) == log_path
+            ),
+            None,
+        )
+        if handler is None:
+            # Create file handler
+            handler = logging.FileHandler(self.log_file)
+            handler.setLevel(logging.INFO)
 
-        # Create formatter
-        formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-        handler.setFormatter(formatter)
+            # Create formatter
+            formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+            handler.setFormatter(formatter)
 
-        # Add handler to logger
-        self.logger.addHandler(handler)
+            # Add handler to logger
+            self.logger.addHandler(handler)
 
     def log_event(self, event: AuditEvent):
         """Log an audit event."""

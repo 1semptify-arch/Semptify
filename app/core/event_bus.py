@@ -235,6 +235,43 @@ class EventBus:
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
+    async def drain_background_tasks(self, timeout: float = 10.0) -> int:
+        """Wait for fire-and-forget subscriber tasks to reach quiescence.
+
+        Subscriber tasks can publish follow-on events, so this waits until the
+        tracked set is empty rather than awaiting only the first generation.
+        Tasks still running when the timeout expires are cancelled so shutdown
+        or test-loop teardown cannot strand their async resources. Returns the
+        number of tasks that had to be cancelled.
+        """
+        if timeout < 0:
+            raise ValueError("timeout must be non-negative")
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+
+        while self._background_tasks:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            tasks = tuple(self._background_tasks)
+            _done, pending = await asyncio.wait(tasks, timeout=remaining)
+            if pending:
+                break
+
+        overdue = tuple(task for task in tuple(self._background_tasks) if not task.done())
+        for task in overdue:
+            task.cancel()
+        if overdue:
+            await asyncio.gather(*overdue, return_exceptions=True)
+            self._background_tasks.difference_update(overdue)
+            logger.warning(
+                "Cancelled %d event subscriber task(s) after %.1fs drain timeout",
+                len(overdue),
+                timeout,
+            )
+        return len(overdue)
+
     def _remember_event(self, event: Event) -> None:
         """Store only receipt metadata in global history; never the live payload."""
         receipt = Event(

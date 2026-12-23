@@ -150,6 +150,23 @@ Sarah Johnson, Tenant
 
 
 @pytest.fixture
+def receipt_text():
+    """Sample payment receipt."""
+    return """RENT RECEIPT
+
+Date: January 3, 2025
+Receipt #: 2025-0103
+
+RECEIVED FROM: David Chen
+
+Amount Paid: $1,350.00
+Payment Method: Check
+
+Thank you for your payment.
+"""
+
+
+@pytest.fixture
 def writ_text():
     """Sample writ of restitution (most urgent)."""
     return """DISTRICT COURT
@@ -445,6 +462,30 @@ class TestPlainEnglish:
             or "respond" in result.plain_english_explanation.lower()
             or "court" in result.plain_english_explanation.lower()
         )
+
+    @pytest.mark.asyncio
+    async def test_receipt_explanation_uses_precourt_record_language(self, intelligence_service, receipt_text):
+        """Receipt explanation must use documentation language, not courtroom-weight terms."""
+        result = await intelligence_service.analyze(receipt_text, "receipt.pdf")
+
+        assert result.document_type == DocumentType.RECEIPT
+        explanation = result.to_dict()["understanding"]["plain_english"].lower()
+        assert "dated record" in explanation
+        assert "paper trail" in explanation
+        for banned in ("proof", "prove", "proven", "evidence"):
+            assert banned not in explanation
+
+    @pytest.mark.asyncio
+    async def test_receipt_summary_uses_precourt_record_language(self, intelligence_service, receipt_text):
+        """Serialized receipt summary must use recordkeeping language, not courtroom-weight terms."""
+        result = await intelligence_service.analyze(receipt_text, "receipt.pdf")
+
+        assert result.document_type == DocumentType.RECEIPT
+        summary = result.to_dict()["understanding"]["summary"].lower()
+        assert "rent records" in summary
+        assert "paper trail" in summary
+        for banned in ("proof", "prove", "proven", "evidence"):
+            assert banned not in summary
 
     @pytest.mark.asyncio
     async def test_writ_has_urgent_explanation(self, intelligence_service, writ_text):

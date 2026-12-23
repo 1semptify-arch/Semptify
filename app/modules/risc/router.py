@@ -25,8 +25,8 @@ import logging
 import time
 
 import httpx
+import jwt
 from fastapi import APIRouter, HTTPException, Request, Response
-from jose import JWTError, jwt
 
 logger = logging.getLogger(__name__)
 
@@ -75,9 +75,18 @@ async def _verify_risc_token(token: str, audience: str) -> dict:
     """
     try:
         jwks = await _get_google_jwks()
+        header = jwt.get_unverified_header(token)
+        kid = header.get("kid")
+        signing_key = None
+        for jwk in jwt.PyJWKSet.from_dict(jwks).keys:
+            if jwk.key_id == kid:
+                signing_key = jwk.key
+                break
+        if signing_key is None:
+            raise jwt.PyJWTError("No matching Google RISC signing key")
         payload = jwt.decode(
             token,
-            jwks,
+            signing_key,
             algorithms=["RS256"],
             audience=audience,
             issuer=_GOOGLE_RISC_ISSUER,
@@ -92,7 +101,7 @@ async def _verify_risc_token(token: str, audience: str) -> dict:
                 raise HTTPException(status_code=400, detail="RISC token expired")
 
         return payload
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         logger.warning("RISC token verification failed: %s", exc)
         raise HTTPException(status_code=400, detail="Invalid RISC token")
 

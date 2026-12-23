@@ -21,6 +21,10 @@ os.environ["ADMIN_PIN"] = "TEST-PIN"
 # Tests exercise every tier (research, dev, admin, etc.); set development so all
 # product tiers are registered by app/main.py.
 os.environ["SEMPTIFY_ENV"] = "development"
+# local_dev disables the embedding model; retrieval/explanation tests need the
+# real all-MiniLM-L6-v2 path, so opt into the semantic variant of local_dev
+# (everything else stays minimal — no brain/positronic extras).
+os.environ["LOAD_PROFILE"] = "local_dev_semantic"
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.cookie_auth import sign_user_id  # noqa: E402
@@ -119,6 +123,15 @@ async def setup_test_database(tmp_path):
     await close_db()
 
 
+@pytest.fixture(scope="function", autouse=True)
+async def drain_event_bus_tasks(setup_test_database):
+    """Let fire-and-forget event subscribers finish before DB/loop teardown."""
+    yield
+    from app.core.event_bus import event_bus
+
+    await event_bus.drain_background_tasks(timeout=10.0)
+
+
 @pytest.fixture
 async def client() -> AsyncGenerator[AsyncClient, None]:
     """Create async test client."""
@@ -175,6 +188,12 @@ async def authenticated_client() -> AsyncGenerator[AsyncClient, None]:
             connected_providers="google_drive",
         )
         session.add(storage_config)
+
+        # Mirror first-login provisioning: capability-gated routers fail closed
+        # for authenticated users with no user_capabilities rows.
+        from app.core.capabilities import seed_capability_defaults
+
+        await seed_capability_defaults(test_uid, "user", session)
 
         await session.commit()
 

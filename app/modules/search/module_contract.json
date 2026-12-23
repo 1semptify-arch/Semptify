@@ -1,14 +1,34 @@
 {
   "module_name": "Search",
-  "layout": "app/modules/search/ — 7 registered function groups (search_global, search_advanced, search_suggestions, search_statistics, search_index_document, search_remove_from_index, search_quick). Derived record: page layout not yet described.",
+  "layout": "app/modules/search/ — 4 registered function groups (search_global, search_advanced, search_suggestions, search_quick). Metadata-only zero-possession search; no server-side document-content index.",
   "inputs": [
     {
-      "name": "document_id",
+      "name": "date_from",
       "type": "field",
-      "required": true
+      "required": false
+    },
+    {
+      "name": "date_to",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "file_types",
+      "type": "field",
+      "required": false
     },
     {
       "name": "limit",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "offset",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "operator",
       "type": "field",
       "required": false
     },
@@ -23,6 +43,11 @@
       "required": false
     },
     {
+      "name": "tags",
+      "type": "field",
+      "required": false
+    },
+    {
       "name": "user_id",
       "type": "field",
       "required": true
@@ -30,38 +55,66 @@
   ],
   "input_audit": [
     {
-      "input_name": "document_id",
+      "input_name": "date_from",
       "source": "other",
-      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+      "note": "Optional metadata date filter."
+    },
+    {
+      "input_name": "date_to",
+      "source": "other",
+      "note": "Optional metadata date filter."
+    },
+    {
+      "input_name": "file_types",
+      "source": "other",
+      "note": "Optional metadata file-type filter."
     },
     {
       "input_name": "limit",
       "source": "other",
-      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+      "note": "Optional result limit."
+    },
+    {
+      "input_name": "offset",
+      "source": "other",
+      "note": "Optional result offset."
+    },
+    {
+      "input_name": "operator",
+      "source": "other",
+      "note": "Optional metadata query operator."
     },
     {
       "input_name": "q",
-      "source": "other",
-      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+      "source": "typed",
+      "note": "Tenant-entered search query."
     },
     {
       "input_name": "search_type",
       "source": "other",
-      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+      "note": "Optional search type; only metadata is supported."
+    },
+    {
+      "input_name": "tags",
+      "source": "other",
+      "note": "Optional metadata tag filter."
     },
     {
       "input_name": "user_id",
       "source": "other",
-      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+      "note": "Authenticated owner identity used to scope the tenant vault manifest."
     }
   ],
   "preview_state": null,
   "review_state": null,
   "output_type": "other",
-  "output_how": "Registered function groups return named outputs (document_count, document_id, index_stats, indexed, removed, results, suggestions, total) via the module's routes/services.",
+  "output_how": "Registered function groups return named outputs (content_search, error?, metadata_only, query, results, search_time, suggestions, total) via the module's routes/services.",
   "output_where": "app.modules.search function outputs",
-  "output_why": "Serves the Search functions declared in its FunctionGroupContracts.",
-  "process_description": "CANONICAL global search across all of the tenant's documents. Returns results grouped by category (documents, timeline, contacts). Used by the tenant search bar. CANONICAL advanced search with type filtering. Supports full_text, metadata, content, and hybrid search modes. Used by the advanced search page. CANONICAL search suggestions for autocomplete. Returns partial matches as the user types. Used by the search bar's typeahead. CANONICAL search index statistics. Returns index size, document count, and last indexed timestamp. Admin-only. CANONICAL index a document for search. Called after document processing to add the document's text and metadata to the search index. CANONICAL remove a document from the search index. Called when a document is deleted from the vault. CANONICAL quick search for lightweight queries. Returns top results without full ranking. Used by the sidebar search.",
-  "process_context": "Derived record. Invoked via the search module's registered routes and dependencies.",
-  "narrative_events": []
+  "output_why": "Serves the Search functions declared in its FunctionGroupContracts without copying tenant document content into server memory.",
+  "process_description": "CANONICAL global search across the tenant's record. Document results are metadata-only and read on demand from the tenant's own vault manifest; results are grouped by category (documents, timeline, contacts, law library). Used by the tenant search bar. CANONICAL advanced metadata-only document search scoped by the hidden user_id supplied through authenticated session context. Public query inputs are q plus optional search_type, operator, comma-separated file_types/tags, date_from/date_to, limit, and offset. Dates must be provided together as YYYY-MM-DD inclusive UTC calendar-day bounds. Only search_type=metadata and the operators 'and', 'or', and 'phrase' are supported; content modes and unsupported operators are rejected explicitly under the zero-possession boundary. Successful searches return results, total, query echo, search_time, metadata_only, and content_search. Fallback failure responses return error with empty results, total, and metadata_only. Used by the advanced search page. CANONICAL metadata-derived search suggestions for autocomplete. Suggestions come from current filenames, document types, and tags in the tenant's vault manifest; previous tenant queries are not stored server-side. Used by the search bar's typeahead. CANONICAL quick search for lightweight queries. Returns top metadata-only document matches plus timeline, contact, and law results without a server-side document-content index. Used by the sidebar search.",
+  "process_context": "Invoked via the search module's registered routes and dependencies. Document bytes, extracted text, summaries, and prior tenant queries are not indexed or retained server-side; document matching reads the tenant-owned vault.db manifest on demand.",
+  "narrative_events": [],
+  "derivation_freeze": {
+    "layout": "Hand-polished to state the metadata-only zero-possession boundary alongside the registered-group layout; the generated layout placeholder cannot express that architectural constraint."
+  }
 }

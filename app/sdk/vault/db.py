@@ -21,8 +21,9 @@ shared server to run them centrally.
 
 Encryption at rest is an open decision — no SQLCipher assumed.
 
-Dependency envelope matches client.py: stdlib + ``app.core.vault_paths`` +
-the storage provider. No FastAPI, SQLAlchemy, middleware, or navigation.
+Dependency envelope follows client.py's isolation rule: stdlib + lightweight
+``app.core`` path/log-redaction utilities + the storage provider. No FastAPI,
+SQLAlchemy, middleware, navigation, or app config.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.core.log_redaction import safe_exception_log_details
 from app.core.vault_paths import SYSTEM_FOLDER, VAULT_DB_FILE
 from app.sdk.vault.errors import VaultError
 
@@ -216,13 +218,13 @@ async def _create_remote_if_missing(storage, local: Path) -> bool:
         except Exception as exc:
             logger.warning(
                 "vault.db creation upload failed and remote state could not be inspected: %s",
-                exc,
+                safe_exception_log_details(exc),
             )
             raise upload_exc
         if _sha256(written) == candidate_hash:
             logger.warning(
                 "vault.db creation upload raised after the bytes landed; treating it as committed: %s",
-                upload_exc,
+                safe_exception_log_details(upload_exc),
             )
             return True
         raise VaultDbConflictError(
@@ -233,7 +235,7 @@ async def _create_remote_if_missing(storage, local: Path) -> bool:
     except Exception as exc:
         logger.warning(
             "vault.db creation was acknowledged but post-write verification failed: %s",
-            exc,
+            safe_exception_log_details(exc),
         )
         return True
     if _sha256(written) != candidate_hash:
@@ -277,7 +279,7 @@ async def _replace_remote_if_unchanged(storage, local: Path, original: bytes, op
             logger.warning(
                 "vault.db %s upload failed and remote state could not be inspected: %s",
                 operation,
-                exc,
+                safe_exception_log_details(exc),
             )
             raise upload_exc
         written_hash = _sha256(written)
@@ -285,7 +287,7 @@ async def _replace_remote_if_unchanged(storage, local: Path, original: bytes, op
             logger.warning(
                 "vault.db %s upload raised after the bytes landed; treating it as committed: %s",
                 operation,
-                upload_exc,
+                safe_exception_log_details(upload_exc),
             )
             return
         if written_hash != original_hash:
@@ -300,7 +302,7 @@ async def _replace_remote_if_unchanged(storage, local: Path, original: bytes, op
         logger.warning(
             "vault.db %s was acknowledged but post-write verification failed: %s",
             operation,
-            exc,
+            safe_exception_log_details(exc),
         )
         return
     if _sha256(written) != candidate_hash:

@@ -368,15 +368,12 @@ class OCRService:
     async def _extract_pdf_text(self, file_bytes: bytes) -> OCRResult:
         """Extract text from text-based PDFs."""
         try:
-            import PyPDF2
+            import pypdf
         except ImportError:
-            try:
-                import pypdf as PyPDF2
-            except ImportError:
-                return OCRResult(text="", method="pdf_text", metadata={"error": "PyPDF2/pypdf not installed"})
+            return OCRResult(text="", method="pdf_text", metadata={"error": "pypdf not installed"})
 
         try:
-            pdf_reader = PyPDF2.PdfReader(io.BytesIO(file_bytes))
+            pdf_reader = pypdf.PdfReader(io.BytesIO(file_bytes))
             text_parts = []
 
             for page in pdf_reader.pages:
@@ -406,7 +403,7 @@ class OCRService:
         return {
             "azure_available": self.azure_available,
             "tesseract_available": self.tesseract_available,
-            "pdf_text_available": True,  # Always available with PyPDF2
+            "pdf_text_available": True,  # Always available with pypdf
             "best_method": "azure"
             if self.azure_available
             else ("tesseract" if self.tesseract_available else "pdf_text"),

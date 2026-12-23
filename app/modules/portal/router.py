@@ -19,6 +19,8 @@ from app.modules.portal.service import (
     get_portal_catalog,
     get_service,
     get_sitemap_entries,
+    project_portal_service,
+    resolve_portal_access,
 )
 from app.modules.portal.toolbox import toolbox
 
@@ -31,37 +33,24 @@ seo_router = APIRouter(tags=["SEO"])
 
 
 @router.get("/services")
-async def list_portal_services():
-    """List all visible portal services, grouped by category.
+async def list_portal_services(request: Request):
+    """List visible portal services in the Public/Members access groups.
 
-    Public endpoint — no auth required. Used by the portal page
-    to render the services catalog.
+    Public endpoint — no auth required. Connection state only chooses which
+    truthful CTA each service row carries; it never hides public information.
     """
-    catalog = get_portal_catalog()
-    return catalog
+    access = await resolve_portal_access(request)
+    return get_portal_catalog(access)
 
 
 @router.get("/services/{service_id}")
-async def get_portal_service(service_id: str):
-    """Get a single portal service by ID.
-
-    Public endpoint — no auth required.
-    """
+async def get_portal_service(service_id: str, request: Request):
+    """Get one portal service with the truthful CTA for this visitor."""
     service = get_service(service_id)
     if not service:
         raise HTTPException(status_code=404, detail=f"Unknown service: {service_id}")
-    return {
-        "id": service.id,
-        "name": service.name,
-        "short_description": service.short_description,
-        "cta_label": service.cta_label,
-        "cta_path": service.cta_path,
-        "icon": service.icon,
-        "category": service.category,
-        "order": service.order,
-        "requires_auth": service.requires_auth,
-        "description_long": service.description_long,
-    }
+    access = await resolve_portal_access(request)
+    return project_portal_service(service, access)
 
 
 @router.get("/toolbox")

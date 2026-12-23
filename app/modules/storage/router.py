@@ -19,6 +19,8 @@ import json
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
+from html import escape
+from html import escape as html_escape
 from urllib.parse import urlencode
 
 import httpx
@@ -45,7 +47,9 @@ except ImportError:
 from app.core.config import get_settings
 from app.core.cookie_auth import set_auth_cookie, verify_user_id
 from app.core.database import get_db
+from app.core.id_gen import make_id
 from app.core.key_derivation import current_key_version, decrypt_value, encrypt_value
+from app.core.log_redaction import safe_exception_log_details
 from app.core.navigation import navigation
 from app.core.security import (
     invalidate_function_access_tokens,
@@ -88,6 +92,32 @@ def _get_settings():
     return get_settings()
 
 
+def _safe_return_to_path(return_to: str | None) -> str | None:
+    """Return only same-site application paths for post-reconnect landing."""
+    if not return_to:
+        return None
+    if not return_to.startswith("/") or return_to.startswith("//"):
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in return_to):
+        return None
+    return return_to
+
+
+def _oauth_error_url(provider: str, message: str, return_to: str | None = None) -> str:
+    """Build the reconnect-picker error URL without dropping return context."""
+    providers_stage = navigation.get_stage("providers")
+    providers_path = providers_stage.path if providers_stage else "/storage/providers"
+    params = {
+        "error": "oauth_callback_failed",
+        "provider": provider,
+        "message": message,
+    }
+    safe_return_to = _safe_return_to_path(return_to)
+    if safe_return_to:
+        params["return_to"] = safe_return_to
+    return providers_path + "?" + urlencode(params)
+
+
 # ============================================================================
 # OAuth Configuration
 # ============================================================================
@@ -124,6 +154,116 @@ OAUTH_STATE_TIMEOUT_MINUTES = 15  # OAuth state TTL in minutes
 # relationships need. 'admin' is deliberately NOT mintable through OAuth: it
 # is ops-level access, minted server-side only (never via a URL parameter).
 MINTABLE_ROLES = {"tenant", "user", "advocate", "legal"}
+
+OAUTH_INITIATION_ERROR_MESSAGE = "Storage connection could not be started. Please try again."
+OAUTH_CALLBACK_ERROR_MESSAGE = "Storage connection failed. Please try connecting again."
+OAUTH_CALLBACK_TOKEN_EXCHANGE_MESSAGE = "The storage provider could not complete the connection. Please try again."
+OAUTH_CALLBACK_IDENTITY_MESSAGE = "The storage account could not be verified. Please try again."
+_OAUTH_CALLBACK_TRUSTED_BAD_REQUEST_MESSAGES = frozenset(
+    {
+        "Invalid or expired state. Please try connecting your storage again.",
+        "Session expired. Please try connecting your storage again.",
+    }
+)
+_PROVIDER_ERROR_MESSAGES_BY_CODE = {
+    "oauth_initiation_failed": frozenset({OAUTH_INITIATION_ERROR_MESSAGE}),
+    "oauth_callback_failed": frozenset(
+        {
+            OAUTH_CALLBACK_ERROR_MESSAGE,
+            OAUTH_CALLBACK_TOKEN_EXCHANGE_MESSAGE,
+            OAUTH_CALLBACK_IDENTITY_MESSAGE,
+        }
+        | _OAUTH_CALLBACK_TRUSTED_BAD_REQUEST_MESSAGES
+    ),
+}
+
+
+def _oauth_provider_label(provider: str) -> str:
+    """Return a finite provider label safe to reflect in an error redirect."""
+    return provider if provider in OAUTH_CONFIGS else "unknown"
+
+
+def _sanitize_provider_error_info(error_info: dict | None) -> dict[str, str] | None:
+    """Reduce provider-page error details to finite values safe to render or log."""
+    if not error_info:
+        return None
+
+    raw_code = error_info.get("code")
+    code = raw_code if isinstance(raw_code, str) and raw_code in _PROVIDER_ERROR_MESSAGES_BY_CODE else "unknown"
+
+    raw_message = error_info.get("message")
+    allowed_messages = _PROVIDER_ERROR_MESSAGES_BY_CODE.get(code, frozenset())
+    if isinstance(raw_message, str) and raw_message in allowed_messages:
+        message = raw_message
+    elif code == "oauth_initiation_failed":
+        message = OAUTH_INITIATION_ERROR_MESSAGE
+    else:
+        message = OAUTH_CALLBACK_ERROR_MESSAGE
+
+    raw_provider = error_info.get("provider")
+    provider = _oauth_provider_label(raw_provider) if isinstance(raw_provider, str) else "unknown"
+
+    return {"code": code, "message": message, "provider": provider}
+
+
+def _oauth_error_redirect_response(provider: str, error_code: str, message: str) -> HTMLResponse:
+    """Return the browser redirect contract for OAuth flow failures.
+
+    Only stable error codes, finite provider labels, and trusted/static messages
+    are placed in the URL. ``json.dumps`` keeps the target safely quoted in the
+    JavaScript redirect without reflecting attacker-controlled characters.
+    """
+    providers_path = navigation.get_stage("providers").path
+    error_url = (
+        providers_path
+        + "?"
+        + urlencode(
+            {
+                "error": error_code,
+                "provider": _oauth_provider_label(provider),
+                "message": message,
+            }
+        )
+    )
+    js_target = json.dumps(error_url)
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="UTF-8">
+        <title>Redirecting...</title>
+    </head>
+    <body>
+        <script>
+            if (window.top !== window.self) {{
+                window.top.location.href = {js_target};
+            }} else {{
+                window.location.href = {js_target};
+            }}
+        </script>
+        <p>Redirecting...</p>
+    </body>
+    </html>
+    """
+    return HTMLResponse(content=html_content)
+
+
+def _oauth_callback_public_message(exc: HTTPException) -> str:
+    """Map callback HTTPException details to finite user-safe messages."""
+    detail = exc.detail
+    if not isinstance(detail, dict):
+        return OAUTH_CALLBACK_ERROR_MESSAGE
+
+    error_code = detail.get("error")
+    detail_message = detail.get("message")
+    if error_code == "bad_request" and detail_message in _OAUTH_CALLBACK_TRUSTED_BAD_REQUEST_MESSAGES:
+        return str(detail_message)
+    if error_code == "token_exchange_failed":
+        return OAUTH_CALLBACK_TOKEN_EXCHANGE_MESSAGE
+    if error_code in {"oauth_identity_failed", "oauth_identity_missing_subject"}:
+        return OAUTH_CALLBACK_IDENTITY_MESSAGE
+    return OAUTH_CALLBACK_ERROR_MESSAGE
+
 
 # ============================================================================
 # Session Status Endpoint - For Returning User Auto-Reconnect (SSOT)
@@ -299,7 +439,12 @@ async def refresh_access_token(
                 return None
 
             if response.status_code != 200:
-                logger.error(f"Token refresh failed for {provider}: {response.status_code} - {response.text}")
+                logger.error(
+                    "Token refresh failed for %s: error_id=%s http_status=%s",
+                    provider,
+                    make_id("err"),
+                    response.status_code,
+                )
                 return None
 
             token_data = response.json()
@@ -328,7 +473,11 @@ async def refresh_access_token(
             }
 
     except Exception as e:
-        logger.error(f"Token refresh error for {provider}: {e}")
+        logger.error(
+            "Token refresh error for %s: %s",
+            provider,
+            safe_exception_log_details(e),
+        )
         return None
 
 
@@ -659,9 +808,11 @@ async def storage_entry(
     """
     # Build reconnect URL with return_to if provided
     if _verified_cookie_user_id(semptify_uid):
-        reconnect_url = "/storage/reconnect"
-        if return_to:
-            reconnect_url = f"/storage/reconnect?return_to={return_to}"
+        reconnect_path = navigation.get_reconnect_flow()
+        reconnect_url = reconnect_path
+        safe_return_to = _safe_return_to_path(return_to)
+        if safe_return_to:
+            reconnect_url = f"{reconnect_path}?{urlencode({'return_to': safe_return_to})}"
         return ssot_redirect(reconnect_url, context="storage_entry reconnect")
 
     # No cookie - send to onboarding start (NOT provider selection)
@@ -912,12 +1063,12 @@ async def list_providers(
     # Build error info for display
     error_info = None
     if error:
-        error_info = {
-            "code": error,
-            "message": message or "Authentication failed. Please try again.",
-            "provider": provider or "unknown",
-        }
-        logger.warning(f"OAuth error displayed: {error} - {message} (provider: {provider})")
+        error_info = _sanitize_provider_error_info({"code": error, "message": message, "provider": provider})
+        logger.warning(
+            "OAuth error displayed: error_code=%s provider=%s",
+            error_info["code"],
+            error_info["provider"],
+        )
 
     # Return HTML page
     return HTMLResponse(content=_generate_providers_html(verified_user_id, role, from_source, return_to, error_info))
@@ -989,14 +1140,18 @@ def _generate_providers_html(
 
     # Build error display HTML if there was an OAuth error
     error_html = ""
+    error_info = _sanitize_provider_error_info(error_info)
     if error_info:
+        safe_message = escape(error_info["message"], quote=True)
+        safe_code = escape(error_info["code"], quote=True)
+        safe_provider = escape(error_info["provider"], quote=True)
         error_html = f"""
         <div class="error-banner" id="error-banner">
             <div class="error-icon">◆</div>
             <div class="error-content">
                 <div class="error-title">Connection Failed</div>
-                <div class="error-message">{error_info.get("message", "Authentication failed. Please try again.")}</div>
-                <div class="error-debug" style="display: none;">Error code: {error_info.get("code", "unknown")} | Provider: {error_info.get("provider", "unknown")}</div>
+                <div class="error-message">{safe_message}</div>
+                <div class="error-debug" style="display: none;">Error code: {safe_code} | Provider: {safe_provider}</div>
             </div>
             <button class="error-close" onclick="document.getElementById('error-banner').style.display='none'">×</button>
         </div>
@@ -1514,12 +1669,13 @@ async def initiate_oauth(
 
         # Generate state for CSRF and persist to DB.
         state = secrets.token_urlsafe(32)
+        safe_return_to = _safe_return_to_path(return_to)
         oauth_state_row = OAuthState(
             id=state,
             provider=provider,
             role=role,
             existing_uid=existing_uid,
-            return_to=return_to,
+            return_to=safe_return_to,
             created_at=utc_now(),
             expires_at=utc_now() + timedelta(minutes=OAUTH_STATE_TIMEOUT_MINUTES),
         )
@@ -1570,12 +1726,19 @@ async def initiate_oauth(
         auth_url = f"{config['auth_url']}?{urlencode(params)}"
         # External OAuth URLs are exempt from SSOT (they're not app navigation)
         return RedirectResponse(url=auth_url, status_code=302)
-    except Exception as e:
-        logger.error(f"DEBUG: Exception in initiate_oauth: {e}")
-        import traceback
-
-        traceback.print_exc()
+    except HTTPException:
         raise
+    except Exception as exc:
+        logger.error(
+            "OAuth initiation unexpected error for provider=%s endpoint=oauth_initiation %s",
+            _oauth_provider_label(provider),
+            safe_exception_log_details(exc),
+        )
+        return _oauth_error_redirect_response(
+            provider=provider,
+            error_code="oauth_initiation_failed",
+            message=OAUTH_INITIATION_ERROR_MESSAGE,
+        )
 
 
 @router.get("/callback/{provider}")
@@ -1597,6 +1760,7 @@ async def oauth_callback(
     - Vault-setup routing for users whose vault was never created (gate check)
     - return_to restoration for mid-task expiry
     """
+    state_return_to = None
     try:
         # Clean up any old states first.
         await _cleanup_expired_states(db)
@@ -1620,6 +1784,8 @@ async def oauth_callback(
                     "redirect_url": providers_path,
                 },
             )
+
+        state_return_to = _safe_return_to_path(state_row.return_to)
 
         if state_row.provider != provider:
             raise HTTPException(status_code=400, detail="Provider mismatch")
@@ -1646,7 +1812,7 @@ async def oauth_callback(
             "provider": state_row.provider,
             "role": state_row.role,
             "existing_uid": state_row.existing_uid,
-            "return_to": state_row.return_to,
+            "return_to": state_return_to,
         }
 
         # Build callback URL (use PUBLIC_BASE_URL if set)
@@ -1822,7 +1988,8 @@ async def oauth_callback(
         await _mark_gate(db, user_id, "storage_connected")
 
         # Seed capability defaults for this user if not already seeded.
-        # Safe to call on every login — only inserts missing rows.
+        # Safe to call on every login — only inserts missing rows and never
+        # reactivates an inactive revocation tombstone.
         # Use a nested transaction to prevent permission errors from affecting the main flow.
         try:
             from app.core.capabilities import seed_capability_defaults
@@ -1893,9 +2060,10 @@ async def oauth_callback(
 
         # Use HTML meta refresh so cookies are committed before navigation.
         # 302 redirects can race with Set-Cookie processing in some browsers.
+        landing_html = html_escape(landing, quote=True)
         html_content = f"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8">
-<meta http-equiv="refresh" content="0;url={landing}">
+<meta http-equiv="refresh" content="0;url={landing_html}">
 <title>Redirecting...</title>
 </head><body><p>Redirecting to your dashboard...</p></body></html>"""
 
@@ -1910,31 +2078,19 @@ async def oauth_callback(
 
         return response
     except HTTPException as exc:
-        message = "Storage connection failed. Please try connecting again."
-        if isinstance(exc.detail, dict) and exc.detail.get("message"):
-            message = str(exc.detail.get("message"))
-        elif isinstance(exc.detail, str) and exc.detail:
-            message = exc.detail
+        provider_status = None
+        if isinstance(exc.detail, dict):
+            raw_provider_status = exc.detail.get("provider_status")
+            provider_status = raw_provider_status if isinstance(raw_provider_status, int) else None
 
         logger.warning(
-            "OAuth callback HTTP error for provider=%s path=%s detail=%s",
-            provider,
-            request.url.path,
-            exc.detail,
+            "OAuth callback HTTP error for provider=%s endpoint=oauth_callback status_code=%s detail_type=%s provider_status=%s",
+            _oauth_provider_label(provider),
+            exc.status_code,
+            type(exc.detail).__name__,
+            provider_status,
         )
-        providers_stage = navigation.get_stage("providers")
-        providers_path = providers_stage.path if providers_stage else "/storage/providers"
-        error_url = (
-            providers_path
-            + "?"
-            + urlencode(
-                {
-                    "error": "oauth_callback_failed",
-                    "provider": provider,
-                    "message": message,
-                }
-            )
-        )
+        error_url = _oauth_error_url(_oauth_provider_label(provider), _oauth_callback_public_message(exc), state_return_to)
 
         # Use JavaScript redirect to avoid cross-origin blocking
         html_content = f"""
@@ -1958,27 +2114,12 @@ async def oauth_callback(
         """
         return HTMLResponse(content=html_content)
     except Exception as exc:
-        error_msg = str(exc)
-        logger.exception(
-            "OAuth callback unexpected error for provider=%s path=%s error=%s",
-            provider,
-            request.url.path,
-            error_msg,
-            exc_info=True,
+        logger.error(
+            "OAuth callback unexpected error for provider=%s endpoint=oauth_callback %s",
+            _oauth_provider_label(provider),
+            safe_exception_log_details(exc),
         )
-        providers_stage = navigation.get_stage("providers")
-        providers_path = providers_stage.path if providers_stage else "/storage/providers"
-        error_url = (
-            providers_path
-            + "?"
-            + urlencode(
-                {
-                    "error": "oauth_callback_failed",
-                    "provider": provider,
-                    "message": f"Error: {error_msg}",
-                }
-            )
-        )
+        error_url = _oauth_error_url(_oauth_provider_label(provider), OAUTH_CALLBACK_ERROR_MESSAGE, state_return_to)
 
         # Use JavaScript redirect to avoid cross-origin blocking
         html_content = f"""
@@ -2049,19 +2190,12 @@ async def _exchange_code(provider: str, code: str, redirect_uri: str) -> dict:
             raise HTTPException(status_code=400, detail="Provider not implemented")
 
         if response.status_code != 200:
-            provider_error = "token_exchange_failed"
-            try:
-                payload = response.json()
-                provider_error = payload.get("error_description") or payload.get("error") or provider_error
-            except Exception:
-                if response.text:
-                    provider_error = response.text[:200]
-
             raise HTTPException(
                 status_code=400,
                 detail={
                     "error": "token_exchange_failed",
-                    "message": f"Token exchange failed for {provider}: {provider_error}",
+                    "message": OAUTH_CALLBACK_TOKEN_EXCHANGE_MESSAGE,
+                    "provider_status": response.status_code,
                 },
             )
 

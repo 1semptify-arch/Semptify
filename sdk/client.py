@@ -1,7 +1,7 @@
 """
 Semptify SDK - Main Client
 
-Unified client for all Semptify API operations.
+Unified client for Semptify API operations.
 """
 
 from typing import Any
@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from .auth import AuthClient, UserInfo
+from .base import AUTH_COOKIE_NAME, user_id_from_signed_cookie, validate_signed_cookie
 from .briefcase import BriefcaseClient
 from .complaints import ComplaintClient
 from .copilot import CopilotClient
@@ -21,27 +22,21 @@ class SemptifyClient:
     """
     Main Semptify SDK client.
 
-    Provides unified access to all Semptify API services.
+    Authentication uses the server-issued signed ``semptify_uid`` cookie.
+    OAuth itself is a browser redirect flow; this client never fabricates or
+    signs identity cookies locally.
 
     Example:
         ```python
         from sdk import SemptifyClient
 
-        # Initialize client
-        client = SemptifyClient("http://localhost:8000")
+        client = SemptifyClient(
+            "http://localhost:8000",
+            signed_cookie="<user_id>.<server-issued-signature>",
+        )
 
-        # Authenticate via OAuth
-        auth_url = client.auth.get_auth_url("google")
-        # ... user completes OAuth flow ...
-        client.auth.complete_oauth("google", code)
-
-        # Upload a document
         doc = client.documents.upload("lease.pdf")
-
-        # Get AI analysis
         analysis = client.copilot.analyze_case()
-
-        # Check deadlines
         deadlines = client.timeline.get_deadlines()
         ```
     """
@@ -52,20 +47,27 @@ class SemptifyClient:
         api_key: str | None = None,
         timeout: float = 30.0,
         user_id: str | None = None,
+        signed_cookie: str | None = None,
     ):
         """
         Initialize the Semptify client.
 
         Args:
             base_url: Base URL of the Semptify API
-            api_key: Optional API key for authentication
+            api_key: Optional legacy bearer session id; not a general-purpose
+                API key and not a substitute for storage OAuth
             timeout: Request timeout in seconds
-            user_id: Optional user ID for multi-user scenarios
+            user_id: Optional non-authenticating user metadata
+            signed_cookie: Server-issued ``semptify_uid`` value in
+                ``<user_id>.<signature>`` form
         """
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
         self.user_id = user_id
+        self.signed_cookie = validate_signed_cookie(signed_cookie)
+        if self.signed_cookie:
+            self.user_id = user_id_from_signed_cookie(self.signed_cookie)
 
         # Initialize HTTP clients
         self._client: httpx.Client | None = None
@@ -93,6 +95,12 @@ class SemptifyClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
+    def _get_cookies(self) -> dict[str, str]:
+        """Get the signed auth cookie, never a raw user id."""
+        if self.signed_cookie:
+            return {AUTH_COOKIE_NAME: self.signed_cookie}
+        return {}
+
     @property
     def client(self) -> httpx.Client:
         """Get or create the sync HTTP client."""
@@ -101,6 +109,7 @@ class SemptifyClient:
                 base_url=self.base_url,
                 headers=self._get_headers(),
                 timeout=self.timeout,
+                cookies=self._get_cookies(),
                 follow_redirects=True,
             )
         return self._client
@@ -113,9 +122,39 @@ class SemptifyClient:
                 base_url=self.base_url,
                 headers=self._get_headers(),
                 timeout=self.timeout,
+                cookies=self._get_cookies(),
                 follow_redirects=True,
             )
         return self._async_client
+
+    def set_signed_cookie(self, signed_cookie: str | None) -> None:
+        """Set or clear the server-issued signed authentication cookie."""
+        validated = validate_signed_cookie(signed_cookie)
+        self.signed_cookie = validated
+        if validated:
+            self.user_id = user_id_from_signed_cookie(validated)
+
+        for client in (self._client, self._async_client):
+            if client is None:
+                continue
+            client.cookies.delete(AUTH_COOKIE_NAME)
+            if validated:
+                client.cookies.set(AUTH_COOKIE_NAME, validated, path="/")
+
+        for service in (
+            self._auth,
+            self._documents,
+            self._timeline,
+            self._copilot,
+            self._complaints,
+            self._briefcase,
+            self._vault,
+        ):
+            if service is None:
+                continue
+            service.signed_cookie = validated
+            if validated:
+                service.user_id = self.user_id
 
     def _create_service_client(self, client_class):
         """Create a service client with shared HTTP client."""
@@ -123,6 +162,7 @@ class SemptifyClient:
         instance.base_url = self.base_url
         instance.timeout = self.timeout
         instance.user_id = self.user_id
+        instance.signed_cookie = self.signed_cookie
         instance._client = None
         instance._async_client = None
         # Share the HTTP clients
@@ -174,7 +214,7 @@ class SemptifyClient:
 
     @property
     def vault(self) -> VaultClient:
-        """Vault (secure storage) service client."""
+        """Vault document service client."""
         if self._vault is None:
             self._vault = self._create_service_client(VaultClient)
         return self._vault
@@ -184,19 +224,17 @@ class SemptifyClient:
         """Get the current authenticated user."""
         return self._current_user
 
-    def login(self, provider: str, code: str) -> UserInfo:
+    def login(self, provider: str, code: str, state: str) -> UserInfo:
         """
-        Complete OAuth login.
+        Complete OAuth login from an unconsumed callback code/state pair.
 
-        Args:
-            provider: OAuth provider (google, dropbox, onedrive)
-            code: OAuth authorization code
-
-        Returns:
-            Authenticated user information
+        The normal integration path is browser OAuth plus construction with
+        the resulting signed cookie. See ``AuthClient.complete_oauth``.
         """
-        self._current_user = self.auth.complete_oauth(provider, code)
-        self.user_id = self._current_user.id
+        self._current_user = self.auth.complete_oauth(provider, code, state)
+        if self.auth.signed_cookie:
+            self.set_signed_cookie(self.auth.signed_cookie)
+        self.user_id = self._current_user.user_id
         return self._current_user
 
     def logout(self) -> bool:
@@ -209,6 +247,7 @@ class SemptifyClient:
         result = self.auth.logout()
         self._current_user = None
         self.user_id = None
+        self.set_signed_cookie(None)
         return result
 
     def validate_session(self) -> bool:
@@ -221,7 +260,7 @@ class SemptifyClient:
         if self.auth.validate_session():
             self._current_user = self.auth.get_current_user()
             if self._current_user:
-                self.user_id = self._current_user.id
+                self.user_id = self._current_user.user_id
             return True
         return False
 
@@ -292,5 +331,5 @@ class SemptifyClient:
 
     def __repr__(self) -> str:
         """String representation."""
-        user_info = f", user={self._current_user.email}" if self._current_user else ""
+        user_info = f", user={self._current_user.user_id}" if self._current_user else ""
         return f"SemptifyClient(base_url={self.base_url!r}{user_info})"

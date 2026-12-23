@@ -20,6 +20,15 @@
         </div>
     </section>
 
+    <section class="home-billband" aria-label="The Minnesota housing bill">
+        <p class="home-kicker">In public</p>
+        <p class="home-billband-line">We're drafting a housing bill where everyone can watch — the live file is on this site, every change is on the record.</p>
+        <p class="home-billband-links">
+            <a href="/bill">Enter the bill section</a>
+            <a href="/bill/live">Read the live file</a>
+        </p>
+    </section>
+
     <section class="home-situations" aria-labelledby="situations-title">
         <h2 id="situations-title">Start with what happened</h2>
         <p>Pick the closest situation.</p>
@@ -162,6 +171,37 @@
     .home-more-help {
         display: inline-flex;
         margin-top: 0.75rem;
+        color: var(--color-accent-strong);
+        font-weight: 700;
+    }
+
+    .home-billband {
+        max-width: 58rem;
+        padding: 0.9rem 0;
+        border-top: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.25));
+        border-bottom: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.25));
+    }
+
+    .home-billband .home-kicker {
+        margin-bottom: 0.35rem;
+    }
+
+    .home-billband-line {
+        margin: 0 0 0.5rem;
+        max-width: 44rem;
+        color: var(--text-secondary);
+        font-size: 0.95rem;
+        line-height: 1.45;
+    }
+
+    .home-billband-links {
+        margin: 0;
+        display: flex;
+        gap: 1.25rem;
+        flex-wrap: wrap;
+    }
+
+    .home-billband-links a {
         color: var(--color-accent-strong);
         font-weight: 700;
     }

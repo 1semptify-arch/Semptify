@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.config import get_settings
+from app.core.id_gen import make_id
+from app.core.log_redaction import safe_exception_log_details
 from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
@@ -145,7 +147,11 @@ class OAuthTokenManager:
                 return None
 
         except Exception as e:
-            logger.error(f"Error refreshing token for user {user_id}: {e}")
+            logger.error(
+                "Error refreshing token for user %s: %s",
+                user_id,
+                safe_exception_log_details(e),
+            )
             return None
 
     def get_valid_token(self, user_id: str) -> OAuthToken | None:
@@ -260,11 +266,15 @@ def register_google_refresh_callback():
                 if response.status_code == 200:
                     return response.json()
                 else:
-                    logger.error(f"Google token refresh failed: {response.status_code}")
+                    logger.error(
+                        "Google token refresh failed: error_id=%s http_status=%s",
+                        make_id("err"),
+                        response.status_code,
+                    )
                     return None
 
         except Exception as e:
-            logger.error(f"Google token refresh error: {e}")
+            logger.error("Google token refresh error: %s", safe_exception_log_details(e))
             return None
 
     token_manager.register_refresh_callback("google_drive", refresh_google_token)
@@ -294,11 +304,15 @@ def register_dropbox_refresh_callback():
                 if response.status_code == 200:
                     return response.json()
                 else:
-                    logger.error(f"Dropbox token refresh failed: {response.status_code}")
+                    logger.error(
+                        "Dropbox token refresh failed: error_id=%s http_status=%s",
+                        make_id("err"),
+                        response.status_code,
+                    )
                     return None
 
         except Exception as e:
-            logger.error(f"Dropbox token refresh error: {e}")
+            logger.error("Dropbox token refresh error: %s", safe_exception_log_details(e))
             return None
 
     token_manager.register_refresh_callback("dropbox", refresh_dropbox_token)
@@ -328,11 +342,15 @@ def register_onedrive_refresh_callback():
                 if response.status_code == 200:
                     return response.json()
                 else:
-                    logger.error(f"OneDrive token refresh failed: {response.status_code}")
+                    logger.error(
+                        "OneDrive token refresh failed: error_id=%s http_status=%s",
+                        make_id("err"),
+                        response.status_code,
+                    )
                     return None
 
         except Exception as e:
-            logger.error(f"OneDrive token refresh error: {e}")
+            logger.error("OneDrive token refresh error: %s", safe_exception_log_details(e))
             return None
 
     token_manager.register_refresh_callback("onedrive", refresh_onedrive_token)

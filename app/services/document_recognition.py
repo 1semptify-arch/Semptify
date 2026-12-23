@@ -1900,7 +1900,7 @@ class DocumentRecognitionEngine:
             DocumentType.NOTICE_TO_QUIT: "This is a notice requiring you to pay overdue rent or vacate. "
             "In Minnesota, you typically have 14 days to pay before eviction can be filed.",
             DocumentType.RECEIPT: "This is a payment receipt documenting a rent or deposit payment. "
-            "Keep this document as proof of payment.",
+            "Keep it with your rent records as part of your paper trail.",
             DocumentType.DEPOSIT_STATEMENT: "This is a security deposit statement showing deductions and balance. "
             "Review for accuracy within 21 days of move-out.",
         }

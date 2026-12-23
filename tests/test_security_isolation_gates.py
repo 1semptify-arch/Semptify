@@ -121,7 +121,7 @@ async def test_gate_documents_get_rejects_wrong_owner(client):
 
 
 @pytest.mark.anyio
-async def test_gate_documents_get_allows_owner(client):
+async def test_gate_documents_get_allows_owner(client, db_session):
     """GET /{doc_id} MUST succeed (200) when the owner requests it."""
     owner_id = "GUowner003"
     doc_id = "doc-s2-gate-003"
@@ -129,6 +129,10 @@ async def test_gate_documents_get_allows_owner(client):
     # Give it a classified type so the response model fills cleanly
     doc.status = ProcessingStatus.CLASSIFIED
     doc.doc_type = DocumentType.NOTICE
+
+    from app.core.capabilities import seed_capability_defaults
+
+    await seed_capability_defaults(owner_id, "tenant", db_session)
 
     pipeline = get_document_pipeline()
     original_docs = dict(pipeline._documents)

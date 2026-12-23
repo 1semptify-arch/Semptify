@@ -2,15 +2,22 @@
 
 import asyncio
 import importlib
+import inspect
+import logging
+import re
 from datetime import UTC, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from sqlalchemy import event, select, text
+from fastapi import HTTPException
 from sqlalchemy import event, select
 from sqlalchemy.dialects import postgresql, sqlite
 
+import app.core.database as database_core
 from app.core.cookie_auth import sign_user_id
 from app.core.database import get_engine, get_session_factory
 from app.core.utc import utc_now
@@ -19,6 +26,35 @@ from app.models.models import FunctionAccessToken, OAuthState, Session as Sessio
 storage_router = importlib.import_module("app.modules.storage.router")
 
 pytestmark = pytest.mark.asyncio
+
+
+def _oauth_error_query(response) -> dict:
+    match = re.search(r"window\.location\.href = [\"']([^\"']+)", response.text)
+    assert match, response.text[:500]
+    return parse_qs(urlparse(match.group(1)).query)
+
+
+def _assert_oauth_log_is_sanitized(log_text: str, sentinel: str, exception_type: str = "RuntimeError") -> None:
+    assert sentinel not in log_text
+    assert "Traceback" not in log_text
+    assert f"exception_type={exception_type}" in log_text
+    assert "error_id=err_" in log_text
+
+
+def _force_providers_fallback(monkeypatch) -> None:
+    """Hide only the static reconnect page so the endpoint uses its fallback renderer."""
+    real_exists = Path.exists
+
+    def exists_except_reconnect_page(path: Path) -> bool:
+        if path.name == "providers-reconnect.html" and path.parent.name == "onboarding":
+            return False
+        return real_exists(path)
+
+    monkeypatch.setattr(Path, "exists", exists_except_reconnect_page)
+
+
+def _storage_router_log_text(caplog) -> str:
+    return "\n".join(record.getMessage() for record in caplog.records if record.name == "app.modules.storage.router")
 
 
 def _session_upsert_values(user_id: str = "GUcompile1") -> dict:
@@ -187,6 +223,44 @@ async def test_concurrent_session_updates_keep_token_pairs_coherent():
     assert (loaded["access_token"], loaded["refresh_token"]) in writes
 
 
+async def test_sqlite_engine_sets_bounded_busy_timeout():
+    engine = get_engine()
+    assert engine.dialect.name == "sqlite"
+
+    async with engine.connect() as connection:
+        result = await connection.execute(text("PRAGMA busy_timeout"))
+        busy_timeout_ms = result.scalar_one()
+
+    assert busy_timeout_ms == int(database_core.SQLITE_BUSY_TIMEOUT_SECONDS * 1000)
+
+
+async def test_sqlite_same_user_session_write_burst_serializes_without_lock_errors():
+    """Regression: 50 concurrent first writes for one user must serialize.
+
+    Before the bounded busy timeout this burst produced explicit
+    'database is locked' OperationalErrors in a scratch file-backed DB.
+    """
+    user_id = "GUburst50w"
+    factory = get_session_factory()
+    writes = [(f"access-token-{index}", f"refresh-token-{index}") for index in range(50)]
+
+    results = await asyncio.gather(
+        *(_save_numbered_session(factory, user_id, index) for index in range(50)),
+        return_exceptions=True,
+    )
+    errors = [result for result in results if isinstance(result, Exception)]
+    assert not errors, [str(error) for error in errors]
+
+    async with factory() as verify_session:
+        result = await verify_session.execute(select(SessionModel).where(SessionModel.user_id == user_id))
+        rows = result.scalars().all()
+        loaded = await storage_router.get_session_from_db(verify_session, user_id)
+
+    assert len(rows) == 1
+    assert loaded is not None
+    assert (loaded["access_token"], loaded["refresh_token"]) in writes
+
+
 async def test_save_session_upsert_is_visible_when_row_is_already_in_identity_map(db_session):
     user_id = "GUatomic03"
 
@@ -293,6 +367,404 @@ async def test_initiate_oauth_persists_state_in_database(client, db_session, mon
     assert row.provider == "google_drive"
     assert row.role == "tenant"
     assert row.expires_at is not None
+
+
+async def test_storage_entry_redirect_encodes_same_site_return_to(client):
+    return_to = "/dc/read/doc_123?view=plain"
+    client.cookies.set("semptify_uid", sign_user_id("GUowner123"))
+
+    response = await client.get("/storage/entry", params={"return_to": return_to}, follow_redirects=False)
+
+    assert response.status_code == 302
+    location = response.headers["location"]
+    parsed = urlparse(location)
+    assert parsed.path == "/storage/reconnect"
+    assert parse_qs(parsed.query)["return_to"] == [return_to]
+
+
+async def test_storage_entry_redirect_drops_external_return_to(client):
+    client.cookies.set("semptify_uid", sign_user_id("GUowner123"))
+
+    response = await client.get(
+        "/storage/entry",
+        params={"return_to": "https://evil.example/phish"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    assert response.headers["location"] == "/storage/reconnect"
+
+
+async def test_initiate_oauth_persists_only_same_site_return_to(client, db_session, monkeypatch):
+    monkeypatch.setattr(
+        storage_router,
+        "_get_settings",
+        lambda: SimpleNamespace(public_base_url=None, google_drive_client_id="test-client-id"),
+    )
+    return_to = "/dc/read/doc_123?view=plain"
+
+    response = await client.get(
+        "/storage/auth/google_drive",
+        params={"role": "tenant", "return_to": return_to},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
+    result = await db_session.execute(select(OAuthState).where(OAuthState.id == state))
+    row = result.scalar_one()
+    assert row.return_to == return_to
+
+    external_response = await client.get(
+        "/storage/auth/google_drive",
+        params={"role": "tenant", "return_to": "https://evil.example/phish"},
+        follow_redirects=False,
+    )
+
+    assert external_response.status_code == 302
+    external_state = parse_qs(urlparse(external_response.headers["location"]).query)["state"][0]
+    result = await db_session.execute(select(OAuthState).where(OAuthState.id == external_state))
+    external_row = result.scalar_one()
+    assert external_row.return_to is None
+
+
+async def test_reconnect_silent_reauth_urlencodes_return_to(client, monkeypatch):
+    return_to = "/dc/read/doc_123?view=plain&x=1"
+    user_id = "GUowner123"
+    monkeypatch.setattr(storage_router, "get_valid_session", AsyncMock(return_value=None))
+    client.cookies.set("semptify_uid", sign_user_id(user_id))
+
+    response = await client.get("/storage/reconnect", params={"return_to": return_to}, follow_redirects=False)
+
+    assert response.status_code == 302
+    location = response.headers["location"]
+    parsed = urlparse(location)
+    assert parsed.path == "/storage/auth/google_drive"
+    query = parse_qs(parsed.query)
+    assert query["existing_uid"] == [user_id]
+    assert query["return_to"] == [return_to]
+
+
+async def test_oauth_callback_restores_same_site_return_to_with_escaped_query(client, db_session, monkeypatch):
+    state = "db-backed-return-state"
+    return_to = "/dc/read/doc_123?view=plain&x=1"
+    db_session.add(
+        OAuthState(
+            id=state,
+            provider="google_drive",
+            role="tenant",
+            return_to=return_to,
+            created_at=utc_now(),
+            expires_at=utc_now() + timedelta(minutes=15),
+        )
+    )
+    await db_session.commit()
+
+    monkeypatch.setattr(
+        storage_router,
+        "_exchange_code",
+        AsyncMock(
+            return_value={
+                "access_token": "return-access-token",
+                "refresh_token": "return-refresh-token",
+                "expires_in": 3600,
+            }
+        ),
+    )
+    monkeypatch.setattr(storage_router, "_fetch_oauth_identity", AsyncMock(return_value={"provider_subject": "provider-subject-return"}))
+
+    from app.modules.onboarding import gates as onboarding_gates
+
+    gate_calls = []
+
+    async def vault_ready(*args, **kwargs):
+        gate_calls.append((args, kwargs))
+        return True
+
+    monkeypatch.setattr(onboarding_gates, "check_gate", vault_ready)
+
+    import app.services.storage as storage_services
+
+    monkeypatch.setattr(storage_services, "get_provider", lambda *args, **kwargs: None)
+
+    response = await client.get(f"/storage/callback/google_drive?code=oauth-code&state={state}")
+
+    assert response.status_code == 200
+    assert "url=/dc/read/doc_123?view=plain&amp;x=1" in response.text
+    assert "url=https://" not in response.text
+    assert gate_calls
+
+
+async def test_generate_providers_html_sanitizes_direct_error_info():
+    sentinel = "crafted-provider-error-DO-NOT-REFLECT"
+    html = storage_router._generate_providers_html(
+        error_info={
+            "code": f"oauth_callback_failed<script>{sentinel}",
+            "message": f"<img src=x onerror=alert(1)>{sentinel}\r\nFORGED-LOG-LINE",
+            "provider": f"google_drive<script>{sentinel}",
+        }
+    )
+
+    assert sentinel not in html
+    assert "FORGED-LOG-LINE" not in html
+    assert "onerror=alert" not in html
+    assert storage_router.OAUTH_CALLBACK_ERROR_MESSAGE in html
+    assert "Error code: unknown | Provider: unknown" in html
+
+
+async def test_storage_providers_fallback_crafted_error_query_is_not_reflected_or_logged(client, monkeypatch, caplog):
+    _force_providers_fallback(monkeypatch)
+    sentinel = "crafted-providers-query-DO-NOT-REFLECT"
+    params = {
+        "error": f"oauth_callback_failed<script>{sentinel}\r\nFORGED-ERROR-LINE",
+        "message": f"<img src=x onerror=alert(1)>{sentinel}\r\nFORGED-MESSAGE-LINE",
+        "provider": f"google_drive<script>{sentinel}\r\nFORGED-PROVIDER-LINE",
+    }
+
+    with caplog.at_level(logging.WARNING, logger="app.modules.storage.router"):
+        response = await client.get("/storage/providers", params=params)
+
+    assert response.status_code == 200
+    assert sentinel not in response.text
+    assert "FORGED-ERROR-LINE" not in response.text
+    assert "FORGED-MESSAGE-LINE" not in response.text
+    assert "FORGED-PROVIDER-LINE" not in response.text
+    assert "onerror=alert" not in response.text
+    assert storage_router.OAUTH_CALLBACK_ERROR_MESSAGE in response.text
+    assert "Error code: unknown | Provider: unknown" in response.text
+
+    router_logs = _storage_router_log_text(caplog)
+    assert sentinel not in router_logs
+    assert "FORGED-ERROR-LINE" not in router_logs
+    assert "FORGED-MESSAGE-LINE" not in router_logs
+    assert "FORGED-PROVIDER-LINE" not in router_logs
+    assert "error_code=unknown" in router_logs
+    assert "provider=unknown" in router_logs
+
+
+async def test_storage_providers_fallback_preserves_finite_oauth_error_values(client, monkeypatch):
+    _force_providers_fallback(monkeypatch)
+    trusted_message = "Invalid or expired state. Please try connecting your storage again."
+
+    response = await client.get(
+        "/storage/providers",
+        params={
+            "error": "oauth_callback_failed",
+            "message": trusted_message,
+            "provider": "google_drive",
+        },
+    )
+
+    assert response.status_code == 200
+    assert trusted_message in response.text
+    assert "Error code: oauth_callback_failed | Provider: google_drive" in response.text
+
+
+async def test_initiate_oauth_unexpected_error_is_sanitized(client, monkeypatch, caplog):
+    sentinel = "tenant-private-path-OAUTH-INITIATE-DO-NOT-LEAK"
+
+    async def fail_cleanup(_db):
+        raise RuntimeError(f"provider cleanup failed for {sentinel}")
+
+    monkeypatch.setattr(storage_router, "_cleanup_expired_states", fail_cleanup)
+
+    with caplog.at_level(logging.ERROR, logger="app.modules.storage.router"):
+        response = await client.get("/storage/auth/google_drive?role=tenant", follow_redirects=False)
+
+    assert response.status_code == 200
+    assert "oauth_initiation_failed" in response.text
+    assert sentinel not in response.text
+
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_initiation_failed"]
+    assert query["provider"] == ["google_drive"]
+    assert sentinel not in str(query)
+
+    _assert_oauth_log_is_sanitized(caplog.text, sentinel)
+
+
+async def test_oauth_callback_unexpected_error_is_sanitized(client, db_session, monkeypatch, caplog):
+    sentinel = "tenant-private-path-OAUTH-CALLBACK-DO-NOT-LEAK"
+    state = "callback-unexpected-state"
+    db_session.add(
+        OAuthState(
+            id=state,
+            provider="google_drive",
+            role="tenant",
+            created_at=utc_now(),
+            expires_at=utc_now() + timedelta(minutes=15),
+        )
+    )
+    await db_session.commit()
+
+    exchange = AsyncMock(side_effect=RuntimeError(f"provider token endpoint exposed {sentinel}"))
+    monkeypatch.setattr(storage_router, "_exchange_code", exchange)
+
+    with caplog.at_level(logging.ERROR, logger="app.modules.storage.router"):
+        response = await client.get(f"/storage/callback/google_drive?code=oauth-code&state={state}")
+
+    assert response.status_code == 200
+    assert "oauth_callback_failed" in response.text
+    assert sentinel not in response.text
+
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["provider"] == ["google_drive"]
+    assert sentinel not in str(query)
+
+    _assert_oauth_log_is_sanitized(caplog.text, sentinel)
+
+
+async def test_oauth_callback_untrusted_http_detail_is_not_logged_or_reflected(client, db_session, monkeypatch, caplog):
+    sentinel = "provider-controlled-body-OAUTH-HTTP-DETAIL-DO-NOT-LEAK"
+    state = "callback-http-detail-state"
+    db_session.add(
+        OAuthState(
+            id=state,
+            provider="google_drive",
+            role="tenant",
+            created_at=utc_now(),
+            expires_at=utc_now() + timedelta(minutes=15),
+        )
+    )
+    await db_session.commit()
+
+    exchange = AsyncMock(
+        side_effect=HTTPException(
+            status_code=400,
+            detail={
+                "error": "token_exchange_failed",
+                "message": f"Token exchange failed for google_drive: {sentinel}",
+            },
+        )
+    )
+    monkeypatch.setattr(storage_router, "_exchange_code", exchange)
+
+    with caplog.at_level(logging.WARNING, logger="app.modules.storage.router"):
+        response = await client.get(f"/storage/callback/google_drive?code=oauth-code&state={state}")
+
+    assert response.status_code == 200
+    assert "oauth_callback_failed" in response.text
+    assert sentinel not in response.text
+
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["message"] == ["The storage provider could not complete the connection. Please try again."]
+    assert sentinel not in str(query)
+
+    assert sentinel not in caplog.text
+    assert "Traceback" not in caplog.text
+    assert "status_code=400" in caplog.text
+
+
+async def test_oauth_error_url_preserves_safe_return_to():
+    error_url = storage_router._oauth_error_url(
+        "google_drive",
+        "Connection failed & needs retry",
+        "/dc/read/doc_123?view=plain",
+    )
+
+    parsed = urlparse(error_url)
+    query = parse_qs(parsed.query)
+    assert parsed.path == "/storage/providers"
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["provider"] == ["google_drive"]
+    assert query["message"] == ["Connection failed & needs retry"]
+    assert query["return_to"] == ["/dc/read/doc_123?view=plain"]
+
+
+async def test_oauth_callback_invalid_state_keeps_safe_user_message(client):
+    response = await client.get("/storage/callback/google_drive?code=oauth-code&state=missing-state")
+
+    assert response.status_code == 200
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["provider"] == ["google_drive"]
+    assert query["message"] == ["Invalid or expired state. Please try connecting your storage again."]
+
+
+async def test_oauth_callback_error_redirect_normalizes_unknown_provider(client):
+    response = await client.get("/storage/callback/not-a-real-provider?code=oauth-code&state=missing-state")
+
+    assert response.status_code == 200
+    query = _oauth_error_query(response)
+    assert query["error"] == ["oauth_callback_failed"]
+    assert query["provider"] == ["unknown"]
+    assert "not-a-real-provider" not in response.text
+
+
+async def test_exchange_code_non_200_does_not_read_or_propagate_provider_error(monkeypatch):
+    sentinel = "provider-response-body-TOKEN-EXCHANGE-DO-NOT-LEAK"
+    created_clients = []
+
+    class ProviderErrorResponse:
+        status_code = 502
+
+        def __init__(self):
+            self.json_reads = 0
+            self.text_reads = 0
+
+        def json(self):
+            self.json_reads += 1
+            return {"error_description": f"provider rejected tenant path {sentinel}"}
+
+        @property
+        def text(self):
+            self.text_reads += 1
+            return f"provider raw body {sentinel}"
+
+    class ProviderErrorClient:
+        def __init__(self, *args, **kwargs):
+            self.args = args
+            self.kwargs = kwargs
+            self.posts = []
+            self.response = None
+            created_clients.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback_obj):
+            self.exit_exception_type = exc_type
+            return False
+
+        async def post(self, url, **kwargs):
+            self.posts.append((url, kwargs))
+            self.response = ProviderErrorResponse()
+            return self.response
+
+    monkeypatch.setattr(storage_router.httpx, "AsyncClient", ProviderErrorClient)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await storage_router._exchange_code("google_drive", "oauth-code", "http://test/storage/callback/google_drive")
+
+    assert exc_info.value.status_code == 400
+    detail_text = str(exc_info.value.detail)
+    assert sentinel not in detail_text
+    assert "The storage provider could not complete the connection. Please try again." in detail_text
+
+    client = created_clients[-1]
+    assert client.posts
+    assert client.response is not None
+    assert client.response.json_reads == 0
+    assert client.response.text_reads == 0
+
+
+async def test_oauth_error_handlers_have_no_raw_exception_or_traceback_logging():
+    source = "".join(
+        inspect.getsource(func)
+        for func in (
+            storage_router.initiate_oauth,
+            storage_router.oauth_callback,
+            storage_router._exchange_code,
+        )
+    )
+
+    assert "traceback.print_exc" not in source
+    assert "logger.exception" not in source
+    assert "exc_info=True" not in source
+    assert "error_msg" not in source
+    assert "response.text" not in source
 
 
 async def test_oauth_callback_rejects_state_not_in_db_even_if_legacy_memory_present(client, monkeypatch):

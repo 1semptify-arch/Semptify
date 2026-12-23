@@ -115,6 +115,45 @@ async def test_publish_tracks_fire_and_forget_tasks_until_completion():
 
 
 @pytest.mark.asyncio
+async def test_drain_background_tasks_waits_for_follow_on_events():
+    bus = _isolated_bus()
+    follow_on_ran = asyncio.Event()
+
+    async def first_subscriber(_event):
+        await bus.publish(EventType.UI_REFRESH_NEEDED, {"section": "documents"}, user_id="GUtest0001")
+
+    async def follow_on_subscriber(_event):
+        follow_on_ran.set()
+
+    bus.subscribe_async(EventType.DOCUMENT_ADDED, first_subscriber)
+    bus.subscribe_async(EventType.UI_REFRESH_NEEDED, follow_on_subscriber)
+    await bus.publish(EventType.DOCUMENT_ADDED, {"document_id": "doc_drain"}, user_id="GUtest0001")
+
+    cancelled = await bus.drain_background_tasks(timeout=1)
+
+    assert cancelled == 0
+    assert follow_on_ran.is_set()
+    assert bus._background_tasks == set()
+
+
+@pytest.mark.asyncio
+async def test_drain_background_tasks_cancels_after_timeout():
+    bus = _isolated_bus()
+    never = asyncio.Event()
+
+    async def subscriber(_event):
+        await never.wait()
+
+    bus.subscribe_async(EventType.DOCUMENT_ADDED, subscriber)
+    await bus.publish(EventType.DOCUMENT_ADDED, {"document_id": "doc_timeout"}, user_id="GUtest0001")
+
+    cancelled = await bus.drain_background_tasks(timeout=0.01)
+
+    assert cancelled == 1
+    assert bus._background_tasks == set()
+
+
+@pytest.mark.asyncio
 async def test_event_bus_has_no_broadcast_websocket_path():
     bus = _isolated_bus()
 

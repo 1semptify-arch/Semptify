@@ -35,7 +35,7 @@
     <div class="shell-actions">
       <a class="shell-btn shell-btn--accent" href="/tenant/get-help">Get help now</a>
       {% if not vault_connected %}
-        <a class="shell-btn" href="/storage/providers">Connect your storage</a>
+        <a class="shell-btn" href="{{ navigation.get_reconnect_flow() }}?return_to={{ navigation.get_role_home('tenant')|urlencode }}">Connect your storage</a>
       {% else %}
         <a class="shell-btn" href="/tenant/capture">Record something</a>
       {% endif %}

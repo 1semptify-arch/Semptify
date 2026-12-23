@@ -66,8 +66,9 @@ async def test_document_get_nonexistent(client: AsyncClient, test_user_id):
         cookies={"semptify_uid": sign_user_id(test_user_id)},
     )
     # 404 if the document truly doesn't exist; 401 if the auth/session
-    # guard rejects the test cookie (no persisted DB session).
-    assert response.status_code in [404, 401]
+    # guard rejects the test cookie (no persisted DB session); 403 if the
+    # capability gate rejects a user with no seeded capabilities.
+    assert response.status_code in [404, 401, 403]
 
 
 @pytest.mark.anyio
@@ -80,8 +81,9 @@ async def test_document_reprocess_nonexistent(client: AsyncClient, test_user_id)
         cookies={"semptify_uid": sign_user_id(test_user_id)},
     )
     # 404 if the document truly doesn't exist; 401 if the auth/session
-    # guard rejects the test cookie (no persisted DB session).
-    assert response.status_code in [404, 401]
+    # guard rejects the test cookie (no persisted DB session); 403 if the
+    # capability gate rejects a user with no seeded capabilities.
+    assert response.status_code in [404, 401, 403]
 
 
 # =============================================================================

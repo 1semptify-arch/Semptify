@@ -2460,7 +2460,7 @@
       across all deployments.'
     test_suite: 1 passed, 1 warning in 0.44s
 - id: export_import
-  display_name: Data Export/Import
+  display_name: Legacy Export/Import (Quarantined)
   category: advanced
   tier: B
   owner: brad

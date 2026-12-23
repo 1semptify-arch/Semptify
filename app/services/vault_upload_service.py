@@ -40,8 +40,10 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.config import get_settings
-from app.core.document_types import DOCUMENT_TYPES
+from app.core.document_types import DOCUMENT_TYPES, document_type_or_unclassified
 from app.core.event_bus import EventType, event_bus
 from app.core.id_gen import make_id
 from app.core.log_redaction import safe_exception_log_details
@@ -51,7 +53,7 @@ from app.core.utc import utc_now
 from app.core.vault_paths import CANONICAL_VAULT_FOLDERS, VAULT_CERTIFICATES, VAULT_DOCUMENTS, VAULT_ROOT
 from app.models.unified_overlay_models import CreateOverlayRequest
 from app.sdk.vault.db import VaultDbError, mutate_remote_ensured, read_remote
-from app.services.storage import get_provider
+from app.services.storage import canonical_file_id_reference, get_provider
 from app.services.unified_overlay_manager import get_unified_overlay_manager
 
 logger = logging.getLogger(__name__)
@@ -83,7 +85,7 @@ class VaultDocument:
     sha256_hash: str
     file_size: int
     mime_type: str
-    document_type: str | None  # lease, notice, photo, etc.
+    document_type: str | None  # canonical key from app.core.document_types, or None when unclassified
     description: str | None
     tags: list[str]
     storage_path: str  # Path in cloud storage
@@ -123,6 +125,19 @@ class VaultDocument:
     @classmethod
     def from_dict(cls, data: dict) -> "VaultDocument":
         return cls(**data)
+
+
+@dataclass(frozen=True)
+class VaultDocumentDeletionResult:
+    """Result of an owner-checked vault document deletion attempt."""
+
+    vault_id: str
+    deleted: bool
+    storage_deleted: bool = False
+    index_deleted: bool = False
+    filename: str | None = None
+    error_code: str | None = None
+    error: str | None = None
 
 
 # =============================================================================
@@ -253,7 +268,11 @@ class VaultDocumentIndex:
 
                 user = await build_context_for_user_id(owner_user_id)
             except Exception as exc:
-                logger.debug("vault manifest token resolution failed for owner %s***: %s", owner_user_id[:6], exc)
+                logger.debug(
+                    "vault manifest token resolution failed for owner %s***: %s",
+                    owner_user_id[:6],
+                    safe_exception_log_details(exc),
+                )
                 user = None
             if user is not None:
                 token = user.access_token
@@ -267,7 +286,7 @@ class VaultDocumentIndex:
                     "vault manifest provider resolution failed for owner %s*** provider=%s: %s",
                     owner_user_id[:6],
                     provider_name,
-                    exc,
+                    safe_exception_log_details(exc),
                 )
 
         # Dev/test explicit-local users often predate signed provider user ids.
@@ -298,9 +317,7 @@ class VaultDocumentIndex:
 
     @staticmethod
     def _canonical_document_type(document_type: str | None) -> str | None:
-        if not document_type:
-            return None
-        return document_type if document_type in DOCUMENT_TYPES else None
+        return document_type_or_unclassified(document_type)
 
     def _doc_from_row(self, row, owner_user_id: str) -> VaultDocument | None:
         data = self._row_to_dict(row)
@@ -690,6 +707,18 @@ class VaultUploadService:
             return None
         return file_path.read_bytes()
 
+    def _local_delete_file(self, storage_path: str) -> bool:
+        if not hasattr(self, "_local_dir") or self._local_dir is None:
+            return False
+        root = Path(self._local_dir).resolve()
+        file_path = (root / storage_path.strip("/")).resolve()
+        if file_path != root and root not in file_path.parents:
+            raise RuntimeError("local storage path escapes vault root")
+        if not file_path.is_file():
+            return False
+        file_path.unlink()
+        return True
+
     def _ensure_local_storage_allowed(self, storage_provider: str) -> None:
         """Reject local document writes when production storage enforcement is active."""
         if storage_provider == "local" and get_settings().security_mode == "enforced":
@@ -791,7 +820,7 @@ class VaultUploadService:
             filename: Original filename
             content: File content bytes
             mime_type: MIME type
-            document_type: Type of document (lease, notice, photo, etc.)
+            document_type: Canonical tenant-vault type key; unknown/legacy values become unclassified
             description: Optional description
             tags: Optional tags list
             source_module: Which module initiated upload (intake, briefcase, etc.)
@@ -993,7 +1022,7 @@ class VaultUploadService:
         # Upload stores the document, certifies it, and indexes it. That is all.
         # Any module that needs an overlay calls UnifiedOverlayManager directly.
 
-        logger.info("📁 Document uploaded to vault: %s (%s) via %s", vault_id, filename, source_module)
+        logger.info("📁 Document uploaded to vault: %s (%s) via %s", vault_id, safe_filename, source_module)
 
         # Emit event for other modules
         await self._emit_upload_event(doc)
@@ -1254,6 +1283,123 @@ class VaultUploadService:
             storage_provider=storage_provider,
         )
 
+    async def _get_owned_document(
+        self,
+        vault_id: str,
+        user_id: str,
+        db: AsyncSession | None = None,
+    ) -> VaultDocument | None:
+        from sqlalchemy import select
+
+        async def _lookup(session: AsyncSession) -> VaultDocument | None:
+            result = await session.execute(
+                select(VaultIndexDB).where(
+                    VaultIndexDB.vault_id == vault_id,
+                    VaultIndexDB.user_id == user_id,
+                )
+            )
+            db_doc = result.scalar_one_or_none()
+            return self.index._doc_from_db_model(db_doc) if db_doc else None
+
+        if db is not None:
+            return await _lookup(db)
+        async with get_db_session() as session:
+            return await _lookup(session)
+
+    async def delete_document(
+        self,
+        vault_id: str,
+        user_id: str,
+        access_token: str | None = None,
+        db: AsyncSession | None = None,
+    ) -> VaultDocumentDeletionResult:
+        """Delete one owned document only after storage deletion is confirmed."""
+        doc = await self._get_owned_document(vault_id, user_id, db=db)
+        if not doc:
+            return VaultDocumentDeletionResult(
+                vault_id=vault_id,
+                deleted=False,
+                error_code="not_found_or_forbidden",
+                error="document is missing or does not belong to the requesting user",
+            )
+
+        if not doc.storage_path:
+            return VaultDocumentDeletionResult(
+                vault_id=vault_id,
+                deleted=False,
+                filename=doc.filename,
+                error_code="missing_storage_path",
+                error="document has no storage path",
+            )
+
+        provider_name = (doc.storage_provider or "").lower()
+        try:
+            if provider_name == "local":
+                storage_confirmed = await asyncio.to_thread(self._local_delete_file, doc.storage_path)
+            else:
+                if not access_token:
+                    return VaultDocumentDeletionResult(
+                        vault_id=vault_id,
+                        deleted=False,
+                        filename=doc.filename,
+                        error_code="missing_access_token",
+                        error="no valid storage access token is available",
+                    )
+                storage = get_provider(provider_name, access_token=access_token)
+                storage_confirmed = await storage.delete_file(doc.storage_path)
+        except Exception as exc:
+            detail = f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("Storage deletion failed for vault document %s: %s", vault_id, detail)
+            return VaultDocumentDeletionResult(
+                vault_id=vault_id,
+                deleted=False,
+                filename=doc.filename,
+                error_code="storage_delete_error",
+                error=detail,
+            )
+
+        if not storage_confirmed:
+            return VaultDocumentDeletionResult(
+                vault_id=vault_id,
+                deleted=False,
+                filename=doc.filename,
+                error_code="storage_delete_unconfirmed",
+                error="storage provider did not confirm deletion",
+            )
+
+        try:
+            index_deleted = await self.index.delete(vault_id, user_id=user_id, db=db)
+        except Exception as exc:
+            detail = f"{type(exc).__name__}: {exc}"[:300]
+            logger.error("Vault index deletion failed for %s after storage deletion: %s", vault_id, detail)
+            return VaultDocumentDeletionResult(
+                vault_id=vault_id,
+                deleted=False,
+                storage_deleted=True,
+                filename=doc.filename,
+                error_code="index_delete_error",
+                error=detail,
+            )
+
+        if not index_deleted:
+            return VaultDocumentDeletionResult(
+                vault_id=vault_id,
+                deleted=False,
+                storage_deleted=True,
+                index_deleted=False,
+                filename=doc.filename,
+                error_code="index_delete_unconfirmed",
+                error="storage deletion was confirmed but the vault index row was not removed",
+            )
+
+        return VaultDocumentDeletionResult(
+            vault_id=vault_id,
+            deleted=True,
+            storage_deleted=True,
+            index_deleted=True,
+            filename=doc.filename,
+        )
+
     async def get_document_content(
         self,
         owner_user_id: str | None = None,
@@ -1305,9 +1451,10 @@ class VaultUploadService:
 
         # Prefer provider file id if available — avoids fragile name-based lookups.
         attempts = []
-        if getattr(doc, "provider_file_id", None):
-            fid = doc.provider_file_id
-            attempts.append((f"id:{fid}", "by_id"))
+        if getattr(doc, "provider_file_id", None) and getattr(storage, "supports_file_id_download", False):
+            id_reference = canonical_file_id_reference(doc.provider_file_id)
+            if id_reference:
+                attempts.append((id_reference, "by_id"))
         attempts.append((doc.storage_path, "by_path"))
 
         for path, why in attempts:
@@ -1408,7 +1555,7 @@ class VaultUploadService:
             try:
                 deleted = await storage.delete_file(doc.storage_path)
             except Exception as exc:
-                logger.warning("cloud delete failed for vault_id=%s: %s", vid, exc)
+                logger.warning("cloud delete failed for vault_id=%s: %s", vid, safe_exception_log_details(exc))
                 return False
             if not deleted:
                 return False
@@ -1417,7 +1564,11 @@ class VaultUploadService:
                     logger.warning("cloud delete verification failed for vault_id=%s", vid)
                     return False
             except Exception as exc:
-                logger.warning("cloud delete verification errored for vault_id=%s: %s", vid, exc)
+                logger.warning(
+                    "cloud delete verification errored for vault_id=%s: %s",
+                    vid,
+                    safe_exception_log_details(exc),
+                )
                 return False
 
         return await self.index.delete(
@@ -1532,3 +1683,27 @@ def get_vault_service() -> VaultUploadService:
     return _vault_service
 
 
+try:
+    from app.core.module_contracts import FunctionGroupContract, register_function_group
+
+    register_function_group(
+        FunctionGroupContract(
+            module="vault_service",
+            group_name="vault_service_delete_document",
+            title="Vault Service Document Deletion (SSOT)",
+            description=(
+                "CANONICAL service deletion for one vault document. Signature: "
+                "await VaultUploadService.delete_document(vault_id, user_id, access_token=None, db=None) "
+                "-> VaultDocumentDeletionResult. The vault_id must belong to user_id. HTTP callers must "
+                "gate this destructive operation behind RED access. Cloud/local storage deletion must be "
+                "confirmed before vault index rows are removed; false or exceptional provider results "
+                "leave the index intact and return a precise error_code."
+            ),
+            inputs=("vault_id", "user_id", "access_token?", "db?"),
+            outputs=("deleted", "storage_deleted", "index_deleted", "filename", "error_code", "error"),
+            dependencies=("app.services.vault_upload_service.VaultUploadService",),
+            deterministic=False,
+        )
+    )
+except Exception:
+    pass

@@ -85,6 +85,39 @@ def _load_resource_intake_check():
     return module
 
 
+class TestResourceIntakeContracts:
+    def test_operator_flow_contract_covers_intake_approval_and_release(self):
+        import app.modules.resource_intake.register  # noqa: F401 — triggers registration
+        import tools.derive_module_contracts as derive_tool
+        from app.core.module_contracts import contract_registry
+
+        operator = contract_registry.get("resource_intake", "operator_intake_flow")
+        validate = contract_registry.get("resource_intake", "validate_pool")
+
+        assert operator is not None
+        assert validate is not None
+        assert operator.inputs == ("candidate", "approved_by", "pool_path?")
+        assert validate.inputs == ("pool_path?",)
+        assert {"approved_resource", "resource_pool", "provenance_label"}.issubset(operator.outputs)
+        for method in (
+            "ingest",
+            "tag",
+            "fact_check",
+            "route_for_approval",
+            "approve",
+            "reject",
+            "release",
+        ):
+            assert f"{method}()" in operator.description
+
+        description = derive_tool.derive_process_description([operator, validate])
+        assert "operator-facing Part 3 intake flow" in description
+        assert "human approval" in description
+        assert "compiled Composer pool" in description
+        assert "build-time gate" in description
+        assert description.index("operator-facing Part 3 intake flow") < description.index("build-time gate")
+
+
 class TestResourceProvenanceSchema:
     def test_ai_assisted_is_required(self):
         data = _candidate_kwargs()

@@ -1,12 +1,12 @@
 -- @fk_off
 -- ============================================================================
--- Vault DB migration 0002 — documents.doc_type taxonomy union
+-- Vault DB migration 0002 — documents.doc_type canonical taxonomy
 --
--- The handoff's 8-type CHECK predates reconciliation with the shipping
--- document-type SSOT (app/core/document_types.py), which also uses
--- rent_receipt, move_in_inspection, court_summons, and other. SQLite CHECK
--- constraints cannot be altered in place, so the table is rebuilt with the
--- union of both taxonomies — every existing doc_type remains valid.
+-- The CHECK list below must exactly match the canonical tenant-vault
+-- document-type vocabulary owned by app/core/document_types.py. It is static
+-- SQL, not a second owner: tests/test_document_type_taxonomy.py enforces
+-- exact parity. SQLite CHECK constraints cannot be altered in place, so the
+-- table is rebuilt with every canonical doc_type remaining valid.
 --
 -- Requires @fk_off: document_fields/overlays/timeline_events/etc. hold
 -- REFERENCES documents(id), and with FK enforcement ON the DROP below

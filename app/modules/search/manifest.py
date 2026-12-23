@@ -1,7 +1,7 @@
 """
 Global Search Module Manifest
 
-Self-contained SDK module for Global search across all data.
+Self-contained SDK module for metadata-only zero-possession search.
 """
 
 import logging
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 MANIFEST = ModuleManifest(
     name="search",
     display_name="Global Search",
-    description="Global search across all data",
+    description="Metadata-only zero-possession search across vault metadata, timeline, contacts, and law library",
     version="1.0.0",
     tier=ProductTier.CORE,
     capabilities=(ModuleCapability.ROUTER,),

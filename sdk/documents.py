@@ -10,6 +10,50 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .base import BaseClient
+from .exceptions import UnsupportedOperationError
+
+VAULT_UPLOAD_PATH = "/api/vault/upload"
+DC_INTAKE_UPLOAD_AUTO_PATH = "/api/dc/intake/upload/auto"
+DOCUMENTS_PROCESS_PATH = "/api/documents/process"
+DOCUMENTS_LIST_PATH = "/api/documents/"
+
+
+def _parse_iso_datetime(value: str | None) -> datetime | None:
+    """Parse an API ISO timestamp without inventing a replacement time."""
+    if not value:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _document_from_response(
+    response: dict,
+    fallback_filename: str = "",
+    fallback_document_type: str | None = None,
+    fallback_description: str | None = None,
+    fallback_tags: list[str] | None = None,
+) -> "Document":
+    """Map the real vault/documents response shapes onto the SDK document model."""
+    tags_value = response.get("tags")
+    if isinstance(tags_value, str):
+        tags = [tag for tag in tags_value.split(",") if tag]
+    elif isinstance(tags_value, list):
+        tags = tags_value
+    else:
+        tags = fallback_tags or []
+
+    filename = response.get("filename") or fallback_filename
+    return Document(
+        id=response.get("id", ""),
+        filename=filename,
+        original_filename=response.get("original_filename") or filename,
+        file_size=response.get("file_size", 0),
+        mime_type=response.get("mime_type") or response.get("content_type", ""),
+        document_type=response.get("document_type") or response.get("doc_type") or fallback_document_type,
+        description=response.get("description") or fallback_description,
+        tags=tags,
+        uploaded_at=_parse_iso_datetime(response.get("uploaded_at") or response.get("created_at")),
+        sha256_hash=response.get("sha256_hash"),
+    )
 
 
 @dataclass
@@ -23,7 +67,7 @@ class Document:
     mime_type: str
     document_type: str | None = None
     description: str | None = None
-    tags: list[str] = None
+    tags: list[str] | None = None
     uploaded_at: datetime | None = None
     sha256_hash: str | None = None
 
@@ -34,26 +78,28 @@ class Document:
 
 @dataclass
 class IntakeDocument:
-    """Document intake information with extraction results."""
+    """Canonical vault-first intake result normalized for SDK callers.
+
+    The upload/auto endpoint returns extraction counts in ``extracted_data``
+    and issue counts in ``issues_found``, not detailed server-side issue lists.
+    """
 
     id: str
     filename: str
     status: str
     document_type: str | None = None
-    extracted_dates: list[dict] = None
-    extracted_amounts: list[dict] = None
-    extracted_parties: list[dict] = None
-    detected_issues: list[dict] = None
+    vault_id: str | None = None
+    extracted_data: dict | None = None
+    segments: list[dict] | None = None
+    timeline_events: int = 0
+    issues_found: int = 0
+    message: str | None = None
 
     def __post_init__(self):
-        if self.extracted_dates is None:
-            self.extracted_dates = []
-        if self.extracted_amounts is None:
-            self.extracted_amounts = []
-        if self.extracted_parties is None:
-            self.extracted_parties = []
-        if self.detected_issues is None:
-            self.detected_issues = []
+        if self.extracted_data is None:
+            self.extracted_data = {}
+        if self.segments is None:
+            self.segments = []
 
 
 class DocumentClient(BaseClient):
@@ -66,9 +112,15 @@ class DocumentClient(BaseClient):
         document_type: str | None = None,
         description: str | None = None,
         tags: list[str] | None = None,
+        access_token: str | None = None,
     ) -> Document:
         """
-        Upload a document.
+        Upload a document to the tenant vault without running analysis.
+
+        This uses the service-level vault upload route. Use ``intake_upload``
+        for the canonical one-step tenant upload+read flow, or call
+        ``process_vault_document`` with the returned vault id when the full
+        documents pipeline is needed.
 
         Args:
             file: File path, Path object, or file-like object
@@ -76,9 +128,10 @@ class DocumentClient(BaseClient):
             document_type: Document type classification
             description: Document description
             tags: List of tags
+            access_token: Storage token, or ``auto`` to resolve the authenticated session token
 
         Returns:
-            Uploaded document information
+            Uploaded vault document information
         """
         # Handle file input
         if isinstance(file, (str, Path)):
@@ -92,7 +145,7 @@ class DocumentClient(BaseClient):
 
         # Prepare form data
         files = {"file": (filename, content)}
-        data = {"user_id": self.user_id or ""}
+        data = {"access_token": access_token or "auto"}
 
         if document_type:
             data["document_type"] = document_type
@@ -101,33 +154,26 @@ class DocumentClient(BaseClient):
         if tags:
             data["tags"] = ",".join(tags)
 
-        response = self.post("/api/documents/upload", files=files, data=data)
-        return Document(
-            id=response.get("id", ""),
-            filename=response.get("filename", filename),
-            original_filename=response.get("original_filename", filename),
-            file_size=response.get("file_size", len(content)),
-            mime_type=response.get("mime_type", "application/octet-stream"),
-            document_type=response.get("document_type"),
-            description=response.get("description"),
-            tags=response.get("tags", "").split(",") if response.get("tags") else [],
+        response = self.post(VAULT_UPLOAD_PATH, files=files, data=data)
+        return _document_from_response(
+            response,
+            fallback_filename=filename,
+            fallback_document_type=document_type,
+            fallback_description=description,
+            fallback_tags=tags,
         )
 
     def intake_upload(
         self,
         file: str | Path | BinaryIO,
         filename: str | None = None,
-        auto_process: bool = True,
     ) -> IntakeDocument:
         """
-        Upload a document through the intake engine for automatic processing.
+        Upload a document through the canonical vault-first intake route.
 
         Args:
             file: File path, Path object, or file-like object
             filename: Override filename (optional)
-            auto_process: Whether to automatically process the document. The production
-                vault-first path always auto-processes; ``False`` uses the legacy
-                non-MVP intake endpoint and is not available under DEPLOY_TARGET=render_mvp.
 
         Returns:
             Intake document with extraction results
@@ -143,43 +189,54 @@ class DocumentClient(BaseClient):
             filename = filename or getattr(file, "name", "document")
 
         files = {"file": (filename, content)}
-        data = {"user_id": self.user_id or ""}
-
-        endpoint = "/api/dc/intake/upload/auto" if auto_process else "/api/intake/upload"
-        response = self.post(endpoint, files=files, data=data)
+        response = self.post(DC_INTAKE_UPLOAD_AUTO_PATH, files=files)
 
         return IntakeDocument(
             id=response.get("id", ""),
             filename=response.get("filename", filename),
             status=response.get("status", "received"),
             document_type=response.get("document_type") or response.get("doc_type"),
-            extracted_dates=response.get("extracted_dates", []),
-            extracted_amounts=response.get("extracted_amounts", []),
-            extracted_parties=response.get("extracted_parties", []),
-            detected_issues=response.get("detected_issues", []),
+            vault_id=response.get("vault_id"),
+            extracted_data=response.get("extracted_data") or {},
+            segments=response.get("segments") or [],
+            timeline_events=response.get("timeline_events", 0),
+            issues_found=response.get("issues_found", 0),
+            message=response.get("message"),
         )
+
+    def process_vault_document(self, vault_id: str, case_number: str | None = None) -> dict[str, Any]:
+        """
+        Process an already-vaulted document through the documents pipeline.
+
+        Args:
+            vault_id: Vault document id returned by ``upload`` or vault intake
+            case_number: Optional ephemeral case-number hint for this processing pass
+
+        Returns:
+            Raw processing response, including the process-local document id,
+            classification, extraction counts, and overlay-write status.
+        """
+        data = {"vault_id": vault_id}
+        if case_number:
+            data["case_number"] = case_number
+        return self.post(DOCUMENTS_PROCESS_PATH, data=data)
 
     def get_document(self, doc_id: str) -> Document:
         """
-        Get a document by ID.
+        Get a process-local pipeline document by ID.
+
+        ``doc_id`` is the ephemeral processing id returned by ``process_vault_document``,
+        not a durable vault record id. Process-local detail disappears when the
+        server restarts; durable document metadata remains in the tenant vault.
 
         Args:
-            doc_id: The document ID
+            doc_id: Process-local document ID
 
         Returns:
             Document information
         """
         response = self.get(f"/api/documents/{doc_id}")
-        return Document(
-            id=response.get("id", doc_id),
-            filename=response.get("filename", ""),
-            original_filename=response.get("original_filename", ""),
-            file_size=response.get("file_size", 0),
-            mime_type=response.get("mime_type", ""),
-            document_type=response.get("document_type"),
-            description=response.get("description"),
-            tags=response.get("tags", "").split(",") if response.get("tags") else [],
-        )
+        return _document_from_response(response)
 
     def list_documents(
         self,
@@ -198,90 +255,73 @@ class DocumentClient(BaseClient):
         Returns:
             List of documents
         """
-        params = {"limit": limit, "offset": offset}
+        params = {}
         if document_type:
-            params["document_type"] = document_type
+            params["doc_type"] = document_type
 
-        response = self.get("/api/documents", params=params)
+        response = self.get(DOCUMENTS_LIST_PATH, params=params)
         documents = response if isinstance(response, list) else response.get("documents", [])
+        documents = documents[offset : offset + limit]
 
-        return [
-            Document(
-                id=doc.get("id", ""),
-                filename=doc.get("filename", ""),
-                original_filename=doc.get("original_filename", ""),
-                file_size=doc.get("file_size", 0),
-                mime_type=doc.get("mime_type", ""),
-                document_type=doc.get("document_type"),
-                description=doc.get("description"),
-            )
-            for doc in documents
-        ]
+        return [_document_from_response(doc) for doc in documents]
 
     def delete_document(self, doc_id: str) -> bool:
         """
-        Delete a document.
+        Delete a durable vault document.
+
+        ``/api/documents`` has no delete route. Deletion is owned by the vault
+        API and restricted server-side to the tenant who owns the document.
 
         Args:
-            doc_id: The document ID
+            doc_id: Durable vault document ID (not a process-local pipeline id)
 
         Returns:
             True if deleted successfully
         """
-        self.delete(f"/api/documents/{doc_id}")
+        BaseClient.delete(self, f"/api/vault/{doc_id}")
         return True
 
     def download(self, doc_id: str, output_path: str | Path | None = None) -> bytes:
         """
-        Download a document.
+        Download original bytes for a durable vault document.
 
         Args:
-            doc_id: The document ID
+            doc_id: Durable vault document ID (not a process-local pipeline id)
             output_path: Optional path to save the file
 
         Returns:
             Document content as bytes
         """
         response = self.client.get(f"/api/documents/{doc_id}/download")
-        content = response.content
+        content = self._handle_binary_response(response)
 
         if output_path:
-            with open(output_path, "wb") as f:
-                f.write(content)
+            Path(output_path).write_bytes(content)
 
         return content
 
     def get_intake_status(self, doc_id: str) -> dict[str, Any]:
-        """
-        Get intake processing status for a document.
-
-        Args:
-            doc_id: The document ID
-
-        Returns:
-            Processing status information
-        """
-        return self.get(f"/api/intake/status/{doc_id}")
+        """Legacy process-memory intake status is not a vault-first API."""
+        raise UnsupportedOperationError(
+            "get_intake_status is unsupported: /api/intake/status/{id} belongs "
+            "to the legacy process-memory intake surface, not the vault-first "
+            "document contract. Use intake_upload() or process_vault_document() "
+            "and keep the returned ids/status from those real responses."
+        )
 
     def get_critical_issues(self) -> list[dict[str, Any]]:
-        """
-        Get all critical issues from processed documents.
-
-        Returns:
-            List of critical issues requiring attention
-        """
-        response = self.get("/api/intake/issues/critical")
-        return response if isinstance(response, list) else response.get("issues", [])
+        """Legacy aggregate critical issues have no vault-first equivalent."""
+        raise UnsupportedOperationError(
+            "get_critical_issues is unsupported: there is no vault-first "
+            "aggregate critical-issues endpoint. Process documents through "
+            "process_vault_document() and use their per-document intelligence "
+            "responses instead of the legacy process-memory aggregate."
+        )
 
     def get_upcoming_deadlines(self, days: int = 14) -> list[dict[str, Any]]:
-        """
-        Get upcoming deadlines from processed documents.
-
-        Args:
-            days: Number of days to look ahead
-
-        Returns:
-            List of upcoming deadlines
-        """
-        response = self.get("/api/intake/deadlines/upcoming", params={"days": days})
-        return response if isinstance(response, list) else response.get("deadlines", [])
+        """Legacy aggregate intake deadlines have no vault-first equivalent."""
+        raise UnsupportedOperationError(
+            "get_upcoming_deadlines is unsupported: there is no vault-first "
+            "aggregate intake-deadlines endpoint. Deadline data must come from "
+            "the canonical timeline/calendar surfaces, not /api/intake/deadlines."
+        )

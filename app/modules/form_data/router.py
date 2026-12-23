@@ -93,8 +93,9 @@ async def get_form_data(
         from app.services.document_distributor import get_document_distributor
 
         distributor = get_document_distributor()
-        processed_docs = distributor.get_form_data_documents(user.user_id)
-        extracted_info = distributor.get_extracted_case_info(user.user_id)
+        documents = await distributor.get_user_documents(user.user_id)
+        processed_docs = await distributor.get_form_data_documents(user.user_id, documents=documents)
+        extracted_info = await distributor.get_extracted_case_info(user.user_id, documents=documents)
 
         # Merge processed documents
         result["processed_documents"] = processed_docs
@@ -129,11 +130,12 @@ async def get_extracted_data(
         from app.services.document_distributor import get_document_distributor
 
         distributor = get_document_distributor()
+        documents = await distributor.get_user_documents(user.user_id)
 
         return {
             "success": True,
-            "extracted_info": distributor.get_extracted_case_info(user.user_id),
-            "documents": distributor.get_form_data_documents(user.user_id),
+            "extracted_info": await distributor.get_extracted_case_info(user.user_id, documents=documents),
+            "documents": await distributor.get_form_data_documents(user.user_id, documents=documents),
         }
     except ImportError:
         return {
@@ -169,9 +171,9 @@ async def get_case_summary(
 
         distributor = get_document_distributor()
 
-        extracted_info = distributor.get_extracted_case_info(user.user_id)
-        urgent_docs = distributor.get_urgent_documents(user.user_id)
-        distributor.get_documents_with_action_items(user.user_id)
+        documents = await distributor.get_user_documents(user.user_id)
+        extracted_info = await distributor.get_extracted_case_info(user.user_id, documents=documents)
+        urgent_docs = await distributor.get_urgent_documents(user.user_id, documents=documents)
 
         summary["processed_documents_count"] = extracted_info.get("documents_count", 0)
         summary["urgent_documents_count"] = len(urgent_docs)
@@ -232,7 +234,7 @@ async def get_answer_form_data(
         from app.services.document_distributor import get_document_distributor
 
         distributor = get_document_distributor()
-        extracted_info = distributor.get_extracted_case_info(user.user_id)
+        extracted_info = await distributor.get_extracted_case_info(user.user_id)
 
         # Auto-fill case number if available
         if not form_data.get("case_number") and extracted_info.get("case_numbers"):

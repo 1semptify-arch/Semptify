@@ -30,7 +30,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 
-from app.core.document_types import DOCUMENT_TYPES, FieldDef
+from app.core.document_types import DOCUMENT_TYPES, FieldDef, document_type_or_unclassified
 from app.core.id_gen import make_id
 from app.core.utc import utc_now_iso
 from app.sdk.vault.db import VaultDbError, mutate_remote
@@ -71,10 +71,8 @@ def extract_text_layer(file_bytes: bytes, filename: str) -> str | None:
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext == "pdf":
         try:
-            try:
-                import pypdf
-            except ImportError:
-                import PyPDF2 as pypdf
+            import pypdf
+
             reader = pypdf.PdfReader(io.BytesIO(file_bytes))
             text = "\n\n".join(p.extract_text() or "" for p in reader.pages)
             return text if _meaningful_words(text) > _MEANINGFUL_WORD_FLOOR else None
@@ -582,9 +580,7 @@ async def finalize(session: IntakeSession, storage, doc_type: str | None = None)
     else:
         state = _STATE_IN_REVIEW
 
-    final_type = doc_type or session.doc_type
-    if final_type not in DOCUMENT_TYPES:
-        final_type = "other"
+    final_type = document_type_or_unclassified(doc_type or session.doc_type)
     now = utc_now_iso()
     fields = session.fields
 

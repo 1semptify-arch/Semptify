@@ -11,6 +11,7 @@ Following SSOT Architecture:
 import logging
 from dataclasses import dataclass
 from typing import ClassVar
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,13 @@ class NavigationRegistry:
             path="/storage/providers",
             next_stage="vault_setup",
             requires_checkpoint=True,
+        ),
+        "storage_setup": FlowStage(
+            id="storage_setup",
+            name="Storage Setup",
+            path="/storage-setup",
+            next_stage=None,
+            requires_checkpoint=False,
         ),
         "reconnect": FlowStage(
             id="reconnect",
@@ -535,6 +543,14 @@ class NavigationRegistry:
     def get_reconnect_flow(cls) -> str:
         """Entry point for returning users — SSOT."""
         return "/storage/reconnect"
+
+    @classmethod
+    def get_storage_connect_path(cls, role: str | None = "tenant") -> str:
+        """Provider-connect entry point for a storage-identity role — SSOT."""
+        key = (role or "tenant").strip().lower()
+        if key in {"", "tenant", "user"}:
+            return "/storage/connect"
+        return f"/storage/connect?role={quote(key, safe='')}"
 
     @classmethod
     def get_role_home(cls, role: str | None) -> str:

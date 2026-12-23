@@ -86,45 +86,6 @@ register_function_group(
 register_function_group(
     FunctionGroupContract(
         module="batch",
-        group_name="batch_prepare_batch_upload",
-        title="Batch Prepare Batch Upload (POST) (SSOT)",
-        description="POST /upload/prepare",
-        inputs=(),
-        outputs=("result",),
-        dependencies=("app.modules.batch.router",),
-        deterministic=False,
-    )
-)
-
-register_function_group(
-    FunctionGroupContract(
-        module="batch",
-        group_name="batch_execute_batch_upload",
-        title="Batch Execute Batch Upload (POST) (SSOT)",
-        description="POST /upload/execute/{operation_id}",
-        inputs=(),
-        outputs=("result",),
-        dependencies=("app.modules.batch.router",),
-        deterministic=False,
-    )
-)
-
-register_function_group(
-    FunctionGroupContract(
-        module="batch",
-        group_name="batch_prepare_batch_export",
-        title="Batch Prepare Batch Export (POST) (SSOT)",
-        description="POST /export/prepare",
-        inputs=(),
-        outputs=("result",),
-        dependencies=("app.modules.batch.router",),
-        deterministic=False,
-    )
-)
-
-register_function_group(
-    FunctionGroupContract(
-        module="batch",
         group_name="batch_supported_operations",
         title="Batch Get Supported Operations (GET) (SSOT)",
         description="Get list of supported batch operations.",

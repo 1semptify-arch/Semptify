@@ -7,6 +7,7 @@ Does NOT reimplement stub detection. Just calls the existing tool and
 translates its result into a CheckResult.
 """
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -47,6 +48,10 @@ def run(repo_root: Path) -> CheckResult:
     passed = result.returncode == 0
 
     summary = "No stubs found." if passed else "stub_detector.py reported genuine stubs — see details."
+    if passed:
+        audit_match = re.search(r"^Audited (\d+) intentional exemption\(s\):", output, re.MULTILINE)
+        if audit_match:
+            summary = f"No stubs found; {audit_match.group(1)} audited intentional exemption(s) active."
 
     return CheckResult(
         name="stub_check",

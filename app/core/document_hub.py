@@ -14,42 +14,30 @@ USAGE:
     case_data = await hub.get_case_data(user_id)
 
     # Get specific data types
-    dates = hub.get_key_dates(user_id)
-    parties = hub.get_parties(user_id)
-    amounts = hub.get_amounts(user_id)
+    dates = await hub.get_key_dates(user_id)
+    parties = await hub.get_parties(user_id)
+    amounts = await hub.get_amounts(user_id)
 
     # Auto-fill forms
-    form_data = hub.get_form_autofill(user_id, "HOU301")
+    form_data = await hub.get_form_autofill(user_id, "HOU301")
 
     # Get timeline events for display
-    timeline = hub.get_timeline_events(user_id)
+    timeline = await hub.get_timeline_events(user_id)
 
     # Get urgent action items
-    actions = hub.get_action_items(user_id, urgent_only=True)
+    actions = await hub.get_action_items(user_id, urgent_only=True)
 """
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from enum import Enum
+from datetime import datetime
 from typing import Any
 
+from app.core.log_redaction import safe_exception_log_details
+from app.core.module_contracts import FunctionGroupContract, register_function_group
 from app.core.utc import utc_now
 
 logger = logging.getLogger(__name__)
-
-
-class DataCategory(str, Enum):
-    """Categories of document data"""
-
-    DATES = "dates"
-    PARTIES = "parties"
-    AMOUNTS = "amounts"
-    CASE_NUMBERS = "case_numbers"
-    TIMELINE = "timeline"
-    ACTION_ITEMS = "action_items"
-    LAW_REFERENCES = "law_references"
-    DOCUMENTS = "documents"
 
 
 @dataclass
@@ -179,8 +167,6 @@ class DocumentHub:
         if self._initialized:
             return
 
-        self._cache: dict[str, CaseData] = {}
-        self._cache_ttl = timedelta(minutes=5)
         self._initialized = True
         logger.info("DocumentHub initialized")
 
@@ -194,36 +180,17 @@ class DocumentHub:
             logger.warning("DocumentDistributor not available")
             return None
 
-    def _get_pipeline(self):
-        """Lazy load the document pipeline"""
-        try:
-            from app.services.document_pipeline import get_document_pipeline
-
-            return get_document_pipeline()
-        except ImportError:
-            return None
-
-    def _get_registry(self):
-        """Lazy load the document registry"""
-        try:
-            from app.services.document_registry import get_document_registry
-
-            return get_document_registry()
-        except ImportError:
-            return None
-
-    def get_case_data(self, user_id: str, force_refresh: bool = False) -> CaseData:
+    async def get_case_data(self, user_id: str, force_refresh: bool = False) -> CaseData:
         """
         Get aggregated case data for a user from all their documents.
 
         This is the main entry point for modules that need document data.
-        Returns a CaseData object with all extracted information.
+        Returns a CaseData object with all extracted information. Every call
+        rehydrates transiently; derived tenant content is never cached here.
+        ``force_refresh`` is accepted for compatibility and is always true in
+        effect because there is no cache.
         """
-        # Check cache
-        if not force_refresh and user_id in self._cache:
-            cached = self._cache[user_id]
-            if cached.last_updated and utc_now() - cached.last_updated < self._cache_ttl:
-                return cached
+        _ = force_refresh
 
         # Build case data from distributor
         case_data = CaseData(user_id=user_id)
@@ -231,8 +198,8 @@ class DocumentHub:
         distributor = self._get_distributor()
         if distributor:
             try:
-                docs = distributor.get_user_documents(user_id)
-                extracted = distributor.get_extracted_case_info(user_id)
+                docs = await distributor.get_user_documents(user_id)
+                extracted = await distributor.get_extracted_case_info(user_id, documents=docs)
 
                 # Aggregate data
                 case_data.document_count = len(docs)
@@ -249,7 +216,7 @@ class DocumentHub:
 
                 # Extract structured data from parties
                 for party in case_data.all_parties:
-                    party_type = party.get("type", "").lower()
+                    party_type = str(party.get("type") or "").lower()
                     if "tenant" in party_type or "defendant" in party_type:
                         if not case_data.tenant_name:
                             case_data.tenant_name = party.get("name")
@@ -261,7 +228,7 @@ class DocumentHub:
 
                 # Extract key dates
                 for date_info in case_data.all_dates:
-                    date_type = date_info.get("type", "").lower()
+                    date_type = str(date_info.get("type") or "").lower()
                     date_value = date_info.get("date") or date_info.get("value")
 
                     if "hearing" in date_type:
@@ -279,7 +246,7 @@ class DocumentHub:
 
                 # Extract amounts
                 for amount_info in case_data.all_amounts:
-                    amount_type = amount_info.get("type", "").lower()
+                    amount_type = str(amount_info.get("type") or "").lower()
                     value = amount_info.get("amount") or amount_info.get("value")
 
                     if value:
@@ -311,11 +278,11 @@ class DocumentHub:
                     case_data.matched_statutes.extend(statutes)
 
                     # Track document types
-                    doc_type = doc.doc_type if hasattr(doc, "doc_type") else "unknown"
+                    doc_type = doc.doc_type if hasattr(doc, "doc_type") and doc.doc_type else "unknown"
                     case_data.documents_by_type[doc_type] = case_data.documents_by_type.get(doc_type, 0) + 1
 
                 # Get urgent documents
-                urgent_docs = distributor.get_urgent_documents(user_id)
+                urgent_docs = await distributor.get_urgent_documents(user_id, documents=docs)
                 if urgent_docs:
                     case_data.urgency_level = (
                         urgent_docs[0].urgency_level if hasattr(urgent_docs[0], "urgency_level") else "high"
@@ -327,23 +294,12 @@ class DocumentHub:
                 ]
 
                 # Deduplicate
-                case_data.matched_statutes = list(set(case_data.matched_statutes))
+                case_data.matched_statutes = list(dict.fromkeys(case_data.matched_statutes))
 
             except Exception as e:
-                logger.warning(f"Error building case data from distributor: {e}")
-
-        # Also try to get data from pipeline if available
-        pipeline = self._get_pipeline()
-        if pipeline:
-            try:
-                pipeline_docs = pipeline.get_user_documents(user_id)
-                if pipeline_docs and not case_data.document_count:
-                    case_data.document_count = len(pipeline_docs)
-            except Exception as e:
-                logger.debug(f"Pipeline data not available: {e}")
+                logger.warning("Error building case data from distributor: %s", safe_exception_log_details(e))
 
         case_data.last_updated = utc_now()
-        self._cache[user_id] = case_data
 
         return case_data
 
@@ -351,14 +307,14 @@ class DocumentHub:
     # Convenience methods for specific data types
     # =========================================================================
 
-    def get_key_dates(self, user_id: str) -> list[dict[str, Any]]:
+    async def get_key_dates(self, user_id: str, *, case_data: CaseData | None = None) -> list[dict[str, Any]]:
         """Get all extracted dates for a user"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return case_data.all_dates
 
-    def get_parties(self, user_id: str) -> dict[str, Any]:
+    async def get_parties(self, user_id: str, *, case_data: CaseData | None = None) -> dict[str, Any]:
         """Get party information (tenant, landlord)"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return {
             "tenant": {
                 "name": case_data.tenant_name,
@@ -371,9 +327,9 @@ class DocumentHub:
             "all_parties": case_data.all_parties,
         }
 
-    def get_amounts(self, user_id: str) -> dict[str, Any]:
+    async def get_amounts(self, user_id: str, *, case_data: CaseData | None = None) -> dict[str, Any]:
         """Get all extracted monetary amounts"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return {
             "rent": case_data.rent_amount,
             "rent_claimed": case_data.rent_claimed,
@@ -384,55 +340,55 @@ class DocumentHub:
             "all_amounts": case_data.all_amounts,
         }
 
-    def get_case_numbers(self, user_id: str) -> list[str]:
+    async def get_case_numbers(self, user_id: str, *, case_data: CaseData | None = None) -> list[str]:
         """Get all case numbers found in documents"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return case_data.case_numbers
 
-    def get_primary_case_number(self, user_id: str) -> str | None:
+    async def get_primary_case_number(self, user_id: str, *, case_data: CaseData | None = None) -> str | None:
         """Get the primary (first found) case number"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return case_data.primary_case_number
 
-    def get_timeline_events(self, user_id: str) -> list[dict[str, Any]]:
+    async def get_timeline_events(self, user_id: str, *, case_data: CaseData | None = None) -> list[dict[str, Any]]:
         """Get all timeline events extracted from documents"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return sorted(case_data.timeline_events, key=lambda x: x.get("date", ""))
 
-    def get_action_items(self, user_id: str, urgent_only: bool = False) -> list[dict[str, Any]]:
+    async def get_action_items(self, user_id: str, urgent_only: bool = False, *, case_data: CaseData | None = None) -> list[dict[str, Any]]:
         """Get action items from documents"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         if urgent_only:
             return case_data.urgent_actions
         return case_data.action_items
 
-    def get_law_references(self, user_id: str) -> list[dict[str, Any]]:
+    async def get_law_references(self, user_id: str, *, case_data: CaseData | None = None) -> list[dict[str, Any]]:
         """Get all law references matched to documents"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return case_data.law_references
 
-    def get_matched_statutes(self, user_id: str) -> list[str]:
+    async def get_matched_statutes(self, user_id: str, *, case_data: CaseData | None = None) -> list[str]:
         """Get list of matched statute codes"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return case_data.matched_statutes
 
-    def get_urgency_level(self, user_id: str) -> str | None:
+    async def get_urgency_level(self, user_id: str, *, case_data: CaseData | None = None) -> str | None:
         """Get overall urgency level based on documents"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return case_data.urgency_level
 
-    def get_hearing_info(self, user_id: str) -> dict[str, Any]:
+    async def get_hearing_info(self, user_id: str, *, case_data: CaseData | None = None) -> dict[str, Any]:
         """Get hearing date/time information"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         return {
             "date": case_data.hearing_date,
             "time": case_data.hearing_time,
             "has_hearing": bool(case_data.hearing_date),
         }
 
-    def get_deadline_info(self, user_id: str) -> dict[str, Any]:
+    async def get_deadline_info(self, user_id: str, *, case_data: CaseData | None = None) -> dict[str, Any]:
         """Get answer deadline information"""
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
 
         days_until = None
         is_past = False
@@ -458,7 +414,7 @@ class DocumentHub:
     # Form auto-fill helpers
     # =========================================================================
 
-    def get_form_autofill(self, user_id: str, form_id: str) -> dict[str, Any]:
+    async def get_form_autofill(self, user_id: str, form_id: str, *, case_data: CaseData | None = None) -> dict[str, Any]:
         """
         Get pre-filled form data based on extracted document data.
 
@@ -469,7 +425,7 @@ class DocumentHub:
         - HOU304: Counterclaim
         - GENERAL: Generic form fields
         """
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
 
         # Base fields for all forms
         base_fields = {
@@ -578,13 +534,13 @@ class DocumentHub:
     # Calendar/Deadline helpers
     # =========================================================================
 
-    def get_calendar_events(self, user_id: str) -> list[dict[str, Any]]:
+    async def get_calendar_events(self, user_id: str, *, case_data: CaseData | None = None) -> list[dict[str, Any]]:
         """
         Get calendar events derived from documents.
 
         Returns events in a format suitable for calendar display.
         """
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
         events = []
 
         # Add hearing as event
@@ -658,13 +614,13 @@ class DocumentHub:
     # AI/Copilot context helpers
     # =========================================================================
 
-    def get_ai_context(self, user_id: str) -> str:
+    async def get_ai_context(self, user_id: str, *, case_data: CaseData | None = None) -> str:
         """
         Get a text summary of case data for AI context injection.
 
         This provides the AI copilot with relevant case information.
         """
-        case_data = self.get_case_data(user_id)
+        case_data = case_data or await self.get_case_data(user_id)
 
         context_parts = []
 
@@ -682,7 +638,7 @@ class DocumentHub:
         if case_data.hearing_date:
             context_parts.append(f"Hearing Date: {case_data.hearing_date}")
         if case_data.answer_deadline:
-            deadline_info = self.get_deadline_info(user_id)
+            deadline_info = await self.get_deadline_info(user_id, case_data=case_data)
             if deadline_info.get("days_until") is not None:
                 context_parts.append(
                     f"Answer Deadline: {case_data.answer_deadline} ({deadline_info['days_until']} days)"
@@ -711,22 +667,33 @@ class DocumentHub:
 
         return "\n".join(context_parts)
 
-    def get_ai_context_dict(self, user_id: str) -> dict[str, Any]:
+    async def get_ai_context_dict(self, user_id: str, *, case_data: CaseData | None = None) -> dict[str, Any]:
         """Get case data as a dictionary for AI context"""
-        return self.get_case_data(user_id).to_dict()
+        case_data = case_data or await self.get_case_data(user_id)
+        return case_data.to_dict()
 
-    # =========================================================================
-    # Cache management
-    # =========================================================================
+# =============================================================================
+# Module contract registration
+# =============================================================================
 
-    def invalidate_cache(self, user_id: str):
-        """Invalidate cached data for a user"""
-        if user_id in self._cache:
-            del self._cache[user_id]
-
-    def invalidate_all(self):
-        """Invalidate all cached data"""
-        self._cache.clear()
+register_function_group(
+    FunctionGroupContract(
+        module="documents",
+        group_name="document_case_data",
+        title="Document Case Data Projections",
+        description=(
+            "Aggregates transient DocumentDistributor reads into CaseData and derives calendar, "
+            "deadline, form-autofill, and AI-context projections. Every async read rehydrates from "
+            "tenant-owned vault data; DocumentHub keeps no process-lifetime cache of tenant content. "
+            "Projection helpers accept an optional request-scoped case_data object to avoid repeated "
+            "overlay reads within one request."
+        ),
+        inputs=("user_id", "case_data?"),
+        outputs=("case_data", "calendar_events", "deadline_info", "form_autofill", "ai_context"),
+        dependencies=("app.services.document_distributor.DocumentDistributor",),
+        deterministic=True,
+    )
+)
 
 
 # =============================================================================
