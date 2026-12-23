@@ -228,6 +228,13 @@ class NavigationRegistry:
             next_stage=None,
             requires_checkpoint=False,
         ),
+        "tenant_resources": FlowStage(
+            id="tenant_resources",
+            name="Community Resources",
+            path="/tenant/resources",
+            next_stage=None,
+            requires_checkpoint=False,
+        ),
         "documents": FlowStage(
             id="documents",
             name="Documents",

@@ -5092,16 +5092,13 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
     @fastapi_app.get("/tenant/resources", response_class=HTMLResponse)
     @fastapi_app.get("/tenant/resources/", response_class=HTMLResponse)
     async def tenant_resources(request: Request):
-        """Tenant-facing resource directory — 'find help near you'.
+        """Public resource directory — 'find help near you'.
 
-        Flagship Phase B: a real page over the existing /api/resources
-        directory instead of a raw JSON link. Emergency/crisis/hotline
-        listings are pinned on top with one-tap tel: links.
+        The underlying /api/resources listings are intentionally public:
+        crisis lines, legal aid, and community help must remain reachable
+        before storage connection. Emergency/crisis/hotline listings are
+        pinned on top with one-tap tel: links.
         """
-        guard_redirect = await _guard_role_page(request, {"tenant"})
-        if guard_redirect:
-            return guard_redirect
-
         contract = {
             "module": "resource_directory",
             "group_name": "list_resources",

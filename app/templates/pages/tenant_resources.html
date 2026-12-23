@@ -25,13 +25,13 @@
 {# Staged nav rail: Find resources — always available (no required fields). #}
 {% set fnav_label = "Find help" %}
 {% set fnav_form_id = "rdForm" %}
-{% set fnav_back_stage = "tenant_home" %}
+{% set fnav_back_stage = "help" %}
 
 {% block title %}Find help near you — Semptify{% endblock %}
 {% block nav_home %}nav-active{% endblock %}
 
 {% block cps_aria_label %}Find help near you{% endblock %}
-{% block cps_eyebrow %}Know · Directory{% endblock %}
+{% block cps_eyebrow %}Community help{% endblock %}
 {% block cps_title %}Find help near you{% endblock %}
 {% block cps_description %}Crisis lines, food, shelter, legal aid, recovery, and community help — verified listings for where you live. Everything listed costs nothing or is a verified nonprofit.{% endblock %}
 {% block cps_controls_title %}Where are you, and what do you need?{% endblock %}
@@ -155,13 +155,12 @@
 {% block help %}
   <p><strong>Every listing here costs nothing or is a verified nonprofit</strong>
   — checked against official sources. If a number stops working,
-  <a href="/feedback" style="color: var(--color-info);">tell us</a> so we can fix it.</p>
+  <a href="{{ navigation.get_stage('public_feedback').path }}" style="color: var(--color-info);">tell us</a> so we can fix it.</p>
   <p style="margin-top: var(--space-3);">In an emergency — a lockout, a
   court date this week, or no safe place to sleep — call the hotline
   listings first. They're pinned at the top.</p>
   <p style="margin-top: var(--space-3); font-size: var(--text-xs); color: var(--text-secondary);">
-    <a href="/help" style="color: var(--color-info);">Crisis help page</a> ·
-    <a href="/tenant/start" style="color: var(--color-info);">Back to home</a></p>
+    <a href="{{ navigation.get_stage('help').path }}" style="color: var(--color-info);">Back to help</a></p>
 {% endblock %}
 
 {% block scripts %}
