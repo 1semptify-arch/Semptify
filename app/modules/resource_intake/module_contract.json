@@ -3,15 +3,15 @@
   "layout": "app/modules/resource_intake/ — called by build guardrails (tools/checks/resource_intake_check.py) and admin tools. Writes the compiled Information Composer resource pool to data/composer_resources.json. Does not render tenant-facing output.",
   "inputs": [
     {
-      "name": "candidate",
-      "type": "ResourceCandidate (Pydantic)",
-      "expected_size": "one JSON object",
-      "required": true
-    },
-    {
       "name": "approved_by",
       "type": "string (human name)",
       "expected_size": "short text",
+      "required": true
+    },
+    {
+      "name": "candidate",
+      "type": "ResourceCandidate (Pydantic)",
+      "expected_size": "one JSON object",
       "required": true
     },
     {
@@ -23,14 +23,14 @@
   ],
   "input_audit": [
     {
-      "input_name": "candidate",
-      "source": "typed",
-      "note": "Submitted by a human operator via the intake API or build tool; schema-validated with explicit ai_assisted provenance."
-    },
-    {
       "input_name": "approved_by",
       "source": "typed",
       "note": "Human approver name recorded at approval time; hard gate, cannot be empty."
+    },
+    {
+      "input_name": "candidate",
+      "source": "typed",
+      "note": "Submitted by a human operator via the intake API or build tool; schema-validated with explicit ai_assisted provenance."
     },
     {
       "input_name": "pool_path",
@@ -62,5 +62,10 @@
       "object": "the candidate resource",
       "context_clause": "because its provenance was missing or inconsistent, or it failed fact-check"
     }
-  ]
+  ],
+  "derivation_freeze": {
+    "layout": "Hand-authored: module is called by build guardrails and admin tools, not a page surface; derivation would misdescribe its role.",
+    "output_how": "Hand-authored: Pydantic validation then JSON dump to data/composer_resources.json; the FGC carries no output-mechanism detail.",
+    "output_where": "Hand-authored: data/composer_resources.json on disk read by the Information Composer; derivation would lose the real destination."
+  }
 }

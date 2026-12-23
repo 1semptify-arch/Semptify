@@ -11,5 +11,10 @@
   "output_why": "Preserves a fail-closed compatibility surface while directing users to the tenant-owned /api/vault/export archive.",
   "process_description": "QUARANTINED 410 — POST /export/request QUARANTINED 410 — POST /export/{export_id}/process QUARANTINED 410 — GET /export/{export_id} QUARANTINED 410 — GET /export/{export_id}/download QUARANTINED 410 — GET /exports QUARANTINED 410 — DELETE /export/{export_id} QUARANTINED 410 — POST /import/prepare QUARANTINED 410 — POST /import/upload/{import_id} (no multipart parsing) QUARANTINED 410 — POST /import/{import_id}/process QUARANTINED 410 — GET /export/statistics Describe the export/import quarantine and canonical vault export path. QUARANTINED 410 — POST /cleanup",
   "process_context": "Quarantined legacy compatibility surface. Invoked only through /api/export-import routes; canonical document export is /api/vault/export.",
-  "narrative_events": []
+  "narrative_events": [],
+  "derivation_freeze": {
+    "layout": "Hand-authored: quarantined compatibility shell with 12 registered endpoint groups and no page surface; machine derivation would misdescribe the retirement posture.",
+    "output_how": "Hand-authored: all job endpoints return HTTP 410 and /supported-formats returns a JSON quarantine description; the FGC carries no output-mechanism detail.",
+    "output_where": "Hand-authored: HTTP responses only, no server-side export/import artifacts; derivation would replace it with a bare route list."
+  }
 }

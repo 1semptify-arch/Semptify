@@ -1,0 +1,68 @@
+{
+  "module_name": "Local Ai",
+  "layout": "app/modules/local_ai/ — 4 registered function groups (local_ai_health, local_ai_chat, local_ai_analyze, local_ai_summarize). Derived record: page layout not yet described.",
+  "inputs": [
+    {
+      "name": "analysis_type",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "max_length",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "messages",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "options",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "text",
+      "type": "field",
+      "required": true
+    }
+  ],
+  "input_audit": [
+    {
+      "input_name": "analysis_type",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "max_length",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "messages",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "options",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "text",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    }
+  ],
+  "preview_state": null,
+  "review_state": null,
+  "output_type": "other",
+  "output_how": "Registered function groups return named outputs (analysis, response, status, summary) via the module's routes/services.",
+  "output_where": "/local-ai/analyze, /local-ai/chat, /local-ai/health, /local-ai/summarize (prefixes: /local-ai)",
+  "output_why": "Serves the Local Ai functions declared in its FunctionGroupContracts.",
+  "process_description": "CANONICAL health check for the configured local AI backend (Ollama, LM Studio, etc.). Reports reachability and model status. CANONICAL chat completion against the configured local model. Request content is caller-supplied and may carry tenant PII. CANONICAL text analysis endpoint. Runs the configured local model over caller-supplied text, which may contain tenant PII. CANONICAL summarization endpoint. Condenses caller-supplied text via the configured local model; input may contain tenant PII.",
+  "process_context": "Derived record. Invoked via the local_ai module's registered routes and dependencies.",
+  "narrative_events": [],
+  "flow": []
+}
