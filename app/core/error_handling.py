@@ -6,7 +6,6 @@ Provides consistent error responses and user feedback across the application.
 """
 
 import logging
-import traceback
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -14,6 +13,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.core.id_gen import make_id
+from app.core.log_redaction import redact_credential_material, safe_exception_log_details
 from app.core.ssot_guard import ssot_redirect
 from app.core.utc import utc_now
 
@@ -119,7 +120,11 @@ class ValidationError(SemptifyError):
         )
 
 
-def create_error_response(error: SemptifyError, include_details: bool = False) -> JSONResponse:
+def create_error_response(
+    error: SemptifyError,
+    include_details: bool = False,
+    error_reference: str | None = None,
+) -> JSONResponse:
     """Create standardized error response."""
 
     response_data = {
@@ -132,8 +137,11 @@ def create_error_response(error: SemptifyError, include_details: bool = False) -
         },
     }
 
+    if error_reference:
+        response_data["error"]["error_reference"] = error_reference
+
     # Include technical details in development or when explicitly requested
-    if include_details or error.details:
+    if include_details:
         response_data["error"]["technical_message"] = error.message
         response_data["error"]["details"] = error.details
 
@@ -143,11 +151,14 @@ def create_error_response(error: SemptifyError, include_details: bool = False) -
 async def semptify_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Global exception handler for Semptify application."""
 
-    # Log the error with full traceback
+    error_reference = make_id("err")
+    safe_path = redact_credential_material(request.url.path)
     logger.error(
-        f"[EXCEPTION] {request.url.path}: {type(exc).__name__}: {exc}",
-        exc_info=True,
-        extra={"request_path": request.url.path},
+        "[EXCEPTION] %s %s: %s",
+        request.method,
+        safe_path,
+        safe_exception_log_details(exc, error_id=error_reference),
+        extra={"request_path": safe_path, "error_reference": error_reference},
     )
 
     # Browser fallback: redirect HTML requests to the public help page with status banner.
@@ -204,7 +215,7 @@ async def semptify_exception_handler(request: Request, exc: Exception) -> JSONRe
             details={"validation_errors": raw_errors},
             user_message="Invalid input data. Please check all fields and try again.",
         )
-        return create_error_response(user_error)
+        return create_error_response(user_error, include_details=True)
 
     elif isinstance(exc, StarletteHTTPException):
         user_error = SemptifyError(
@@ -212,21 +223,21 @@ async def semptify_exception_handler(request: Request, exc: Exception) -> JSONRe
         )
         return create_error_response(user_error)
 
-    # Default: unknown error
-    # Truncate traceback to prevent response truncation by proxies (4KB limit)
-    tb = traceback.format_exc()
-    if len(tb) > 3000:
-        tb = tb[:3000] + "\n... [truncated for response size]"
-
+    # Default: unknown error — never serialize raw exception text or traceback
+    # frames into the client response. Operator diagnostics live server-side in
+    # the sanitized log line emitted above, correlated by error_reference.
     unknown_error = SemptifyError(
-        message=str(exc),
+        message="Unhandled application exception",
         error_code="UNKNOWN_ERROR",
         status_code=500,
-        details={"traceback": tb},
         user_message="An unexpected error occurred. Please try again later.",
     )
 
-    return create_error_response(unknown_error, include_details=False)
+    return create_error_response(
+        unknown_error,
+        include_details=False,
+        error_reference=error_reference,
+    )
 
 
 def log_error(
