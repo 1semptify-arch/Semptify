@@ -414,9 +414,9 @@ def render_dynamic_form_html(form_id: str, field_values: dict[str, Any]) -> str:
 def merge_pdfs(pdf_bytes_list: list[bytes]) -> bytes:
     """Merge a list of PDF byte streams into a single PDF."""
     try:
-        from PyPDF2 import PdfReader, PdfWriter
+        from pypdf import PdfReader, PdfWriter
     except Exception as exc:
-        logger.warning("PyPDF2 not available for packet merge: %s", exc)
+        logger.warning("pypdf not available for packet merge: %s", exc)
         return b""
 
     writer = PdfWriter()

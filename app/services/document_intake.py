@@ -2019,9 +2019,9 @@ async def extract_text_fallback(content: bytes, mime_type: str, filename: str) -
             try:
                 import io
 
-                import PyPDF2
+                import pypdf
 
-                reader = PyPDF2.PdfReader(io.BytesIO(content))
+                reader = pypdf.PdfReader(io.BytesIO(content))
                 texts = [page.extract_text() or "" for page in reader.pages]
                 return "\n\n".join(texts)
             except Exception:

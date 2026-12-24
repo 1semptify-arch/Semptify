@@ -1,0 +1,178 @@
+{
+  "module_name": "Executive Admin",
+  "layout": "app/modules/executive_admin/ — 7 registered function groups (executive_overview, formation_roadmap, compliance_calendar, board_governance, org_policies, books_of_record, grant_readiness). Derived record: page layout not yet described.",
+  "inputs": [
+    {
+      "name": "action fields",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "adopted_on",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "done_on",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "due",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "entry fields",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "fiscal_year_end",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "location",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "meeting fields",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "member fields",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "next_review",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "note",
+      "type": "field",
+      "required": false
+    },
+    {
+      "name": "obligation_id",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "policy_id",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "status",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "step_id",
+      "type": "field",
+      "required": true
+    },
+    {
+      "name": "title",
+      "type": "field",
+      "required": false
+    }
+  ],
+  "input_audit": [
+    {
+      "input_name": "action fields",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "adopted_on",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "done_on",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "due",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "entry fields",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "fiscal_year_end",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "location",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "meeting fields",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "member fields",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "next_review",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "note",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "obligation_id",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "policy_id",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "status",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "step_id",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    },
+    {
+      "input_name": "title",
+      "source": "other",
+      "note": "Derived from FunctionGroupContract; real input source not yet recorded."
+    }
+  ],
+  "preview_state": null,
+  "review_state": null,
+  "output_type": "other",
+  "output_how": "Registered function groups return named outputs (actions, attention, calendar, check, cost_paths, csv, entries, formation_progress…) via the module's routes/services.",
+  "output_where": "/admin/executive/, /admin/executive/api/board, /admin/executive/api/board/{member_id}, /admin/executive/api/calendar, /admin/executive/api/calendar/{obligation_id}/done, /admin/executive/api/deadlines, /admin/executive/api/deadlines/{deadline_id}, /admin/executive/api/grant-readiness, /admin/executive/api/knowledge, /admin/executive/api/ledger, /admin/executive/api/ledger/export.csv, /admin/executive/api/ledger/summary, /admin/executive/api/ledger/{entry_id}, /admin/executive/api/ledger/{entry_id}/acknowledgment, /admin/executive/api/meetings, /admin/executive/api/meetings/{meeting_id}, /admin/executive/api/meetings/{meeting_id}/agenda, /admin/executive/api/meetings/{meeting_id}/minutes, /admin/executive/api/overview, /admin/executive/api/policies, /admin/executive/api/policies/{policy_id}, /admin/executive/api/profile, /admin/executive/api/steps/{step_id}, /admin/executive/api/written-actions, /admin/executive/api/written-actions/{action_id}, /admin/executive/health (prefixes: /admin/executive)",
+  "output_why": "Serves the Executive Admin functions declared in its FunctionGroupContracts.",
+  "process_description": "CANONICAL org-state rollup: objective, where formation stands, the single next action, attention warnings, fiscal-year ledger summary, and grant-readiness checklist in one response. CANONICAL formation path: Minnesota Chapter 317A incorporation, EIN, Form 1023-EZ, Attorney General registration, sales tax exemption, annual renewal — plus cost paths. Step statuses are org records; every rule carries its source and verify date. CANONICAL dated-obligation engine: MN annual renewal, IRS 990 class, 990-T, AG annual report, 1023-EZ 27-month window, AG registration trigger, board-meeting cadence, payroll forms, and custom deadlines — computed from the ledger and profile. CANONICAL governance record: board roster, quorum and notice checks (Minn. Stat. ch. 317A), meeting agendas and minutes drafts, motion tallies with recusal, and unanimous written actions. CANONICAL policy checklist: bylaws, conflict of interest, whistleblower, document retention, gift acceptance, financial controls — outlines, sources, and adoption status. CANONICAL bookkeeping ledger: income/expense entries in cents with IRS 990 categories, functional expense classes, and restricted-fund tagging; fiscal-year summaries shaped like the Form 990 money sections; donor acknowledgment letters; CSV export. CANONICAL funder-readiness gate: entity filed, EIN, exemption or fiscal sponsor, board of three, bylaws and COI adopted, bank account, budget, books kept, AG registration, mission written — each item computed from live org state.",
+  "process_context": "Derived record. Invoked via the executive_admin module's registered routes and dependencies.",
+  "narrative_events": [],
+  "flow": []
+}

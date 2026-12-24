@@ -79,6 +79,7 @@ from app.core.security import UserContext, green_access, yellow_access
 from app.core.ssot_guard import ssot_redirect
 from app.core.tenant_briefcase import get_tenant_briefcase
 from app.modules.case_builder.fca_guard import require_fca_readiness
+from app.modules.portal.pages import portal_pages
 
 
 # PyInstaller frozen executable detection
@@ -97,6 +98,7 @@ templates = Jinja2Templates(directory=str(BASE_PATH / "app" / "templates"))
 # Expose SSOT navigation to all Jinja2 templates so templates use navigation.get_stage(...).path
 # instead of hardcoded URL strings (Known Failure #9).
 templates.env.globals["navigation"] = navigation
+templates.env.globals["portal_pages"] = portal_pages
 
 # Expose concrete subject starters for AI-assist surfaces (Task 3 content pass).
 from app.core.subject_starters import get_subject_starters as _get_subject_starters
@@ -403,7 +405,7 @@ async def lifespan(_app: FastAPI):
         "cryptography": "Encryption (AES-256-GCM)",
         # PDF
         "reportlab": "PDF Generation",
-        "PyPDF2": "PDF Manipulation",
+        "pypdf": "PDF Manipulation",
         # Calendar
         "icalendar": "iCal Generation",
         # Templates
@@ -5077,16 +5079,13 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
     @fastapi_app.get("/tenant/resources", response_class=HTMLResponse)
     @fastapi_app.get("/tenant/resources/", response_class=HTMLResponse)
     async def tenant_resources(request: Request):
-        """Tenant-facing resource directory — 'find help near you'.
+        """Public resource directory — 'find help near you'.
 
-        Flagship Phase B: a real page over the existing /api/resources
-        directory instead of a raw JSON link. Emergency/crisis/hotline
-        listings are pinned on top with one-tap tel: links.
+        The underlying /api/resources listings are intentionally public:
+        crisis lines, legal aid, and community help must remain reachable
+        before storage connection. Emergency/crisis/hotline listings are
+        pinned on top with one-tap tel: links.
         """
-        guard_redirect = await _guard_role_page(request, {"tenant"})
-        if guard_redirect:
-            return guard_redirect
-
         contract = {
             "module": "resource_directory",
             "group_name": "list_resources",
@@ -6804,6 +6803,7 @@ All errors return JSON with `detail` field. Rate limit errors include `retry_aft
 # Create the app instance
 app = create_app()
 fastapi_app = app
+templates.env.globals["url_path_for"] = fastapi_app.url_path_for
 
 
 # =============================================================================

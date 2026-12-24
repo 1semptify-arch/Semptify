@@ -5,6 +5,29 @@
 **Verified:** py_compile PASS both files under venv311 Python 3.11.9; focused pytest 6/6 (`tests/test_error_handling_disclosure.py`); adjacent pytest 19/19 (`test_request_utils.py` + `test_vault_exception_log_sanitization.py`); full-app real-uvicorn runtime probe on registered adhoc port 8025 PASS 19/19 — anonymous 500 fully generic + additive error_reference, zero sentinel/traceback/technical_message/container-path leakage, class-only handler log correlated by the same err_* reference. Guardrail not re-run: diff is byte-identical to the file set already proven zero-overlap with the pre-existing module_contract_check/stub_check baseline failures at the same base f2e778ea (intake-9e08d944/intake-140f1d2c).
 **Pending:** Brad-gated steps in the packet: push branch + PR + merge, then manual Render deploy on srv-d7pja7km0tmc739j6m30 (autoDeploy OFF), then post-deploy anonymous probe. Server-side residual channels remain intake-logged outside this boundary: intake-a82324d0 (high — RequestLoggingMiddleware raw str(e) + uvicorn re-raise copy) and intake-51dfc473 (low — duplicate safe_exception_log_details definition, first dead-shadowed).
 
+## Session — 2026-12-16 — Legacy Phase2SDK retired and deleted (devin/task-retire-legacy-phase2sdk)
+
+**Context:** Brad ruled that the legacy `Phase2SDK` surface should be fully retired, not parked and not given a replacement bootstrap. It was an unpackaged pre-manifest helper kit whose old password-auth implication was incompatible with storage-OAuth identity and whose remaining API-key constructor argument was not authentication. Live repo inspection found no production caller: references were limited to the SDK file, three dedicated test suites, and the SDK guide.
+
+**Done:**
+- Deleted `app/sdk/phase2_sdk.py` outright; no compatibility shim, password login, API-key login, browser-OAuth bootstrap, capability-ticket login, or documented session-injection path was added.
+- Deleted the three legacy behavior suites that existed only to test that kit: `tests/test_phase2_sdk_batch.py`, `tests/test_phase2_sdk_search.py`, and `tests/test_phase2_sdk_legal_case.py`.
+- Removed the stale `app/sdk/phase2_sdk.py` pointer from `docs/SDK_GUIDE.md`.
+- Added `tests/test_phase2_sdk_retirement.py`, a source guard proving the module is absent and no live app/docs surface references the retired SDK names.
+
+**Verified:**
+- Python 3.11.9 compile: `app/main.py` + `tests/test_phase2_sdk_retirement.py` PASS.
+- Focused pytest: `tests/test_phase2_sdk_retirement.py` 2/2 PASS.
+- SDK/package regression set: retirement + package-import + module-SDK + external-SDK contract tests 62/62 PASS.
+- `python -m compileall -q app` PASS.
+- Post-change grep found no live `phase2_sdk` / `Phase2SDK` / `HousingRightsSDK` / `create_housing_sdk` references outside the retirement guard.
+
+**Lock impact:** none — no database schema, API route, auth flow, session semantics, storage contract, frontend contract, environment variable, or deployment shape changed. Runtime impact should be zero because the deleted kit had no in-repo production caller. Unknown unpackaged external copies are intentionally unsupported by Brad's retirement ruling.
+
+**Known broken/pending:**
+- The post-PR389 integration train still contains branches that modified `app/sdk/phase2_sdk.py`. Those modify/delete conflicts should resolve toward deletion because Brad explicitly superseded the dependency ordering on 2026-12-16.
+- `.agents/skills/testing-semptify-local/SKILL.md` is a broken file URL in this worktree; logged separately, not fixed here.
+
 ## Session — 2026-12-14 — Merge-train semantic-drift repair: full suite green (merge-train/2026-12-14)
 
 **Changed:** Repaired the ~48 full-suite failures caused by semantic drift across the 157 merged branches — each fix tracks the NEWER merged contract, not the stale test. App-code fixes: `grant_capability` now persists `expires_at` on insert and conflict-update (`app/core/capabilities.py`); token-refresh failure logging uses `safe_exception_log_details` (`app/core/security.py`); OAuth callback error paths use provider-label/public-message constants and the generic-exception branch returns the same JS-redirect `HTMLResponse` as the HTTPException branch (`app/modules/storage/router.py`); `_fetch_document_content` takes `access_token` and the dead `index.delete` call was removed from `delete_document` (`app/modules/vault/router.py`); the upload log line uses `safe_filename` not the raw user filename (`app/services/vault_upload_service.py`); the external vault facade file ops now share `_relative_vault_path`/`_split_file_path` — canonical `Semptify5.0/Vault` paths, bare vault-relative paths, and vault-root files accepted; traversal, `.semptify` hidden material, and canonical paths outside the Vault root rejected (`app/sdk/external/vault_client.py`); `index.html` cover div lost its duplicate `role="main"`; `module_contract.json` regenerated for the vault `metadata` field. Restored the 9 professional `role_configs/*.json` (admin, advocate, agency, developer, donor_supporter, legal, manager, multi_client_advocate, researcher) — they are the data driver for `role_config.py` vault provisioning and `role_surfacing.py` landing content under the 2026-11-19 role revival; `tests/conftest.py` sets `LOAD_PROFILE=local_dev_semantic` so embedding-backed retrieval tests get the real model, and `authenticated_client` seeds capability defaults to match first-login provisioning. Deleted `tests/test_vault_delete_cache_invalidation.py` — obsolete: `VaultDocumentIndex` is now a tenant-owned vault.db manifest with no process-memory doc cache to invalidate.
@@ -19436,3 +19459,213 @@ sessions); embedded images are dropped from edited exports (noted to user).
 - **Out of scope noticed:** vault export raw logging logged as
   `intake-9ca5051f`; raw exception text in overlay service response messages
   logged as `intake-fb75fb97`.
+
+## 2026-12-14 - Internal fixer-loop and backstage simplicity doctrine codified (devin)
+
+- **Canon:** `CORE_CONTEXT.md` now carries Brad's back-of-house fixer-loop
+  doctrine under the existing "built into the code, not posted on a wall"
+  values section: orient, narrow, act, record, learn.
+- **Boundary:** the doctrine is internal build guidance only. It explicitly
+  bars use as a headline, slogan, merit badge, feature claim, or public
+  "we do / we don't" self-description. Public surfaces may state only the
+  facts needed for use, safety, or legal clarity, in plain form and proper
+  place; trust must be demonstrated by behavior, not claimed in copy.
+- **Backstage simplicity clarification:** pillars, modules, doctrines, and
+  build codes shape the machine but are not user-facing concepts. Interface
+  language names the user's situation and next step, not Semptify's
+  architecture. Public statements about how Semptify behaves are build
+  commitments first, not promotional assets. Simple is not a visual style;
+  simple means easily used, easily understood, and working — if a stressed
+  person must learn Semptify before using it, the design failed.
+- **Builder discipline:** the doctrine also frames failure as data for agents
+  and builders: reproduce, trace upstream, fix the root cause, verify live
+  behavior, and record the lesson rather than hiding failure behind
+  downstream compensation or confident copy.
+- **Verified:** `CORE_CONTEXT.md` was confirmed as canonical Tier-1 session
+  context through `REQUIRED_READING.md` and `.devin/rules/00-core-context.md`;
+  no new markdown file was created; no runtime code changed. `venv311` is
+  Python 3.11.9 and `python -m py_compile app/main.py app/core/navigation.py`
+  passed after the doctrine edit.
+
+## 2026-12-15 - Tenant welcome page rebuilt for backstage simplicity (welcome-backstage-simplicity-20261215, devin)
+
+- **Scoped slice:** rebuilt only `static/public/welcome.html`; onboarding flow,
+  preamble routing, vault behavior, provider choice, storage behavior, and all
+  runtime Python were intentionally unchanged. Exact public copy remains subject
+  to Brad approval before ship.
+- **What changed:** removed user-facing RECORD/KNOW/ACT pillar teaching, bordered
+  action-card composition, generic "Get Started" framing, duplicated explanatory
+  sections, dead navigation JavaScript, and the low-contrast/busy visual shape.
+  The page now leads with one stressed-tenant goal — keep one important notice,
+  photo, or message findable — then three plain steps, one primary action
+  (`Connect storage to begin` → existing `/preamble` route), a visible `/help`
+  escape at the top, and a compact not-a-law-firm/legal-aid clarification.
+- **Backstage doctrine applied:** pillars remain implementation structure, not
+  user language. The user is not asked to learn Semptify before use. Negative
+  phrasing is limited to facts needed for use or safety (`No separate username
+  or password`; files remain in user storage), not self-praise.
+- **Zen pass:** GOAL — a stressed tenant can understand the first useful step
+  and either enter the existing setup path or reach urgent help. MINIMUM SET —
+  purpose line, urgent-help route, short step list, one primary action,
+  safety/storage fact, legal boundary, canonical footer. JUSTIFIED EXTRAS —
+  skip link for accessibility; checkpoint cookie because the existing preamble
+  route requires it. SUBTRACTIONS — pillar labels/cards, redundant outcome
+  section, dead JS, duplicate explanation, unused mono font load. VERDICT —
+  ship for Brad copy review, not public release without that approval.
+- **Eye-path audit:** mobile and desktop both move brand/purpose → urgent-help
+  escape → first action context → chronological steps 1/2/3 → one primary CTA →
+  legal boundary → canonical footer. No earlier-step control sits below a
+  later-step control; there is only one primary action.
+- **Live verification:** exercised at `http://127.0.0.1:8039/welcome.html`
+  with cache-busting URLs. Mobile 375px and desktop 1280px screenshots captured
+  (`E:\Temp\semptify-welcome-mobile-final-verified2-20261214-230425.png`,
+  `E:\Temp\semptify-welcome-desktop-final-verified2-20261214-230126.png`).
+  No horizontal overflow (`scrollWidth == innerWidth` at both widths); primary
+  CTA fully visible in the first 375x800 viewport; click-through reached
+  `/onboarding/providers` with `semptify_checkpoint=acknowledged`; browser
+  console error list empty. CTA/step-number measured contrast 6.87:1; help link
+  measured 10.80:1 against its actual zone background.
+- **Failure-as-data fix during verification:** hover over the CTA initially
+  exposed a real contrast bug — the global `a:hover` rule out-specified the
+  local `.cta-button` color and turned the label dark-on-dark. The fix is a
+  root-cause CSS state fix (`.cta-button:hover` now preserves inverse text),
+  verified live with computed styles (`rgb(253,253,252)` text on hover).
+- **Automated checks:** static copy/token checks PASS (no pillar labels, no
+  card class, no promotional cost/account framing, one CTA); `git diff --check`
+  PASS; `python -m pytest tests/test_ssot_architecture.py -q --no-cov`
+  8/8 PASS. No Python files changed, so no Python compile artifact was
+  applicable beyond the already verified app runtime.
+- **Known limitation / next slice:** the injected universal footer still carries
+  dense repeated legal/AI notice copy and dominates the lower page. It was not
+  changed because this task was scoped to `static/public/welcome.html` only;
+  it should be audited as its own canonical-footer slice.
+
+
+## 2026-12-15 - Root landing rebuilt around tenant first step (root-backstage-simplicity-20261215 + public-registry-template-exposure-20261215, devin)
+
+- **Scoped slice:** rebuilt `app/templates/index.html` only for the public `/`
+  landing surface, plus a small SSOT exposure in `app/main.py` so the template
+  can use canonical route/page registries instead of hardcoded paths. Bill
+  pages, help pages, situation-guide content, onboarding flow, vault behavior,
+  shell chrome, footer copy, and provider selection were intentionally unchanged.
+  Exact public copy remains subject to Brad approval before ship.
+- **What changed:** removed the magazine-cover landing composition, cover-story
+  priority, cover photo, audience department list, internal "document,
+  understand, act" phrasing, merit-badge/self-praise copy (`No cost`, `No ads`,
+  `No tracking`, "If we can't verify it, we don't print it"), repeated bill CTAs,
+  and the six-item page nav. `/` now leads with one tenant goal — keep a housing
+  record straight — a visible `/help` escape, one primary entry action
+  (`Connect storage to begin` → `/preamble`), one factual storage/auth note,
+  four plain-language situation entries, and a small supporting rail for the
+  public bill and public comments. One header nav link remains: `Tenant rights`.
+- **Backstage doctrine applied:** pillars and internal build codes no longer
+  appear as user-facing teaching on the landing page. The page does not praise
+  Semptify or advertise what it does not do; it states only what a person needs
+  to understand the next use decision. Public work remains reachable, but it no
+  longer dominates the tenant's first step.
+- **SSOT correction:** `app/main.py` now exposes the existing
+  `PortalPageRegistry` as `portal_pages` and exposes root-relative
+  `url_path_for` to the main Jinja environment. The rebuilt template uses
+  `navigation.get_stage()` for help/preamble/law-library paths, `portal_pages`
+  for `/bill` and `/your-voice`, and `url_path_for('situation_guide_page')` for
+  dynamic guide links. Rendered hrefs verified root-relative (`/preamble`,
+  `/help`, `/guide/eviction`, `/bill`, `/your-voice`), not host-absolute.
+- **Zen pass:** GOAL — a stressed renter landing at `/` can understand one
+  useful first step and either begin the record path or reach situation/help
+  without learning Semptify architecture. MINIMUM SET — tenant-purpose line,
+  urgent-help escape, one primary entry action, factual storage/auth note,
+  situation entries, help overflow, minimal public-work access, canonical
+  footer. JUSTIFIED EXTRAS — `For renters` audience cue for self-identification;
+  one `Tenant rights` header link because rights lookup is a primary arrival
+  intent and it avoids an empty navigation landmark; public bill/comment links
+  because `/` is still the public site root, demoted to the rail. SUBTRACTIONS —
+  magazine cover story/photo, audience departments, repeated bill links,
+  self-praise claims, pillar teaching, five of six nav items, duplicate rail
+  links, bordered pill-style sidebar links. VERDICT — ship for Brad copy review,
+  not public release without that approval.
+- **Eye-path audit:** mobile and desktop both move brand/purpose → urgent-help
+  escape → primary entry action → storage fact → situation choices → help
+  overflow → supporting public links/footer. The urgent escape precedes setup;
+  no earlier-step control sits below a later-step control. Desktop poster fits
+  before the fixed footer: situation zone bottom 667px, `More help options`
+  bottom 651px, footer top 693px at 1280x800.
+- **Live verification:** exercised exact final runtime on a fresh uvicorn
+  process at `http://127.0.0.1:8040/` (port 8040 used because the pre-existing
+  8039 process did not reload the `app/main.py` change). Mobile 375px and
+  desktop 1280px screenshots captured
+  (`E:\Temp\root-backstage-mobile-375-final3-20261215-20261214-234504.png`,
+  `E:\Temp\root-backstage-desktop-1280-final3-20261215-20261214-234455.png`).
+  No horizontal overflow at either width; browser console error list empty.
+  Click-through verification passed: primary action reached
+  `/onboarding/providers`; the in-content urgent-help link reached `/help`
+  rather than storage setup; the first situation row reached `/guide/eviction`.
+  ARIA snapshot exposed the intended landmarks and named links.
+- **Failure-as-data fix during verification:** the first desktop poster pass
+  still overflowed behind the fixed footer because the oversized headline and
+  four-row vertical situation stack consumed the work zone. The root-cause
+  layout fix reduced the desktop headline, put desktop situation alternatives
+  in two columns, removed pill-style sidebar links, and subtracted duplicate
+  rail entries rather than hiding overflow or shrinking text indiscriminately.
+- **Automated checks:** static copy/link checks PASS (no pillar line, no
+  cost/ads/tracking self-praise, no banned account/free/login copy in the
+  template, one primary action, no hardcoded bill/voice/guide hrefs);
+  `venv311` Python 3.11.9 `python -m py_compile app/main.py` PASS;
+  `python -m pytest tests/test_ssot_architecture.py -q --no-cov` 8/8 PASS;
+  `git diff --check` PASS. CTA contrast measured 6.87:1 in the base state and
+  9.75:1 on hover with inverse text preserved (`rgb(253,253,252)`).
+- **Known limitations / next slices:** `/welcome.html` is now a duplicate entry
+  surface and needs a retire/redirect decision rather than further parallel
+  copy. `/onboarding/providers` remains legacy-styled and carries provider
+  storage copy, but onboarding/vault internals are NO-TOUCH without scoped
+  authorization. The authenticated `/preamble` reconnect chain still throws
+  returning users toward OAuth instead of explaining what is happening. The
+  universal footer and universal shell navigation still need their own
+  canonical simplicity slices. These were not changed here.
+
+## 2026-12-14 - OmniRoute setup workbook removal (PR #390, devin)
+
+- **Removed:** `tools/omniroute_setup_workbook.html`, an obsolete interactive
+  setup guide for OmniRoute. OmniRoute has been permanently removed from the
+  workstation; keeping the workbook would direct users to reinstall removed
+  software.
+- **Verified:** `venv311` Python compile check passed for `app/main.py`,
+  `app/core/navigation.py`, the vault/onboarding/documents routers, and
+  `app/services/vault_upload_service.py`. No application Python code changed.
+- **Pending:** PR #390 requires normal review/merge before the removal reaches
+  `main` and deploys.
+
+## 2026-12-14 - Python dependency security remediation (PR #390, devin)
+
+- **Security migration:** replaced unmaintained `python-jose` with PyJWT for
+  Google RISC webhook verification. The verifier now selects the token's
+  `kid` from Google's JWKS and continues pinning RS256, issuer, audience, and
+  the five-minute replay window.
+- **Security migration:** replaced PyPDF2 with maintained `pypdf` across PDF
+  text extraction, packet merging, OCR fallback, local classification, timeline
+  extraction, and batch analysis. `PdfMerger` usage was rewritten to the
+  supported `PdfWriter.append` API. The stale unreferenced
+  `requirements_clean.txt` manifest was removed.
+- **Dependency floors:** raised direct and transitive security floors in
+  `requirements.txt` and `requirements-render-mvp.txt`, including Pillow 13,
+  fastembed 0.10, cryptography 50, python-multipart 0.0.32, PyJWT 2.15.1,
+  pypdf 6.21.4, aiohttp 3.14.4, filelock 4.3.0, svglib 2.3.1, urllib3 2.8.0,
+  and compatible multidict `<7` for aiobotocore.
+- **Verified:** local `venv311` pip check has no broken requirements;
+  `uvx pip-audit --path venv311/Lib/site-packages` reports zero known
+  vulnerabilities; OSV queries of all explicit requirement floor versions
+  report zero vulnerable floors; both full and Render MVP requirement files
+  resolve successfully with `pip install --dry-run --ignore-installed`.
+- **Verified:** compile checks passed for all changed Python files;
+  `tests/test_security_dependency_migration.py` passes 4/4, and the focused
+  existing suite `tests/module_health/test_risc.py tests/test_intake_ocr.py
+  tests/test_document_intake.py` passes 70/70 with `--no-cov`.
+- **Runtime verified:** temporary edited app instance started successfully on
+  port 8037; IronBee backend `GET /health`, `GET /credits`, and
+  `GET /risc/google/webhook` returned 200. IronBee browser confirmed the
+  credits page contains `pypdf` and no `PyPDF2` at desktop and mobile widths,
+  with no browser console errors. The temporary server and verification
+  database were removed after the check.
+- **Noticed but not fixed:** the pre-existing credits table horizontally
+  overflows at 375px width; left out of this security slice.
+- **Pending:** PR #390 requires normal review/merge before the remediation
+  reaches `main` and deploys.

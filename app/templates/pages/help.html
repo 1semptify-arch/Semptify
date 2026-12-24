@@ -12,23 +12,23 @@
 
 <h2 class="shell-zone-title" style="margin-top:1.5rem;">Choose your situation</h2>
 <nav class="shell-rows" aria-label="Situations">
-    <a href="/tenant/resources">
+    <a href="{{ navigation.get_stage('tenant_resources').path }}">
         <span class="shell-row-name">I need help in my community</span>
         <div class="shell-row-desc">Crisis lines, food, shelter, legal aid, and more near you — verified listings, one tap to call. Everything listed costs nothing or is a verified nonprofit.</div>
     </a>
-    <a href="/gui/record">
+    <a href="{{ navigation.get_stage('gui_record').path }}">
         <span class="shell-row-name">I need to document something</span>
         <div class="shell-row-desc">Upload a lease, notice, photo, or receipt. Build your record.</div>
     </a>
-    <a href="/law-library">
+    <a href="{{ navigation.get_stage('law_library').path }}">
         <span class="shell-row-name">I have a question about the law</span>
         <div class="shell-row-desc">Plain-language facts about eviction, repairs, deposits, and more.</div>
     </a>
-    <a href="/gui/act">
+    <a href="{{ navigation.get_stage('gui_act').path }}">
         <span class="shell-row-name">I need to take action</span>
         <div class="shell-row-desc">Write a letter, file a complaint, build a case, or make a plan.</div>
     </a>
-    <a href="/gui/home">
+    <a href="{{ navigation.get_stage('gui_home').path }}">
         <span class="shell-row-name">I need to check my status or deadlines</span>
         <div class="shell-row-desc">Go to your home dashboard. See what's due and what you've already done.</div>
     </a>
@@ -38,10 +38,10 @@
 {% block sidebar %}
 <h2>Real help</h2>
 <ul class="shell-list">
-    <li><a href="/tenant/resources">Find help near you</a></li>
+    <li><a href="{{ navigation.get_stage('tenant_resources').path }}">Find help near you</a></li>
     <li><a href="https://www.lsc.gov/about-lsc/what-legal-aid/get-legal-help" target="_blank" rel="noopener">Find legal help near you</a></li>
-    <li><a href="/feedback">Report a problem</a></li>
-    <li><a href="/about">About Semptify</a></li>
+    <li><a href="{{ navigation.get_stage('public_feedback').path }}">Report a problem</a></li>
+    {% if portal_pages.get_page('about') %}<li><a href="{{ portal_pages.get_page('about').path }}">About Semptify</a></li>{% endif %}
 </ul>
 <div class="shell-panel" style="margin-top:1.25rem;">
     <p class="shell-note" style="margin:0;">

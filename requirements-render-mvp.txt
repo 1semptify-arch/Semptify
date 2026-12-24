@@ -35,14 +35,14 @@ rfc3161ng>=2.1.3
 # =============================================================================
 # Security
 # =============================================================================
-python-multipart>=0.0.6
+python-multipart>=0.0.32
 passlib[bcrypt]>=1.7.4
-cryptography>=41.0.0
-python-jose[cryptography]>=3.3.0
+cryptography>=50.0.0
+PyJWT>=2.15.1
 slowapi>=0.1.9
 redis>=5.0.0
 aioboto3>=13.0.0
-python-dotenv>=1.0.0
+python-dotenv>=1.2.2
 pyotp>=2.9.0
 qrcode>=7.4.2
 psutil>=5.9.0
@@ -51,7 +51,7 @@ psutil>=5.9.0
 # File Processing
 # =============================================================================
 python-magic>=0.4.27; platform_system != "Windows"
-Pillow>=10.0.0
+Pillow>=13.0.0
 # OCR engine for the vault document pipeline (tesseract binary is in the
 # Docker runtime image; this is the Python wrapper). Lazy-imported, but
 # required for OCR to function in production.
@@ -61,7 +61,7 @@ pytesseract>=0.3.10
 # PDF Generation (Court Packets)
 # =============================================================================
 reportlab>=4.0.0,<5
-PyPDF2>=3.0.0
+pypdf>=6.21.4
 xhtml2pdf>=0.2.17
 
 # =============================================================================
@@ -77,14 +77,14 @@ icalendar>=5.0.0
 # =============================================================================
 # Templates
 # =============================================================================
-jinja2>=3.1.0
+jinja2>=3.1.6
 aiofiles>=23.0.0
 
 # =============================================================================
 # Web Scraping (limited: only external listing / resource use in MVP)
 # =============================================================================
 beautifulsoup4>=4.12.0
-lxml>=5.0.0
+lxml>=6.1.1
 
 # =============================================================================
 # PDF text / image extraction
@@ -103,4 +103,19 @@ numpy>=1.24.0
 # full torch stack (~1.5GB image / ~600MB RSS) does not. Weights are baked
 # into the image at build time (see Dockerfile).
 # =============================================================================
-fastembed>=0.8.0,<0.9
+fastembed>=0.10.0,<0.11
+
+# =============================================================================
+# Security floors for transitive dependencies
+# =============================================================================
+aiohttp>=3.14.4
+anyio>=4.14.2
+certifi>=2026.10.18
+filelock>=4.3.0
+idna>=3.18
+multidict>=6.9.1,<7.0.0
+pyasn1>=0.6.5
+requests>=2.34.2
+soupsieve>=4.0.0
+svglib>=2.3.1
+urllib3>=2.8.0

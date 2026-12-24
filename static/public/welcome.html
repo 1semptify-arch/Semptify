@@ -3,289 +3,246 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Semptify helps tenants keep a clear record, understand their rights, and take the next right step.">
-    <title>Semptify — Protect Your Tenancy</title>
+    <meta name="description" content="Semptify helps tenants keep housing documents organized, understand what happened, and prepare a clear record to share with someone who can help.">
+    <title>Semptify — Keep your housing record straight</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/css/ssot-design-system.css">
     <style>
-        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+        *, *::before, *::after { box-sizing: border-box; }
 
         body {
+            margin: 0;
             font-family: var(--font-sans);
             background: var(--bg-page);
             color: var(--text-primary);
             line-height: 1.6;
-            font-size: 17px;
+            font-size: 18px;
         }
 
-        .header {
-            background: linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-light) 100%);
+        .skip-link {
+            position: absolute;
+            left: var(--space-4);
+            top: -4rem;
+            z-index: 20;
+            background: var(--color-primary);
             color: var(--text-inverse);
-            padding: 3rem 2rem;
+            padding: var(--space-2) var(--space-4);
+            border-radius: var(--radius-block);
+        }
+        .skip-link:focus { top: var(--space-4); }
+
+        .welcome-header {
+            background: var(--tone-200);
+            padding: clamp(1.5rem, 3vw, 2.5rem) var(--space-5) clamp(1rem, 2.5vw, 1.5rem);
             text-align: center;
         }
 
-        .header h1 { font-size: 2.5rem; font-weight: 600; margin-bottom: 0.25rem; }
-        .header .tagline { font-size: 1.25rem; font-weight: 300; opacity: 0.9; }
-        .header .subtitle { font-size: 0.95rem; opacity: 0.75; margin-top: 0.5rem; }
-
-        .article {
-            max-width: 720px;
+        .welcome-header-inner,
+        .welcome-main {
+            max-width: 760px;
             margin: 0 auto;
-            padding: 2rem;
-            background: var(--bg-card);
         }
 
-        .section { margin-bottom: 2.5rem; }
-        .section-title {
-            font-size: 1.5rem;
+        .brand {
+            margin: 0 0 var(--space-2);
+            font-size: clamp(2rem, 5vw, 3rem);
+            line-height: 1.1;
+            font-weight: 700;
+        }
+
+        .tagline {
+            margin: 0 auto;
+            max-width: 42ch;
+            font-size: clamp(1.15rem, 2.5vw, 1.45rem);
+            line-height: 1.35;
+            color: var(--text-primary);
+            font-weight: 500;
+        }
+
+        .urgent-line {
+            margin: var(--space-6) auto 0;
+            max-width: 560px;
+            background: var(--tone-50);
+            padding: var(--space-4) var(--space-5);
+            border-radius: var(--radius-block);
+            font-size: 1rem;
+        }
+
+        .urgent-line a {
             color: var(--color-primary);
-            margin-bottom: 1rem;
-            font-weight: 600;
-            border-bottom: 2px solid var(--border-color);
-            padding-bottom: 0.5rem;
+            font-weight: 700;
+            text-decoration-thickness: 2px;
+            text-underline-offset: 0.18em;
         }
 
-        p { margin-bottom: 1.25rem; color: var(--text-secondary); }
+        .welcome-main {
+            padding: 0 var(--space-5) var(--space-8);
+        }
+
+        .zone {
+            padding: clamp(1.25rem, 3vw, 2rem) clamp(1rem, 3vw, 2rem);
+            margin: 0 calc(var(--space-5) * -1);
+        }
+
+        .zone + .zone { margin-top: var(--space-2); }
+        .zone-start { background: var(--tone-100); }
+        .zone-legal { background: var(--tone-200); }
+
+        h2 {
+            margin: 0 0 var(--space-4);
+            font-size: clamp(1.45rem, 3vw, 1.9rem);
+            line-height: 1.25;
+        }
+
+        p { margin: 0 0 var(--space-4); }
+        p:last-child { margin-bottom: 0; }
 
         .lead {
             font-size: 1.1rem;
             color: var(--text-primary);
         }
 
-        .action-grid {
+        .steps {
+            margin: var(--space-5) 0;
+            padding: 0;
+            list-style: none;
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-            gap: 1rem;
-            margin: 1.5rem 0;
+            gap: var(--space-4);
         }
 
-        .action-card {
-            background: var(--bg-surface);
-            border: 1px solid var(--border-color);
-            border-radius: 8px;
-            padding: 1.25rem;
+        .steps li {
+            display: grid;
+            grid-template-columns: 2rem 1fr;
+            gap: var(--space-3);
+            align-items: start;
         }
 
-        .action-card h3 {
-            color: var(--color-primary);
-            font-size: 1.1rem;
-            margin-bottom: 0.5rem;
+        .step-number {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 2rem;
+            height: 2rem;
+            border-radius: 50%;
+            background: var(--color-accent-strong);
+            color: var(--text-inverse);
+            font-weight: 700;
+            line-height: 1;
         }
 
-        .action-card p {
-            color: var(--text-secondary);
-            font-size: 0.9375rem;
-            margin-bottom: 0;
-        }
+        .steps strong { display: block; margin-bottom: 0.15rem; }
+        .steps span:last-child { color: var(--text-secondary); }
 
-        .legal-note {
-            background: var(--color-warning-50);
-            border: 1px solid var(--color-warning);
-            border-radius: var(--radius-block);
-            padding: 1.25rem 1.5rem;
-            margin: 2rem 0;
-        }
-
-        .legal-note p {
-            margin: 0;
-            color: var(--color-warning-800);
-            font-size: 0.95rem;
+        .primary-action {
+            margin-top: var(--space-6);
             text-align: center;
-        }
-
-        .cta {
-            text-align: center;
-            padding: 2.5rem 0;
-            border-top: 1px solid var(--border-color);
-            margin-top: 2rem;
         }
 
         .cta-button {
-            display: inline-block;
-            background: var(--color-primary);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 48px;
+            min-width: 230px;
+            padding: var(--space-3) var(--space-6);
+            background: var(--color-accent-strong);
             color: var(--text-inverse);
-            padding: 1rem 2.5rem;
-            font-size: 1.1rem;
-            text-decoration: none;
             border-radius: var(--radius-block);
-            font-weight: 500;
-            transition: all 0.2s;
+            font-size: 1.08rem;
+            font-weight: 700;
+            text-decoration: none;
         }
 
-        .cta-button:hover { background: var(--color-primary-light); transform: translateY(-2px); }
-
-        .cta-subtext {
-            margin-top: 1rem;
-            font-size: 0.9rem;
-            color: var(--text-muted);
+        .cta-button:hover,
+        .cta-button:focus-visible {
+            background: var(--color-accent-strong-hover);
+            color: var(--text-inverse);
+            text-decoration: none;
         }
 
-        .footer-links {
-            text-align: center;
-            padding: 1rem;
-            font-size: 0.85rem;
-            color: var(--text-muted);
+        .cta-note {
+            margin-top: var(--space-3);
+            color: var(--text-secondary);
+            font-size: 0.98rem;
         }
 
-        .footer-links a { color: var(--color-info); text-decoration: none; }
+        .legal-note {
+            color: var(--text-secondary);
+            font-size: 0.98rem;
+        }
 
-        @media (max-width: 768px) {
-            .header h1 { font-size: 2rem; }
-            .header .tagline { font-size: 1.1rem; }
-            .article { padding: 1.5rem 1.25rem; }
-            body { font-size: 16px; }
+        @media (max-width: 640px) {
+            body { font-size: 17px; }
+            .welcome-header { text-align: left; }
+            .urgent-line { margin-left: 0; margin-right: 0; }
+            .welcome-main { padding-left: var(--space-4); padding-right: var(--space-4); }
+            .zone { margin-left: calc(var(--space-4) * -1); margin-right: calc(var(--space-4) * -1); }
+            .cta-button { width: 100%; }
+        }
+
+        @media (prefers-reduced-motion: no-preference) {
+            .cta-button { transition: background-color 160ms ease; }
         }
     </style>
 </head>
 <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
 
-    <header class="header">
-        <h1>Semptify</h1>
-        <p class="tagline">Protect your tenancy.</p>
-        <p class="subtitle">Keep a clear record. Understand your rights. Take the next right step.</p>
+    <header class="welcome-header">
+        <div class="welcome-header-inner">
+            <h1 class="brand">Semptify</h1>
+            <p class="tagline">Keep your housing record straight.</p>
+            <p class="urgent-line">Something wrong at home right now? <a href="/help">Get help now</a>.</p>
+        </div>
     </header>
 
-    <article class="article">
+    <main id="main-content" class="welcome-main">
+        <section class="zone zone-start" aria-labelledby="start-heading">
+            <h2 id="start-heading">Start with one document</h2>
+            <p class="lead">Keep one important notice, photo, or message where you can find it again.</p>
 
-        <section class="section">
-            <h2 class="section-title">What is going wrong?</h2>
-            <p class="lead">
-                Semptify helps you record what is happening, find plain-language facts about your
-                rights, and take the next right step. No legal jargon. No pressure.
-            </p>
-            <p>
-                If you are dealing with a repair problem, a notice from your landlord, a missing
-                security deposit, or any other housing issue, the best first step is to write it down.
-            </p>
-        </section>
+            <ol class="steps">
+                <li>
+                    <span class="step-number" aria-hidden="true">1</span>
+                    <span><strong>Connect your storage.</strong><span>Use Google Drive, Dropbox, or OneDrive.</span></span>
+                </li>
+                <li>
+                    <span class="step-number" aria-hidden="true">2</span>
+                    <span><strong>Add one document.</strong><span>Start with the newest notice or the clearest photo.</span></span>
+                </li>
+                <li>
+                    <span class="step-number" aria-hidden="true">3</span>
+                    <span><strong>Come back when you need it.</strong><span>Your record stays in date order.</span></span>
+                </li>
+            </ol>
 
-        <section class="section">
-            <h2 class="section-title">What you can do here</h2>
-            <div class="action-grid">
-                <div class="action-card">
-                    <h3>Record</h3>
-                    <p>Save documents, photos, dates, and communications in one timeline.</p>
-                </div>
-                <div class="action-card">
-                    <h3>Know</h3>
-                    <p>Read plain-language guides to tenant rights in your state.</p>
-                </div>
-                <div class="action-card">
-                    <h3>Act</h3>
-                    <p>Find template letters, deadlines, and next steps.</p>
-                </div>
-                <div class="action-card">
-                    <h3>Get help</h3>
-                    <p>If you need legal advice, connect with a local legal aid society.</p>
-                </div>
+            <div class="primary-action">
+                <a href="/preamble" class="cta-button" data-enter-semptify>Connect storage to begin</a>
+                <p class="cta-note">No separate username or password. Your files stay in your storage.</p>
             </div>
         </section>
 
-        <section class="section">
-            <h2 class="section-title">We're not lawyers</h2>
-            <p>
-                Semptify is an organizational and educational tool, not a law firm. We cannot give
-                legal advice or tell you what to do in your specific situation.
-            </p>
-            <div class="legal-note">
-                <p>
-                    For legal advice about your specific situation, contact a licensed attorney
-                    or your local legal aid society.
-                </p>
-            </div>
+        <section class="zone zone-legal" aria-labelledby="legal-heading">
+            <h2 id="legal-heading">Before you use it</h2>
+            <p class="legal-note">Semptify is an organizational and educational tool, not a law firm. We cannot give legal advice or tell you what to do in your specific situation.</p>
+            <p class="legal-note">For legal advice about your specific situation, contact a licensed attorney or your local legal aid society.</p>
         </section>
+    </main>
 
-    </article>
-
-    <div class="cta" style="border-top: 2px solid var(--color-primary); margin-top: 0; padding: 3rem 2rem; background: var(--bg-card);">
-        <p style="margin-bottom: 1.5rem; font-size: 1.2rem; color: var(--color-primary); font-weight: 500;">Ready to protect your rights?</p>
-        <a href="/preamble" class="cta-button">
-            Get Started →
-        </a>
-        <p class="cta-subtext">Connect your storage, we build your vault, you add one document. Your documents stay in your control.</p>
-    </div>
-
-    <div class="footer-links">
-        <a href="/privacy">Privacy Policy</a>
-        &nbsp;·&nbsp;
-        <a href="/terms">Terms of Use</a>
-        &nbsp;·&nbsp;
-        <a href="mailto:support@semptify.org">support@semptify.org</a>
-    </div>
-
-    <script src="/js/unified-footer-loader.js"></script>
-
-    <!-- SSOT Violation Notification Banner -->
-    <div id="ssotViolationBanner" style="display:none; position:fixed; top:0; left:0; right:0; background:var(--color-error); color:var(--text-inverse); padding:12px 20px; font-size:14px; z-index:9999; font-family:var(--font-sans);">
-        <strong>SSOT VIOLATION DETECTED:</strong> <span id="ssotViolationMsg"></span>
-        <button onclick="this.parentElement.style.display='none'" style="float:right; background:var(--text-inverse); color:var(--color-error); border:none; padding:4px 12px; cursor:pointer; font-weight:bold;">Close</button>
-    </div>
-
-    <!-- Smart Gate: SSOT Navigation - Fetch paths from API, never hardcode -->
     <script>
-        function reportSSOTViolation(message) {
-            console.error('[SSOT VIOLATION]', message);
-            const banner = document.getElementById('ssotViolationBanner');
-            const msg = document.getElementById('ssotViolationMsg');
-            if (banner && msg) {
-                msg.textContent = message;
-                banner.style.display = 'block';
-            }
-        }
-
-        let navSSOT = null;
-
-        function setCheckpointCookie() {
-            const maxAge = 365 * 24 * 60 * 60;
-            const secure = window.location.protocol === 'https:' ? '; secure' : '';
-            document.cookie = `semptify_checkpoint=acknowledged; path=/; max-age=${maxAge}; samesite=lax${secure}`;
-        }
-
-        async function loadNavigation() {
-            if (navSSOT) return navSSOT;
-            try {
-                const res = await fetch('/onboarding/ssot-navigation');
-                if (!res.ok) {
-                    reportSSOTViolation('SSOT API returned ' + res.status + ' - navigation registry unreachable');
-                    return null;
-                }
-                const contentType = res.headers.get('content-type') || '';
-                if (!contentType.includes('application/json')) {
-                    reportSSOTViolation('SSOT API returned HTML instead of JSON - middleware blocking?');
-                    return null;
-                }
-                navSSOT = await res.json();
-                return navSSOT;
-            } catch (e) {
-                reportSSOTViolation('Failed to load SSOT navigation: ' + e.message);
-                return null;
-            }
-        }
-
-        async function enterApp() {
-            setCheckpointCookie();
-            await new Promise(r => setTimeout(r, 50));
-            const nav = await loadNavigation();
-            const welcomeStage = nav?.onboarding_flow?.welcome;
-            const nextStageId = welcomeStage?.next;
-            const nextStage = nextStageId ? nav?.onboarding_flow?.[nextStageId] : null;
-            const startPath = nextStage?.path || '/onboarding/start';
-            window.location.href = startPath;
-        }
-
-        const urlParams = new URLSearchParams(window.location.search);
-        if (urlParams.get('gate') === 'checkpoint_required') {
-            console.log('Gate: Redirected to welcome. Return path:', urlParams.get('return_to') || '');
-        }
-
-        window.addEventListener('pageshow', function(event) {
-            if (event.persisted) window.location.reload();
-        });
+        (function() {
+            const enter = document.querySelector('[data-enter-semptify]');
+            if (!enter) return;
+            enter.addEventListener('click', function() {
+                const maxAge = 365 * 24 * 60 * 60;
+                const secure = window.location.protocol === 'https:' ? '; secure' : '';
+                document.cookie = `semptify_checkpoint=acknowledged; path=/; max-age=${maxAge}; samesite=lax${secure}`;
+            });
+        })();
     </script>
-
+    <script src="/js/unified-footer-loader.js"></script>
     <script src="/static/components/feedback.js"></script>
 </body>
 </html>

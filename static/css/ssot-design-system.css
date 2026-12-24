@@ -3473,3 +3473,146 @@ body.shell .shell-path-cta {
   font: inherit;
 }
 .smart-toolbar__menu-item:hover { background: var(--primary-50); }
+
+/* ==========================================================================
+   COLOR KEY — one pattern for every data type and state (2026-12-17)
+   Two axes, never mixed:
+     COLOR = state (what condition it is in)       — the --key-state-* tokens
+     SHAPE = kind  (what kind of thing it is)      — the .key-kind-* classes
+   Alarm (amber) is reserved for real deadlines only (semptify-gui-standards).
+   Use these classes; never hardcode a hex on a page (tools/style_guard.py).
+   ========================================================================== */
+:root {
+  --key-state-done:     var(--color-success);
+  --key-state-active:   var(--color-info);
+  --key-state-waiting:  var(--color-calm);
+  --key-state-problem:  var(--color-error);
+  --key-state-deadline: var(--color-alarm);
+  --key-state-primary:  var(--color-primary);
+  --key-kind-w:  1.25em;
+}
+
+/* SHAPE = kind. Same shape everywhere the kind appears. */
+.key-kind {
+  display: inline-block;
+  width: var(--key-kind-w);
+  height: var(--key-kind-w);
+  vertical-align: -0.2em;
+  border: 2px solid currentColor;
+  flex: none;
+}
+.key-kind-person   { border-radius: 50%; }                       /* contact: circle */
+.key-kind-document { border-radius: 2px; }                       /* document: square */
+.key-kind-event    { border-radius: 2px; transform: rotate(45deg); } /* event: diamond */
+.key-kind-deadline { clip-path: polygon(50% 0, 100% 100%, 0 100%); border: 0; background: currentColor; } /* deadline: triangle */
+.key-kind-filing   { border-radius: 2px; border-style: dashed; }   /* filing: dashed square */
+
+/* COLOR = state. A state reads the same on any element. */
+.key-state-done     { color: var(--key-state-done); }
+.key-state-active   { color: var(--key-state-active); }
+.key-state-waiting  { color: var(--key-state-waiting); }
+.key-state-problem  { color: var(--key-state-problem); }
+.key-state-deadline { color: var(--key-state-deadline); }
+
+/* Shared pill: a state-colored badge with optional kind shape. */
+.key-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-full);
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+  line-height: 1.2;
+  color: var(--text-inverse);
+  background: currentColor;
+}
+.key-pill > * { color: var(--text-inverse); }
+.key-pill.key-state-done,
+.key-pill.key-state-active,
+.key-pill.key-state-waiting,
+.key-pill.key-state-problem,
+.key-pill.key-state-deadline { background: currentColor; }
+
+/* ==========================================================================
+   NIGHT DESK — the large-display look (2026-12-17, Brad direction)
+   Built for a 55" HD panel viewed from ~3 ft: deep graphite instead of
+   paper, high-contrast warm ink, larger type that scales with the screen,
+   one signature teal for action, and the color key on the state axis.
+   Scoped to html[data-look="night"]; base.html sets it.
+   ========================================================================== */
+html[data-look="night"] {
+  font-size: clamp(16px, calc(0.6vw + 8px), 22px);
+  --font-sans: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --font-head: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --font-body: var(--font-sans);
+  --bg-page: #0c1119;
+  --bg-card: #161d28;
+  --bg-elevated: #1c2533;
+  --bg-muted: #111824;
+  --bg-field: #0f1620;
+  --border-color: #2b3645;
+  --text-primary: #f4f1e8;
+  --text-secondary: #bcc4d0;
+  --text-muted: #8a94a4;
+  --text-inverse: #0c1119;
+  --color-primary: #4fd1c5;
+  --color-primary-light: #7fe3da;
+  --color-primary-dark: #2fb3a7;
+  --color-accent: #f5b942;
+  --color-accent-hover: #ffc96a;
+  --color-success: #5fd38d;
+  --color-warning: #f5b942;
+  --color-error: #ff7a59;
+  --color-info: #6aa8ff;
+  --color-alarm: #f5b942;
+  --color-alarm-hover: #ffc96a;
+  --color-calm: #8a94a4;
+  --key-state-done: #5fd38d;
+  --key-state-active: #6aa8ff;
+  --key-state-waiting: #8a94a4;
+  --key-state-problem: #ff7a59;
+  --key-state-deadline: #f5b942;
+  --key-state-primary: #4fd1c5;
+  --color-accent-strong: #4fd1c5;
+  --color-accent-strong-hover: #7fe3da;
+  --color-accent-text: #0c1119;
+}
+html[data-look="night"] body.shell {
+  --shell-paper: #0c1119;
+  --shell-ink: #f4f1e8;
+  --shell-ink-2: #bcc4d0;
+  --shell-ink-3: #8a94a4;
+  --shell-line: #2b3645;
+  --shell-sage: #4fd1c5;
+  --role-accent: #4fd1c5;
+  --role-deep: #2fb3a7;
+  --role-tint: #132026;
+  --color-primary: #f4f1e8;
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+}
+/* Shell pages cap root size at 17px (html:has(> body.shell)). The night look
+   raises that cap so text is readable at 3 ft on a 55-inch panel. */
+html[data-look="night"]:has(> body.shell) {
+  font-size: clamp(16px, calc(0.6vw + 8px), 22px);
+}
+html[data-look="night"] {
+  --bg-surface: #161d28;
+  --bg-sidebar: #111824;
+  --bg-footer: #0a0e15;
+  --bg-header: #111824;
+  --zone-surface-1: #161d28;
+  --zone-surface-2: #1c2533;
+  --zone-surface-3: #243042;
+  --zone-surface-inverse: #0c1119;
+}
+html[data-look="night"] h1,
+html[data-look="night"] h2,
+html[data-look="night"] h3 {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+html[data-look="night"] .btn--primary,
+html[data-look="night"] .key-pill {
+  color: #0c1119;
+}

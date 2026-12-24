@@ -108,6 +108,10 @@ PUBLIC_PATHS: set[str] = {
     "/office",
     "/tools",
     "/help",
+    # Public resource directory — crisis/legal-aid/community listings must stay
+    # reachable before storage connection, matching the public /api/resources read API.
+    "/tenant/resources",
+    "/tenant/resources/",
     # Tenant portal hub pages — auth handled by _guard_role_page, not middleware
     # Middleware redirect here causes ERR_TOO_MANY_REDIRECTS loop
     "/tenant/home",
@@ -116,8 +120,6 @@ PUBLIC_PATHS: set[str] = {
     "/tenant/start/",
     "/tenant/get-help",
     "/tenant/get-help/",
-    "/tenant/resources",
-    "/tenant/resources/",
     "/tenant/timeline",
     "/tenant/timeline/",
     "/tenant/library",

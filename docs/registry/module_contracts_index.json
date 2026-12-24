@@ -554,6 +554,18 @@
       "surface_extra_count": 0
     },
     {
+      "module_path": "app.modules.executive_admin",
+      "contract_path": "app/modules/executive_admin/module_contract.json",
+      "module_name": "Executive Admin",
+      "output_type": "other",
+      "has_preview_state": false,
+      "has_review_state": false,
+      "narrative_event_count": 0,
+      "has_minimum_surface": false,
+      "surface_total": 0,
+      "surface_extra_count": 0
+    },
+    {
       "module_path": "app.modules.export_import",
       "contract_path": "app/modules/export_import/module_contract.json",
       "module_name": "Export Import",
@@ -854,6 +866,18 @@
       "surface_extra_count": 0
     },
     {
+      "module_path": "app.modules.legal_intel",
+      "contract_path": "app/modules/legal_intel/module_contract.json",
+      "module_name": "Legal Intel",
+      "output_type": "other",
+      "has_preview_state": false,
+      "has_review_state": false,
+      "narrative_event_count": 0,
+      "has_minimum_surface": false,
+      "surface_total": 0,
+      "surface_extra_count": 0
+    },
+    {
       "module_path": "app.modules.legal_share",
       "contract_path": "app/modules/legal_share/module_contract.json",
       "module_name": "Legal Share",
@@ -881,6 +905,18 @@
       "module_path": "app.modules.litigation_intelligence",
       "contract_path": "app/modules/litigation_intelligence/module_contract.json",
       "module_name": "Litigation Intelligence",
+      "output_type": "other",
+      "has_preview_state": false,
+      "has_review_state": false,
+      "narrative_event_count": 0,
+      "has_minimum_surface": false,
+      "surface_total": 0,
+      "surface_extra_count": 0
+    },
+    {
+      "module_path": "app.modules.local_ai",
+      "contract_path": "app/modules/local_ai/module_contract.json",
+      "module_name": "Local Ai",
       "output_type": "other",
       "has_preview_state": false,
       "has_review_state": false,
