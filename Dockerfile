@@ -110,6 +110,13 @@ RUN curl -fsSL "https://codeload.github.com/1semptify-arch/bill-platform/tar.gz/
       | tar xz -C /opt/bill-platform \
     && chown -R semptify:semptify /opt/bill-platform
 
+# cloudflared sidecar — db_tunnel_sidecar.sh forwards 127.0.0.1:5432 through
+# the Cloudflare Tunnel named by SEMPTIFY_DB_TUNNEL_HOST to the HP-box
+# Postgres while Neon is out of the path. Pinned release; bump deliberately.
+ARG CLOUDFLARED_VERSION=2026.9.3
+RUN curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64" \
+      -o /usr/local/bin/cloudflared && chmod +x /usr/local/bin/cloudflared
+
 ENV BILL_MOUNT=/bill \
     BILL_UPSTREAM=http://127.0.0.1:8093
 
@@ -136,4 +143,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 # Note: migrations are handled by the app's lifespan startup (Stage 3b) which
 # catches errors gracefully. Running alembic in CMD would fail the deploy on
 # partial migrations (schema drift). The app itself runs alembic on startup.
-CMD ["sh", "-c", "(cd /opt/bill-platform && mkdir -p data && if [ -n \"$LITESTREAM_ACCESS_KEY_ID\" ]; then ./litestream restore -if-replica-exists -config litestream.yml ./data/platform.db; ./litestream replicate -config litestream.yml -exec 'python server.py --host 127.0.0.1 --port 8093'; else python server.py --host 127.0.0.1 --port 8093; fi) & exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --proxy-headers --forwarded-allow-ips '*'"]
+CMD ["sh", "-c", "(cd /opt/bill-platform && mkdir -p data && if [ -n \"$LITESTREAM_ACCESS_KEY_ID\" ]; then ./litestream restore -if-replica-exists -config litestream.yml ./data/platform.db; ./litestream replicate -config litestream.yml -exec 'python server.py --host 127.0.0.1 --port 8093'; else python server.py --host 127.0.0.1 --port 8093; fi) & if [ -n \"$SEMPTIFY_DB_TUNNEL_HOST\" ]; then sh /app/db_tunnel_sidecar.sh & fi; exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --proxy-headers --forwarded-allow-ips '*'"]
