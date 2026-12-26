@@ -1443,7 +1443,7 @@ _MANAGED_KEYS = [
             "ONEDRIVE_CLIENT_SECRET",
         ],
     ),
-    ("AI Providers", ["ANTHROPIC_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_AI_API_KEY"]),
+    ("AI Providers", ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_AI_API_KEY"]),
     (
         "Azure AI",
         [

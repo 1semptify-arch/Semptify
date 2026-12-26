@@ -142,8 +142,6 @@ async def readiness_check(settings: Settings = Depends(get_settings)):
             and settings.openai_api_key
             or ai_provider == "azure"
             and settings.azure_openai_api_key
-            or ai_provider == "groq"
-            and settings.groq_api_key
         ):
             details["ai_configured"] = True
         elif ai_provider == "ollama":

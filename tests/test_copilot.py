@@ -32,7 +32,7 @@ async def test_copilot_status_shows_provider(client: AsyncClient):
     # Provider should be one of the supported options or none
     if data.get("available"):
         # Provider can be various options including fallbacks
-        valid_providers = ["openai", "azure_openai", "azure", "ollama", "groq", "gemini", None, "mock"]
+        valid_providers = ["openai", "azure_openai", "azure", "ollama", "gemini", None, "mock"]
         assert data.get("provider") in valid_providers or data.get("provider") is None
 
 

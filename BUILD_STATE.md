@@ -17962,7 +17962,7 @@ Enable any tier by adding it to this one line — no other code changes needed.
 ---
 
 ## Known Limitations (Not Bugs — Future Work)
-- AI/ML services (Groq, Gemini, OCR) not tested
+- AI/ML services (Gemini, OCR) not tested
 
 ---
 

@@ -137,7 +137,7 @@ class Settings:
         self.fca_readiness_allowed_user_ids = {uid.strip() for uid in raw.split(",") if uid.strip()}
 
     allowed_extensions: str = "pdf,png,jpg,jpeg,gif,doc,docx,txt,mp3,mp4,wav"
-    ai_provider: Literal["openai", "azure", "ollama", "groq", "anthropic", "gemini", "none"] = "anthropic"
+    ai_provider: Literal["openai", "azure", "ollama", "anthropic", "gemini", "none"] = "anthropic"
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
     log_json_format: bool = os.getenv("LOG_JSON_FORMAT", "False").lower() in ("1", "true", "yes", "on")
     # Buffered logging + R2/local archive (Master Handoff Task 4)
@@ -190,7 +190,6 @@ class Settings:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
-    groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
     google_ai_api_key: str = os.getenv("GOOGLE_AI_API_KEY", "")
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")

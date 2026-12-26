@@ -73,7 +73,7 @@ class AzureAIService:
         """
         Full document analysis pipeline:
         1. Text extraction (local PDF extraction or Azure OCR)
-        2. Classification with AI (Groq/Ollama/Azure)
+        2. Classification with AI (Ollama/Azure)
         3. Extract key information
         """
         full_text = ""
@@ -260,8 +260,7 @@ Respond in JSON format:
         Priority order (free/local first):
         1. Ollama - FREE, private, local (no API costs)
         2. Rule-based - FREE, instant, no API needed
-        3. Groq - FREE tier: 14,400 req/day, then ~$0.59/M tokens
-        4. Azure OpenAI - Pay per use (~$1-3/1K docs)
+        3. Azure OpenAI - Pay per use (~$1-3/1K docs)
         """
         settings = get_settings()
 
@@ -274,16 +273,7 @@ Respond in JSON format:
         except Exception:
             pass  # Silent fail, try next
 
-        # 2. Try Groq (free tier: 14,400 requests/day)
-        if settings.groq_api_key:
-            try:
-                result = await self._call_groq(prompt, settings)
-                logger.info("✓ Using Groq (free tier)")
-                return result
-            except Exception as e:
-                logger.error(f"Groq failed: {e}")
-
-        # 3. Try Azure OpenAI (paid, but you may have free credits)
+        # 2. Try Azure OpenAI (paid, but you may have free credits)
         if settings.azure_openai_endpoint and settings.azure_openai_api_key:
             try:
                 result = await self._call_azure_openai(prompt, settings)
@@ -293,7 +283,7 @@ Respond in JSON format:
             except Exception as e:
                 logger.error(f"Azure OpenAI failed: {e}")
 
-        # 4. Fall back to rule-based (always free, always works)
+        # 3. Fall back to rule-based (always free, always works)
         logger.info("✓ Using rule-based classification (free)")
         return self._rule_based_classify(prompt)
 
@@ -323,35 +313,6 @@ Respond in JSON format:
                 return json.loads(content)
             else:
                 return None
-
-    async def _call_groq(self, prompt: str, settings) -> dict:
-        """Call Groq API for fast, affordable text analysis."""
-        url = "https://api.groq.com/openai/v1/chat/completions"
-
-        headers = {"Authorization": f"Bearer {settings.groq_api_key}", "Content-Type": "application/json"}
-
-        payload = {
-            "model": settings.groq_model or "llama-3.3-70b-versatile",
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "You are a document analysis assistant for tenant rights. Always respond with valid JSON only.",
-                },
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.1,
-            "max_tokens": 1000,
-            "response_format": {"type": "json_object"},
-        }
-
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(url, headers=headers, json=payload)
-            if response.status_code == 200:
-                result = response.json()
-                content = result["choices"][0]["message"]["content"]
-                return json.loads(content)
-            else:
-                raise Exception(f"Groq API error: {response.status_code}")
 
     async def _call_ollama(self, prompt: str, settings) -> dict | None:
         """Call local Ollama for free, private text analysis."""

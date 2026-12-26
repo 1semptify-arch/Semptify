@@ -165,7 +165,6 @@ def check_ai_provider():
     key_map = {
         "anthropic": "ANTHROPIC_API_KEY",
         "openai": "OPENAI_API_KEY",
-        "groq": "GROQ_API_KEY",
         "azure": "AZURE_OPENAI_API_KEY",
         "ollama": None,  # No key needed
     }

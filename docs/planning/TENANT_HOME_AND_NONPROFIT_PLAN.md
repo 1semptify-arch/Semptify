@@ -168,7 +168,6 @@ Tenant can enter zip code manually. Used by Law Library for state-specific right
 | **Google Gemini API** | Free tier | 15 RPM, 1500/day, 1M tokens/min | Summarization, Q&A, vision | No | None |
 | **Cloudflare Workers AI** | Free (10K neurons/day) | 10K neurons/day on free plan | Text gen, summarization | No | None |
 | **HuggingFace Inference API** | Free tier | Rate-limited, community models | Specialized NLP | No | None |
-| **Groq Cloud** | Free tier | 30 RPM, LPU inference (fast) | Fast text generation | No | None |
 | **Mistral La Plateforme** | Free tier (beta) | Rate-limited | EU-hosted, multilingual | No | None |
 | **Cohere Trial** | Free trial keys | 1000 calls/month, then limited | Embeddings, rerank, gen | No | Trial → paid |
 

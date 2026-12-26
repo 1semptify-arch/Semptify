@@ -189,7 +189,7 @@ matched_user = await get_user_by_provider_subject(db, provider, provider_subject
 ### Limitations
 
 - Database connection pool issues when running 40+ test files in sequence (isolated to test environment; production uses connection per request)
-- Some AI/ML services untested (gemini_ai, groq_ai, ollama_ai, pdf_extractor, ocr_service)
+- Some AI/ML services untested (gemini_ai, ollama_ai, pdf_extractor, ocr_service)
 - Recognition and legal analysis engine coverage low (future priority)
 
 ### Postdeployment Recommendations
